@@ -953,7 +953,8 @@ impl<'a> Emitter<'a> {
                 }
                 "iter" | "into_iter" | "values" => {
                     let (source, ty) = self.expr(&call.receiver)?;
-                    let map = ty.base == Base::Table;
+                    let map = ty.base == Base::Table
+                        || self.json_object_receiver(&call.receiver);
                     let _ = pair;
                     return self.emit_table(
                         &source,
@@ -971,7 +972,8 @@ impl<'a> Emitter<'a> {
                 }
                 "keys" => {
                     let (source, ty) = self.expr(&call.receiver)?;
-                    let map = ty.base == Base::Table;
+                    let map = ty.base == Base::Table
+                        || self.json_object_receiver(&call.receiver);
                     return self.emit_table(
                         &source,
                         true,
@@ -1299,6 +1301,63 @@ impl<'a> Emitter<'a> {
         self.classes.get(&name).cloned()
     }
 
+    /// The JSON model class behind a call that returns its own receiver, so
+    /// `object.insert(a, b).insert(c, d)` keeps the same strict rules.
+    fn chained_json_class(&self, expr: &Expr) -> Option<String> {
+        let Expr::MethodCall(call) = strip_reference(expr) else {
+            return None;
+        };
+        let expected = match call.method.to_string().as_str() {
+            "insert" => "Object",
+            "push" => "Array",
+            _ => return None,
+        };
+        let class = self
+            .class_of_receiver(&call.receiver)
+            .or_else(|| self.chained_json_class(&call.receiver))
+            .or_else(|| self.json_constructor_class(&call.receiver))?;
+        (class == expected && self.json_model_class(&class)).then_some(class)
+    }
+
+    /// The strict JSON class behind a zero-argument constructor call.
+    fn json_constructor_class(&self, expr: &Expr) -> Option<String> {
+        let Expr::Call(call) = strip_reference(expr) else {
+            return None;
+        };
+        if !call.args.is_empty() {
+            return None;
+        }
+        match path_last_name(&call.func)?.as_str() {
+            "Object::new" if self.json_model_class("Object") => {
+                Some("Object".to_owned())
+            }
+            "Array::new" if self.json_model_class("Array") => {
+                Some("Array".to_owned())
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether the class name is the strict JSON model, not a user struct that
+    /// happens to share its name.
+    fn json_model_class(&self, class: &str) -> bool {
+        matches!(class, "Object" | "Array")
+            && self.program.struct_def(&self.module, class).is_none()
+    }
+
+    /// Whether the receiver is the strict JSON object model, whose Luau value
+    /// is a string-keyed table rather than a list.
+    fn json_object_receiver(&self, expr: &Expr) -> bool {
+        self.strict()
+            && matches!(
+                self.class_of_receiver(expr)
+                    .or_else(|| self.chained_json_class(expr))
+                    .or_else(|| self.json_constructor_class(expr))
+                    .as_deref(),
+                Some("Object")
+            )
+    }
+
     fn method_call(
         &mut self,
         call: &ExprMethodCall,
@@ -1495,8 +1554,37 @@ impl<'a> Emitter<'a> {
         if let Some((lua, kind)) = self.static_receiver(&call.receiver)? {
             return self.static_method(&lua, kind, call, &args);
         }
-        if let Some(class) = self.class_of_receiver(&call.receiver) {
-            let receiver = self.expr(&call.receiver)?.0;
+        let named_class = self.class_of_receiver(&call.receiver);
+        let class = named_class.clone().or_else(|| {
+            self.strict()
+                .then(|| self.chained_json_class(&call.receiver))
+                .flatten()
+        });
+        let (mut receiver, ty) = self.expr(&call.receiver)?;
+        if named_class.is_none() && class.is_some() {
+            let slot = self.temp();
+            self.line(&format!("local {slot} = {receiver}"));
+            receiver = slot;
+        }
+        if let Some(class) = class {
+            if self.strict()
+                && self.json_model_class(&class)
+                && class == "Object"
+                && let Some(value) =
+                    self.json_object_method(call, &method, &args, &receiver)?
+            {
+                self.pending_class = Some(class.clone());
+                return Ok(value);
+            }
+            if self.strict()
+                && self.json_model_class(&class)
+                && class == "Array"
+                && let Some(value) =
+                    self.json_array_method(call, &method, &args, &receiver)?
+            {
+                self.pending_class = Some(class.clone());
+                return Ok(value);
+            }
             if let Some(value) = self.method_call(call, &receiver, &class)? {
                 return Ok(value);
             }
@@ -1507,7 +1595,6 @@ impl<'a> Emitter<'a> {
                 return Ok(value);
             }
         }
-        let (receiver, ty) = self.expr(&call.receiver)?;
         let receiver = if receiver.starts_with('{') {
             format!("({receiver})")
         } else {
@@ -2557,6 +2644,24 @@ impl<'a> Emitter<'a> {
             parts.last().copied().unwrap_or("")
         };
         match variant {
+            "Object"
+                if self.strict()
+                    && self.json_model_class("Object")
+                    && name.ends_with("::new")
+                    && args.is_empty() =>
+            {
+                self.pending_class = Some("Object".to_owned());
+                Ok(Some(("{}".to_owned(), Ty::VALUE)))
+            }
+            "Array"
+                if self.strict()
+                    && self.json_model_class("Array")
+                    && name.ends_with("::new")
+                    && args.is_empty() =>
+            {
+                self.pending_class = Some("Array".to_owned());
+                Ok(Some((empty_array(), Ty::LIST)))
+            }
             "HashMap" | "BTreeMap" | "Map" => {
                 Ok(Some(("{}".to_owned(), Ty::TABLE)))
             }
@@ -2738,23 +2843,26 @@ fn integer_check(receiver: &str, ty: Ty, range: (&str, &str)) -> String {
     }
 }
 
-/// A JSON null has no representation inside a Luau container: writing nil
-/// removes the slot, so a computed `Value::Null` would silently disappear.
 pub(super) fn reject_null(
     text: &str,
     ty: Ty,
     span: proc_macro2::Span,
     construct: &str,
+    strict: bool,
 ) -> Result<(), Error> {
-    if text != "nil" && !ty.null {
+    if text != "nil" && !ty.null && !(strict && (ty.absent || ty.optional)) {
         return Ok(());
     }
-    Err(Error::at(
-        span,
+    let reason = if ty.null || text == "nil" {
         format!(
             "json null cannot be stored by {construct}: a Luau table has no null, so the key or slot would disappear; omit the key or guard the value with is_null()"
-        ),
-    ))
+        )
+    } else {
+        format!(
+            "a missing value cannot be stored by {construct}: a Luau table has no null, so the slot would disappear; unwrap the value or use an object key"
+        )
+    };
+    Err(Error::at(span, reason))
 }
 
 /// `Value::as_object` as a Luau expression. A list is never an object and a

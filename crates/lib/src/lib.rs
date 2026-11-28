@@ -9,6 +9,7 @@ pub mod context;
 pub mod coroutine;
 pub mod events;
 pub mod handles;
+pub mod json;
 pub mod manifest;
 pub mod ops;
 pub mod query;
@@ -31,6 +32,7 @@ pub use events::{
     WidgetEvent,
 };
 pub use handles::{HttpHandle, HttpStreamHandle, RunHandle, StateWatchHandle};
+pub use json::{Array, Json, NullValueError, Object};
 pub use manifest::{
     Entry, EntryConfig, EntryKind, ExclusiveZone, LauncherCategory,
     LayerConfig, Meta, MetaBuilder, MetaReady, NeedId, NeedName, NeedVersion,
