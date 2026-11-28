@@ -34,6 +34,7 @@ mod constants;
 mod expressions;
 mod handles;
 mod inline;
+mod local;
 mod macros;
 mod methods;
 mod native;
@@ -45,7 +46,8 @@ mod types;
 
 #[allow(unused_imports)]
 use {
-    batch::*, calls::*, config::*, expressions::*, inline::*, macros::*,
+    batch::*, calls::*, config::*, expressions::*, inline::*, local::*,
+    macros::*,
     methods::*, native::*, ops::*, state::*, statements::*, types::*,
 };
 
@@ -88,6 +90,10 @@ impl<'a> Emitter<'a> {
             home: module.to_owned(),
             inline_stack: Vec::new(),
             inline_budget: MAX_INLINE_CALLS,
+            local_helpers: BTreeMap::new(),
+            local_defs: String::new(),
+            helper_result: false,
+            helper_pair: false,
             statics: BTreeMap::new(),
             local_statics: Vec::new(),
             classes: HashMap::new(),
@@ -265,6 +271,7 @@ impl<'a> Emitter<'a> {
                 "  end\n",
             ));
         }
+        source.push_str(&self.local_defs);
         source.push_str(&self.out);
         Body {
             source,
@@ -572,6 +579,10 @@ pub(crate) struct Emitter<'a> {
     home: String,
     inline_stack: Vec<String>,
     inline_budget: usize,
+    local_helpers: BTreeMap<String, String>,
+    local_defs: String,
+    helper_result: bool,
+    helper_pair: bool,
     statics: BTreeMap<String, StaticDef>,
     local_statics: LocalStatics,
     classes: HashMap<String, String>,
