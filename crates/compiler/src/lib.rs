@@ -5,6 +5,7 @@ mod error;
 mod events;
 pub mod frontend;
 pub mod ir;
+mod luau_ast;
 mod program;
 pub mod strict;
 
@@ -1122,12 +1123,30 @@ fn compile_once(
 
     Ok((
         Compiled {
-            source: out,
+            source: if options.strict.is_some() {
+                optimize_strict_source(&out)
+            } else {
+                out
+            },
             events: positive,
             native: natives.values().cloned().collect(),
         },
         natives,
     ))
+}
+
+/// Lowers the assembled strict script through the Luau AST and runs the
+/// semantic passes. Auto and off keep the string emitter's output unchanged.
+fn optimize_strict_source(source: &str) -> String {
+    let script = luau_ast::parse_script(source, "generated.luau");
+    if script.opaque {
+        return source.to_owned();
+    }
+    let script = luau_ast::fold_constants(&script);
+    let script = luau_ast::prune_callbacks(&script);
+    let script = luau_ast::remove_dead_code(&script);
+    let script = luau_ast::specialize_tables(&script);
+    luau_ast::print_script(&script)
 }
 
 /// Calls a body directly, or through the native coroutine driver when the body
