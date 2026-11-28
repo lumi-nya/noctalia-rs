@@ -29,6 +29,7 @@ use crate::{
 
 mod batch;
 mod calls;
+mod config;
 mod constants;
 mod expressions;
 mod handles;
@@ -43,8 +44,8 @@ mod types;
 
 #[allow(unused_imports)]
 use {
-    batch::*, calls::*, expressions::*, inline::*, macros::*, methods::*,
-    native::*, ops::*, statements::*, types::*,
+    batch::*, calls::*, config::*, expressions::*, inline::*, macros::*,
+    methods::*, native::*, ops::*, statements::*, types::*,
 };
 
 pub(crate) use handles::runtime as handles_runtime;

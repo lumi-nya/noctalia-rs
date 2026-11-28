@@ -1,5 +1,6 @@
 use crate::{EntryKind, Module, NativeMode, Options, compile};
 mod calls;
+mod config;
 mod constants;
 mod events;
 mod expressions;
