@@ -3,6 +3,7 @@ mod calls;
 mod compat;
 mod config;
 mod constants;
+mod effects;
 mod events;
 mod expressions;
 mod files;

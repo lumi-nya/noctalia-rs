@@ -53,7 +53,8 @@ use {
 };
 
 pub(crate) use handles::runtime as handles_runtime;
-pub(crate) use native::{native_runtime, stub_source};
+pub(crate) use inline::Helper;
+pub(crate) use native::{forced_native, native_runtime, stub_source};
 
 impl<'a> Emitter<'a> {
     pub(crate) fn new(
