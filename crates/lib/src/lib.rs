@@ -17,7 +17,7 @@ pub mod rng;
 pub mod state;
 pub mod timer;
 pub mod ui;
-pub use bytes::ByteBuf;
+pub use bytes::{ByteBuf, Bytes, Utf8Text};
 pub use callback::{Action, Callback};
 pub use cli::run;
 pub use clock::{ClockBudget, os_clock, unix_seconds};
