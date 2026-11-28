@@ -3,6 +3,7 @@ pub mod config;
 mod emit;
 mod error;
 mod events;
+pub mod frontend;
 mod program;
 pub mod strict;
 
