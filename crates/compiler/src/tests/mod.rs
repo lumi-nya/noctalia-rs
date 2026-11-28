@@ -78,6 +78,29 @@ fn strict_options<'a>(
     }
 }
 
+fn module_strict_options<'a>(
+    handler: &'a str,
+    kind: EntryKind,
+    modules: &'a [Module<'a>],
+) -> Options<'a> {
+    Options {
+        handler,
+        entry: "widget",
+        state_key: "hello.state",
+        kind,
+        strings: &["message", "name"],
+        settings: &["message", "name"],
+        module: "main",
+        modules,
+        native: NativeMode::Deny,
+        strict: Some(crate::StrictOptions {
+            config: "local CONFIG = {}\n",
+            translations: "local LANGUAGES = {}\nlocal TRANSLATIONS = {}\n",
+            assets: &[],
+        }),
+    }
+}
+
 fn native_options<'a>(handler: &'a str, kind: EntryKind) -> Options<'a> {
     Options {
         handler,

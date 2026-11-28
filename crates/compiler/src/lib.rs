@@ -8,6 +8,7 @@ pub mod frontend;
 pub mod ir;
 mod luau_ast;
 mod program;
+mod pure;
 pub mod strict;
 
 use std::collections::BTreeMap;
@@ -753,6 +754,13 @@ fn compile_once(
             bodies.iter().any(|slot| slot.body.uses_watch_handle),
         );
         out.push_str(&handle_runtime);
+    }
+    if options.strict.is_some() {
+        let used = bodies
+            .iter()
+            .flat_map(|slot| slot.body.uses_pure.iter().copied())
+            .collect::<std::collections::BTreeSet<_>>();
+        out.push_str(&pure::helpers(&used));
     }
     let uses_config = bodies.iter().any(|slot| slot.body.uses_config_table);
     if let Some(strict) = &options.strict {

@@ -2555,3 +2555,349 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     assert!(error.contains("widget.rs:"), "{error}");
     assert!(error.contains("used as a value"), "{error}");
 }
+
+#[test]
+fn strict_transpiles_allowed_serde_json_calls() {
+    let handler = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let value = json!({ "n": 1 });
+    let encoded = serde_json::to_vec(&value).unwrap_or_default();
+    let decoded = serde_json::from_slice::<serde_json::Value>(&encoded).unwrap_or_default();
+    let map = serde_json::Map::new();
+    let typed = serde_json::to_value("x").unwrap_or_default();
+    let back = serde_json::from_value::<String>(typed).unwrap_or_default();
+    let _ = (decoded, map);
+    Ok(vec![Op::log(format!("{encoded}{back}"))])
+}
+"#;
+    let output = compile_strict(handler, &[]).expect("compile");
+    assert!(output.contains("noctalia.json.encode("), "{output}");
+    assert!(output.contains("noctalia.json.decode("), "{output}");
+    assert!(output.contains("map = {}"), "{output}");
+    assert!(!output.contains("__noctalia_helper"), "{output}");
+    assert!(!output.contains("local function host_call"), "{output}");
+    assert!(!output.contains("__strict_native"), "{output}");
+}
+
+#[test]
+fn strict_transpiles_byte_and_encoding_calls() {
+    let handler = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let bytes = ByteBuf::new(vec![0u8, 127, 255]);
+    let text = noctalia_rs::bytes::encode_hex(&bytes);
+    let back = noctalia_rs::bytes::decode_hex(&text);
+    Ok(vec![Op::log(format!("{text}{}", back.len()))])
+}
+"#;
+    let output = compile_strict(handler, &[]).expect("compile");
+    assert!(
+        output.contains("local function __pure_encode_hex"),
+        "{output}"
+    );
+    assert!(
+        output.contains("local function __pure_decode_hex"),
+        "{output}"
+    );
+    assert!(output.contains("= __pure_encode_hex(bytes)"), "{output}");
+    assert!(output.contains("= __pure_decode_hex(text)"), "{output}");
+    assert!(output.contains("string.char"), "{output}");
+}
+
+#[test]
+fn strict_rejects_an_unlisted_pure_crate_call_with_a_position() {
+    let handler = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let text = serde_json::from_reader("n").unwrap_or_default();
+    Ok(vec![Op::log(text)])
+}
+"#;
+    let error = compile_strict(handler, &[]).expect_err("unlisted call");
+    assert!(error.contains("widget.rs:"), "{error}");
+    assert!(error.contains("strict pure-crate allowlist"), "{error}");
+}
+
+#[test]
+fn strict_to_value_rejects_a_json_null() {
+    let handler = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let value = serde_json::to_value(json!(null)).unwrap_or_default();
+    Ok(vec![Op::log(value.to_string())])
+}
+"#;
+    let error = compile_strict(handler, &[]).expect_err("null from pure call");
+    assert!(error.contains("widget.rs:"), "{error}");
+    assert!(error.contains("cannot carry a JSON null"), "{error}");
+}
+
+#[test]
+fn strict_to_value_rejects_a_nested_json_null() {
+    let handler = r#"
+struct Row {
+    id: serde_json::Value,
+}
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let row = Row { id: json!(null) };
+    let value = serde_json::to_value(row).unwrap_or_default();
+    Ok(vec![Op::log(value.to_string())])
+}
+"#;
+    let error = compile_strict(handler, &[]).expect_err("nested null");
+    assert!(error.contains("widget.rs:"), "{error}");
+    assert!(error.contains("JSON-shaped scalar"), "{error}");
+}
+
+#[test]
+fn strict_pure_crates_keep_the_json_null_guard() {
+    let handler = r#"
+#[derive(Serialize, Deserialize)]
+struct Row {
+    id: i64,
+}
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let row = Row { id: 1 };
+    let value = json!({ "id": null });
+    let _ = (row, value);
+    Ok(Vec::new())
+}
+"#;
+    let error = compile_strict(handler, &[]).expect_err("null in object");
+    assert!(error.contains("json null"), "{error}");
+    assert!(error.contains("widget.rs:"), "{error}");
+}
+
+#[test]
+fn strict_byte_calls_keep_byte_types() {
+    let handler = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let encoded = serde_json::to_vec(&json!([1])).unwrap_or_default();
+    let first = encoded[0];
+    let back = noctalia_rs::bytes::decode_hex("41");
+    let second = back[0];
+    Ok(vec![Op::log(format!("{first}{second}"))])
+}
+"#;
+    let output = compile_strict(handler, &[]).expect("compile");
+    assert!(
+        output.contains("string.byte(__bytes, __index + 1)"),
+        "{output}"
+    );
+    assert!(output.contains(")(encoded, 0)"), "{output}");
+    assert!(output.contains(")(back, 0)"), "{output}");
+}
+
+#[test]
+fn strict_from_slice_takes_a_byte_slice() {
+    let handler = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let parsed = serde_json::from_slice::<i64>(&[49u8]).unwrap_or_default();
+    Ok(vec![Op::log(parsed.to_string())])
+}
+"#;
+    let output = compile_strict(handler, &[]).expect("compile");
+    assert!(
+        output.contains("noctalia.json.decode(string.char(49))"),
+        "{output}"
+    );
+}
+
+#[test]
+fn strict_encode_hex_takes_a_byte_slice() {
+    let handler = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let text = noctalia_rs::bytes::encode_hex(&[0u8, 255]);
+    Ok(vec![Op::log(text)])
+}
+"#;
+    let output = compile_strict(handler, &[]).expect("compile");
+    assert!(
+        output.contains("__pure_encode_hex(string.char(0, 255))"),
+        "{output}"
+    );
+}
+
+#[test]
+fn strict_to_vec_rejects_raw_bytes() {
+    let handler = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let encoded = serde_json::to_vec(&Bytes::new(vec![255])).unwrap_or_default();
+    Ok(vec![Op::log(encoded.len().to_string())])
+}
+"#;
+    let error = compile_strict(handler, &[]).expect_err("raw bytes");
+    assert!(error.contains("widget.rs:"), "{error}");
+    assert!(error.contains("UTF-8 validation"), "{error}");
+}
+
+#[test]
+fn strict_from_slice_validates_a_json_string_target() {
+    let handler = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let bytes = serde_json::from_slice::<Bytes>(&[34u8, 120, 34]).unwrap_or_default();
+    Ok(vec![Op::log(bytes.len().to_string())])
+}
+"#;
+    let output = compile_strict(handler, &[]).expect("compile");
+    assert!(output.contains("expected a JSON string"), "{output}");
+}
+
+#[test]
+fn strict_pure_calls_keep_a_loop_condition_live() {
+    let handler = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut text = "00".to_owned();
+    while noctalia_rs::bytes::decode_hex(&text).len() > 0 {
+        text = String::new();
+    }
+    Ok(vec![Op::log(text)])
+}
+"#;
+    let output = compile_strict(handler, &[]).expect("compile");
+    assert!(output.contains("__pure_decode_hex(text)"), "{output}");
+}
+
+#[test]
+fn strict_to_value_rejects_an_unwrapped_result() {
+    let handler = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let parsed = serde_json::from_str::<String>("1");
+    let value = serde_json::to_value(&parsed).unwrap_or_default();
+    Ok(vec![Op::log(value.to_string())])
+}
+"#;
+    let error = compile_strict(handler, &[]).expect_err("result value");
+    assert!(error.contains("widget.rs:"), "{error}");
+    assert!(error.contains("carries its error branch"), "{error}");
+}
+
+#[test]
+fn strict_to_vec_rejects_an_unwrapped_result() {
+    let nested = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let encoded = serde_json::to_vec(&serde_json::from_slice::<i64>(&[49u8])).unwrap_or_default();
+    Ok(vec![Op::log(encoded.len().to_string())])
+}
+"#;
+    let helper = r#"
+fn sample() -> std::result::Result<i64, String> {
+    Ok(1)
+}
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let encoded = serde_json::to_vec(&sample()).unwrap_or_default();
+    Ok(vec![Op::log(encoded.len().to_string())])
+}
+"#;
+    for handler in [nested, helper] {
+        let error = compile_strict(handler, &[]).expect_err("result value");
+        assert!(error.contains("widget.rs:"), "{error}");
+        assert!(error.contains("carries its error branch"), "{error}");
+    }
+}
+
+#[test]
+fn strict_pure_mappings_leave_crate_functions_alone() {
+    let modules = [crate::Module {
+        path: "serde_json",
+        source: "pub fn to_value(value: i64) -> i64 { value + 1 }",
+    }];
+    let handler = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let value = serde_json::to_value(1);
+    Ok(vec![Op::log(value.to_string())])
+}
+"#;
+    let source = format!(
+        "use noctalia_rs::{{Context, Op, Result}};\nuse serde_json::json;\nmod serde_json;\n\n{handler}\n"
+    );
+    let compiled = crate::compile(
+        &source,
+        &super::module_strict_options("handler", EntryKind::Widget, &modules),
+    )
+    .expect("compile");
+    assert!(
+        compiled
+            .source
+            .contains("local value = __noctalia_helper_serde_json"),
+        "{}",
+        compiled.source
+    );
+}
+
+#[test]
+fn strict_byte_results_reject_push() {
+    let handler = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut encoded = serde_json::to_vec(&json!([1])).unwrap_or_default();
+    encoded.push(1);
+    Ok(vec![Op::log(encoded.len().to_string())])
+}
+"#;
+    let error = compile_strict(handler, &[]).expect_err("byte push");
+    assert!(error.contains("widget.rs:"), "{error}");
+    assert!(error.contains("would mutate a byte string"), "{error}");
+}
+
+#[test]
+fn strict_pure_mappings_leave_associated_functions_alone() {
+    let handler = r#"
+struct serde_json;
+
+impl serde_json {
+    pub fn to_value(value: i64) -> i64 {
+        value + 1
+    }
+}
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let value = serde_json::to_value(1);
+    Ok(vec![Op::log(value.to_string())])
+}
+"#;
+    let output = compile_strict(handler, &[]).expect("compile");
+    assert!(output.contains("= (value + 1)"), "{output}");
+}
+
+#[test]
+fn strict_byte_results_reject_in_place_mutation() {
+    for method in ["truncate(0)", "sort()", "extend_from_slice(&[1u8])"] {
+        let handler = format!(
+            r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {{
+    let mut bytes = noctalia_rs::bytes::decode_hex("41");
+    bytes.{method};
+    Ok(vec![Op::log(bytes.len().to_string())])
+}}
+"#
+        );
+        let error = compile_strict(&handler, &[]).expect_err("byte mutation");
+        assert!(error.contains("widget.rs:"), "{error}");
+        assert!(error.contains("would mutate a byte string"), "{error}");
+    }
+}
+
+#[test]
+fn strict_byte_results_read_first_and_get_as_bytes() {
+    let handler = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let bytes = noctalia_rs::bytes::decode_hex("4142");
+    let first = bytes.first().copied().unwrap_or_default();
+    let second = bytes[1];
+    Ok(vec![Op::log(format!("{first}{second}"))])
+}
+"#;
+    let output = compile_strict(handler, &[]).expect("compile");
+    assert!(output.contains("string.byte(__v, 1)"), "{output}");
+
+    let getter = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let bytes = noctalia_rs::bytes::decode_hex("4142");
+    let second = bytes.get(1).copied().unwrap_or_default();
+    Ok(vec![Op::log(second.to_string())])
+}
+"#;
+    let error = compile_strict(getter, &[]).expect_err("byte get");
+    assert!(error.contains("widget.rs:"), "{error}");
+    assert!(error.contains("indexed directly"), "{error}");
+}

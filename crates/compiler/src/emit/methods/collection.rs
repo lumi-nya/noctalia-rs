@@ -1,5 +1,24 @@
 use super::*;
 
+/// Methods that would mutate a byte string in place, which a Luau string cannot do.
+const BYTE_MUTATORS: &[&str] = &[
+    "clear",
+    "extend",
+    "extend_from_slice",
+    "insert",
+    "pop",
+    "push",
+    "push_back",
+    "remove",
+    "retain",
+    "reverse",
+    "sort",
+    "sort_by",
+    "sort_by_key",
+    "sort_unstable_by",
+    "truncate",
+];
+
 impl<'a> Emitter<'a> {
     pub(super) fn json_object_method(
         &mut self,
@@ -69,7 +88,12 @@ impl<'a> Emitter<'a> {
             }
             "get" => {
                 let (index, _) = self.expr(arg(args, 0, call)?)?;
-                Ok(Some((format!("{receiver}[({index}) + 1]"), Ty::OPT_VALUE)))
+                Ok(Some((
+                    format!(
+                        "(function(__v, __i) if type(__v) == \"string\" then if __i < 0 or __i >= #__v then return nil end return string.byte(__v, __i + 1) end return __v[__i + 1] end)({receiver}, {index})"
+                    ),
+                    Ty::OPT_VALUE,
+                )))
             }
             _ => Ok(None),
         }
@@ -114,6 +138,17 @@ impl<'a> Emitter<'a> {
         receiver: &str,
         ty: Ty,
     ) -> Result<OptionalValue, Error> {
+        if self.strict()
+            && ty.base == Base::Bytes
+            && BYTE_MUTATORS.contains(&method)
+        {
+            return Err(Error::at(
+                call.method.span(),
+                format!(
+                    "`{method}` would mutate a byte string, which Luau cannot do; build a new byte vector instead"
+                ),
+            ));
+        }
         let value: Result<(String, Ty), Error> = match method {
             "to_string" => Ok((format!("tostring({receiver})"), Ty::STR)),
             "clone" | "cloned" | "to_owned" | "into_owned"
@@ -130,7 +165,12 @@ impl<'a> Emitter<'a> {
             | "cloned" | "into_inner" | "into" | "as_mut" | "as_slice"
             | "as_bytes" | "into_bytes" | "copied" | "peekable"
             | "iter_mut" => Ok((receiver.to_owned(), ty)),
-            "first" => Ok((format!("({receiver}[1])"), Ty::OPT_VALUE)),
+            "first" => Ok((
+                format!(
+                    "(function() local __v = {receiver}; if type(__v) == \"string\" then return string.byte(__v, 1) end; return __v[1] end)()"
+                ),
+                Ty::OPT_VALUE,
+            )),
             "last" => Ok((
                 format!(
                     "(function() local __v = {receiver}; if type(__v) == \"string\" then return string.byte(__v, #__v) end; return __v[#__v] end)()"
@@ -824,6 +864,12 @@ impl<'a> Emitter<'a> {
             "is_empty" => Ok((format!("(#{receiver} == 0)"), Ty::BOOL)),
             "get" | "get_mut" => {
                 let (key, key_ty) = self.expr(arg(args, 0, call)?)?;
+                if ty.base == Base::Bytes && key_ty.base == Base::Int {
+                    return Err(Error::at(
+                        call.method.span(),
+                        "byte strings are indexed directly; use `bytes[index]` to read a byte",
+                    ));
+                }
                 if ty.base != Base::Table && key_ty.base == Base::Int {
                     Ok((format!("{receiver}[({key}) + 1]"), Ty::OPT_VALUE))
                 } else {

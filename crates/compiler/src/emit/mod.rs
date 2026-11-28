@@ -155,6 +155,7 @@ impl<'a> Emitter<'a> {
             uses_unpack: false,
             uses_utf8_check: false,
             uses_pcall: false,
+            uses_pure: BTreeSet::new(),
             uses_action_dispatch: false,
             uses_callback_dispatch: false,
             uses_run_handle: false,
@@ -323,6 +324,7 @@ impl<'a> Emitter<'a> {
             uses_http_handle: self.uses_http_handle,
             uses_stream_handle: self.uses_stream_handle,
             uses_watch_handle: self.uses_watch_handle,
+            uses_pure: self.uses_pure,
         }
     }
 
@@ -583,6 +585,7 @@ pub(crate) struct Body {
     pub uses_http_handle: bool,
     pub uses_stream_handle: bool,
     pub uses_watch_handle: bool,
+    pub uses_pure: BTreeSet<crate::pure::Helper>,
 }
 
 #[derive(Clone)]
@@ -670,6 +673,7 @@ pub(crate) struct Emitter<'a> {
     uses_unpack: bool,
     uses_utf8_check: bool,
     uses_pcall: bool,
+    uses_pure: BTreeSet<crate::pure::Helper>,
     uses_action_dispatch: bool,
     uses_callback_dispatch: bool,
     uses_run_handle: bool,

@@ -337,6 +337,12 @@ impl<'a> Emitter<'a> {
                     Ty::OPT_FLOAT,
                 ));
             }
+            if self.strict()
+                && crate::pure::call(&name).is_some()
+                && !self.resolves_crate_function(call)
+            {
+                return self.pure_call(call, &name, &args);
+            }
             if let Some(class) = name.strip_suffix("::default")
                 && class != "Default"
             {
@@ -550,6 +556,14 @@ impl<'a> Emitter<'a> {
             return Ok(value);
         }
         let label = path_last_name(&call.func).unwrap_or_default();
+        if self.strict() && crate::pure::allowlisted(&label) {
+            return Err(Error::at(
+                call.span(),
+                format!(
+                    "call to `{label}` is not in the strict pure-crate allowlist; only calls with an exact Luau lowering can run without a helper"
+                ),
+            ));
+        }
         Err(Error::at(
             call.span(),
             format!(
@@ -813,6 +827,141 @@ impl<'a> Emitter<'a> {
         }
         self.uses_utf8_check = true;
         Ok((format!("__check_utf8({text})"), Ty::result(Base::Text)))
+    }
+
+    /// Whether the crate itself defines this exact path.
+    ///
+    /// A crate function wins over the pure-crate table, so a plugin module that
+    /// happens to share a name is never rewritten into an API 57 call.
+    fn resolves_crate_function(&self, call: &ExprCall) -> bool {
+        let Expr::Path(path) = &*call.func else {
+            return false;
+        };
+        let Some(segments) = path_segments(&path.path) else {
+            return false;
+        };
+        if self.program.resolve(&self.module, &segments).is_some() {
+            return true;
+        }
+        let Some((method, owner)) = segments.split_last() else {
+            return false;
+        };
+        let Some(class) = owner.last() else {
+            return false;
+        };
+        self.program
+            .resolve_method(&self.module, class, method)
+            .is_some()
+    }
+    /// Lowers one allowlisted pure crate call into the strict script.
+    fn pure_call(
+        &mut self,
+        call: &ExprCall,
+        name: &str,
+        args: &[&Expr],
+    ) -> Result<(String, Ty), Error> {
+        let pure = crate::pure::call(name).ok_or_else(|| {
+            Error::at(
+                call.span(),
+                format!("`{name}` is not an allowed pure call"),
+            )
+        })?;
+        if args.len() != pure.arity {
+            return Err(Error::at(
+                call.span(),
+                format!("`{name}` takes {} argument(s)", pure.arity),
+            ));
+        }
+        match pure.lowering {
+            crate::pure::Lowering::EmptyMap => Ok(("{}".to_owned(), Ty::TABLE)),
+            crate::pure::Lowering::JsonEncode => {
+                let argument = args[0];
+                let (value, value_ty) = self.expr(argument)?;
+                if value_ty.result {
+                    return Err(Error::at(
+                        call.span(),
+                        format!(
+                            "`{name}` needs a finished value, and a `Result` still carries its error branch; unwrap it first"
+                        ),
+                    ));
+                }
+                if self.strict()
+                    && (value_ty.base == Base::Bytes
+                        || value_ty.bytes
+                        || self.carries_bytes(argument))
+                {
+                    return Err(Error::at(
+                        call.span(),
+                        "Bytes cannot be JSON encoded without UTF-8 validation; convert to Utf8Text first",
+                    ));
+                }
+                Ok((
+                    format!("noctalia.json.encode({value})"),
+                    Ty::result(Base::Bytes),
+                ))
+            }
+            crate::pure::Lowering::JsonDecode => {
+                let text = self.byte_string(args[0])?.0;
+                let base = json_parse_base(call)?;
+                if matches!(base, Base::Bytes | Base::Text) {
+                    return Ok((
+                        format!(
+                            "(function(__value) if type(__value) ~= \"string\" then return nil, \"expected a JSON string\" end return __value end)(noctalia.json.decode({text}))"
+                        ),
+                        Ty::result(base),
+                    ));
+                }
+                Ok((format!("noctalia.json.decode({text})"), Ty::result(base)))
+            }
+            crate::pure::Lowering::Identity => {
+                let (text, ty) = self.expr(args[0])?;
+                if ty.result {
+                    return Err(Error::at(
+                        call.span(),
+                        format!(
+                            "`{name}` needs a finished value, and a `Result` still carries its error branch; unwrap it first"
+                        ),
+                    ));
+                }
+                if ty.null || ty.optional {
+                    return Err(Error::at(
+                        call.span(),
+                        format!(
+                            "`{name}` cannot carry a JSON null or optional value into strict Luau; omit the key instead"
+                        ),
+                    ));
+                }
+                if !matches!(
+                    ty.base,
+                    Base::Str
+                        | Base::Path
+                        | Base::Int
+                        | Base::Float
+                        | Base::Bool
+                ) {
+                    return Err(Error::at(
+                        call.span(),
+                        format!(
+                            "`{name}` needs a JSON-shaped scalar; a container can hide a JSON null"
+                        ),
+                    ));
+                }
+                Ok((text, Ty::result(Base::Value)))
+            }
+            crate::pure::Lowering::Helper(helper) => {
+                self.uses_pure.insert(helper);
+                match helper {
+                    crate::pure::Helper::HexEncode => {
+                        let bytes = self.byte_string(args[0])?.0;
+                        Ok((format!("{}({bytes})", helper.name()), Ty::STR))
+                    }
+                    crate::pure::Helper::HexDecode => {
+                        let text = self.expr(args[0])?.0;
+                        Ok((format!("{}({text})", helper.name()), Ty::BYTES))
+                    }
+                }
+            }
+        }
     }
 
     /// A real callback value for strict emit.
