@@ -977,3 +977,305 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     );
     assert!(error.contains("widget.rs:"), "{error}");
 }
+
+#[test]
+fn strict_json_object_omits_absent_keys() {
+    let handler = r#"
+use serde_json::{Value, json};
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let maybe: Option<i64> = None;
+    let value = json!({ "present": Some(7), "missing": None, "maybe": maybe });
+    Ok(vec![Op::log(serde_json::to_string(&value)?)])
+}
+"#;
+    let output = compile_strict(handler, &[]).expect("compile");
+    assert!(!output.contains("[\"missing\"]"), "{output}");
+    assert!(output.contains("~= nil then"), "{output}");
+    assert!(output.contains("[\"maybe\"]"), "{output}");
+}
+
+#[test]
+fn strict_json_arrays_reject_absent_slots() {
+    let handler = r#"
+use serde_json::json;
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let maybe: Option<i64> = Some(1);
+    let value = json!([maybe]);
+    Ok(vec![Op::log(serde_json::to_string(&value)?)])
+}
+"#;
+    let error = compile_strict(handler, &[]).expect_err("absent slot");
+    assert!(error.contains("widget.rs:"), "{error}");
+    assert!(
+        error.contains("a missing value cannot be stored"),
+        "{error}"
+    );
+}
+
+#[test]
+fn strict_json_containers_reject_computed_null() {
+    for handler in [
+        r#"
+use serde_json::{Value, json};
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let empty = Value::Null;
+    let value = json!({ "a": empty });
+    Ok(vec![Op::log(serde_json::to_string(&value)?)])
+}
+"#,
+        r#"
+use serde_json::{Value, json};
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let empty = Value::Null;
+    let value = json!([empty]);
+    Ok(vec![Op::log(serde_json::to_string(&value)?)])
+}
+"#,
+    ] {
+        let error = compile_strict(handler, &[]).expect_err("computed null");
+        assert!(error.contains("widget.rs:"), "{error}");
+        assert!(error.contains("json null"), "{error}");
+    }
+}
+
+#[test]
+fn strict_json_model_lowers_object_and_array() {
+    let handler = r#"
+use noctalia_rs::json::{Array, Object};
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut object = Object::new();
+    object.insert("present", Some(7));
+    object.insert("missing", None::<i64>);
+    let mut array = Array::new();
+    array.push(1);
+    let text = serde_json::to_string(&object)?;
+    let list = serde_json::to_string(&array)?;
+    Ok(vec![Op::log(format!("{text} {list}"))])
+}
+"#;
+    let output = compile_strict(handler, &[]).expect("compile");
+    assert!(output.contains("table.insert"), "{output}");
+    assert!(!output.contains("[\"missing\"]"), "{output}");
+    assert!(output.contains("setmetatable"), "{output}");
+}
+
+#[test]
+fn strict_json_model_rejects_absent_array_push() {
+    let handler = r#"
+use noctalia_rs::json::Array;
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let maybe: Option<i64> = Some(1);
+    let mut array = Array::new();
+    array.push(maybe);
+    Ok(vec![Op::log(serde_json::to_string(&array)?)])
+}
+"#;
+    let error = compile_strict(handler, &[]).expect_err("absent push");
+    assert!(error.contains("widget.rs:"), "{error}");
+    assert!(
+        error.contains("a missing value cannot be stored"),
+        "{error}"
+    );
+}
+
+#[test]
+fn strict_json_arrays_reject_optional_if_expressions() {
+    let handler = r#"
+use serde_json::json;
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let maybe: Option<i64> = Some(1);
+    let value = json!([if ctx.now_ms > 0 { 2 } else { maybe }]);
+    Ok(vec![Op::log(serde_json::to_string(&value)?)])
+}
+"#;
+    let error =
+        compile_strict(handler, &[]).expect_err("optional branch in array");
+    assert!(error.contains("widget.rs:"), "{error}");
+    assert!(
+        error.contains("a missing value cannot be stored"),
+        "{error}"
+    );
+}
+
+#[test]
+fn strict_json_handles_qualified_option_variants() {
+    let handler = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let value = json!({ "present": Option::Some(1), "missing": Option::None });
+    Ok(vec![Op::log(serde_json::to_string(&value)?)])
+}
+"#;
+    let output = compile_strict(handler, &[]).expect("compile");
+    assert!(!output.contains("[\"missing\"]"), "{output}");
+    assert!(output.contains("~= nil then"), "{output}");
+}
+
+#[test]
+fn strict_json_format_keeps_value_identity() {
+    let handler = r#"
+use serde_json::json;
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let text = format!("{}", json!("x"));
+    Ok(vec![Op::log(text)])
+}
+"#;
+    let output = compile_strict(handler, &[]).expect("compile");
+    assert!(output.contains("json.encode("), "{output}");
+}
+
+#[test]
+fn strict_json_object_insert_chain_keeps_the_option_rules() {
+    let handler = r#"
+use noctalia_rs::json::Object;
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut object = Object::new();
+    object.insert("a", Some(1)).insert("b", None::<i64>);
+    let text = serde_json::to_string(&object)?;
+    Ok(vec![Op::log(text)])
+}
+"#;
+    let output = compile_strict(handler, &[]).expect("compile");
+    assert!(!output.contains("[\"b\"]"), "{output}");
+    assert!(output.contains("~= nil then"), "{output}");
+}
+
+#[test]
+fn strict_json_insert_chain_handles_three_calls() {
+    let handler = r#"
+use noctalia_rs::json::Object;
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut object = Object::new();
+    object
+        .insert("a", Some(1))
+        .insert("b", Some(2))
+        .insert("c", None::<i64>);
+    Ok(vec![Op::log(serde_json::to_string(&object)?)])
+}
+"#;
+    let output = compile_strict(handler, &[]).expect("compile");
+    assert!(!output.contains("[\"c\"]"), "{output}");
+    assert!(output.contains("~= nil then"), "{output}");
+}
+
+#[test]
+fn strict_json_chained_receiver_is_evaluated_once() {
+    let handler = r#"
+use noctalia_rs::json::Array;
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut array = Array::new();
+    let count = array.push(1).len();
+    Ok(vec![Op::log(count.to_string())])
+}
+"#;
+    let output = compile_strict(handler, &[]).expect("compile");
+    assert_eq!(output.matches("table.insert").count(), 2, "{output}");
+}
+
+#[test]
+fn strict_json_constructor_chain_uses_the_model_rules() {
+    let handler = r#"
+use noctalia_rs::json::Array;
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let empty = Array::new().push(1).is_empty();
+    Ok(vec![Op::log(empty.to_string())])
+}
+"#;
+    let output = compile_strict(handler, &[]).expect("compile");
+    assert_eq!(output.matches("table.insert").count(), 2, "{output}");
+    assert!(!output.contains("push"), "{output}");
+}
+
+#[test]
+fn strict_json_chain_stays_within_the_model_classes() {
+    let handler = r#"
+struct Counter { value: i64 }
+impl Counter {
+    fn insert(&mut self, value: i64) -> i64 {
+        self.value = value;
+        value
+    }
+    fn to_string(&self) -> String {
+        "counter".to_owned()
+    }
+}
+use noctalia_rs::json::Object;
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut tally = Counter { value: 0 };
+    let text = tally.insert(7).to_string();
+    let mut object = Object::new();
+    object.insert("n", Some(7));
+    Ok(vec![Op::log(text), Op::log(serde_json::to_string(&object)?)])
+}
+"#;
+    let output = compile_strict(handler, &[]).expect("compile");
+    assert!(!output.contains("\"counter\""), "{output}");
+}
+
+#[test]
+fn strict_json_model_keeps_user_methods_with_the_same_name() {
+    let handler = r#"
+struct Object { total: i64 }
+impl Object {
+    fn insert(&mut self, key: i64, value: i64) -> i64 {
+        self.total = key + value;
+        key + value
+    }
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut object = Object { total: 0 };
+    let sum = object.insert(2, 3);
+    Ok(vec![Op::log(sum.to_string())])
+}
+"#;
+    let output = compile_strict(handler, &[]).expect("compile");
+    assert!(output.contains(".total ="), "{output}");
+}
+
+#[test]
+fn strict_json_insert_return_keeps_the_receiver_class() {
+    let handler = r#"
+use noctalia_rs::json::Object;
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut object = Object::new();
+    let target = object.insert("a", Some(1));
+    target.insert("b", None::<i64>);
+    Ok(vec![Op::log(serde_json::to_string(&object)?)])
+}
+"#;
+    let output = compile_strict(handler, &[]).expect("compile");
+    assert!(!output.contains("[\"b\"]"), "{output}");
+    assert!(output.contains("~= nil then"), "{output}");
+}
+
+#[test]
+fn strict_json_statement_does_not_leak_its_class() {
+    let handler = r#"
+use noctalia_rs::json::Object;
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut object = Object::new();
+    object.insert("a", Some(1));
+    let mut map = BTreeMap::new();
+    let old = map.insert("b", None::<i64>);
+    let _ = old;
+    Ok(Vec::new())
+}
+"#;
+    let error = compile_strict(handler, &[]).expect_err("map keeps its class");
+    assert!(error.contains("cannot be stored by insert"), "{error}");
+}
+
+#[test]
+fn strict_json_object_iterates_as_a_map() {
+    let handler = r#"
+use noctalia_rs::json::Object;
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut object = Object::new();
+    object.insert("a", Some(1));
+    let mut seen = 0;
+    object.iter().for_each(|_| seen += 1);
+    Ok(vec![Op::log(seen.to_string())])
+}
+"#;
+    let output = compile_strict(handler, &[]).expect("compile");
+    assert!(output.contains("pairs("), "{output}");
+}
