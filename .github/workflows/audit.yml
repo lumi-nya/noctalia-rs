@@ -160,13 +160,16 @@ jobs:
                 : 'Performance within limits'
             const conclusion = failed ? 'failure' : result === 'pass' ? 'success' : 'neutral'
             const state = failed ? 'failure' : result === 'pass' || skipped ? 'success' : 'pending'
+            // A skipped run must not hold the context a measured pass uses, or a
+            // retarget to main would inherit a green gate it never earned.
+            const name = skipped ? 'Performance audit (not measured)' : 'Performance audit'
             try {
               await github.rest.repos.createCommitStatus({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
                 sha: process.env.HEAD_SHA,
                 state,
-                context: 'Performance audit',
+                context: name,
                 description: title.slice(0, 140),
                 target_url: `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
               })
@@ -177,7 +180,7 @@ jobs:
               await github.rest.checks.create({
                 owner: context.repo.owner,
                 repo: context.repo.repo,
-                name: 'Performance audit',
+                name,
                 head_sha: process.env.HEAD_SHA,
                 status: 'completed',
                 conclusion,
