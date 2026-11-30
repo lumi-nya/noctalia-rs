@@ -40,7 +40,11 @@ jobs:
 
   performance-plan:
     name: Performance plan
-    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    # Only the hop that ships to main is measured. A stacked pull request is
+    # measured when it is retargeted to main.
+    if: >-
+      github.event_name == 'push' ||
+      github.event.pull_request.base.ref == 'main'
     runs-on: ubuntu-24.04
     outputs:
       shards: ${{ steps.plan.outputs.shards }}
@@ -82,13 +86,15 @@ jobs:
   performance-shard:
     name: Performance shard ${{ matrix.shard.index }}
     needs: performance-plan
-    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    if: >-
+      github.event_name == 'push' ||
+      github.event.pull_request.base.ref == 'main'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(needs.performance-plan.outputs.shards) }}
+        shard: ${{ fromJSON(needs.performance-plan.outputs.shards || '[]') }}
     env:
       SHARD: ${{ toJSON(matrix.shard) }}
       # Every commit here builds the same dependencies and each benchmark run
@@ -175,7 +181,9 @@ jobs:
   performance-merge:
     name: Performance report
     needs: performance-shard
-    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    if: >-
+      github.event_name == 'push' ||
+      github.event.pull_request.base.ref == 'main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:

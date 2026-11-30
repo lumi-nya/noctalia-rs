@@ -486,3 +486,23 @@ test('a ceiling only moves from its same-session anchor and matching floor SHA',
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('a pull request that targets another branch reports not measured and no failure', () => {
+  const root = path.join(process.cwd(), '.tmp')
+  fs.mkdirSync(root, { recursive: true })
+  const dir = fs.mkdtempSync(path.join(root, 'perf-skip-'))
+  try {
+    const out = path.join(dir, 'comment.md')
+    const result = path.join(dir, 'result.txt')
+    perf.skip({ base: 'feat/strict-ui-props', out, result })
+
+    assert.equal(fs.readFileSync(result, 'utf8').trim(), 'skip')
+    const body = fs.readFileSync(out, 'utf8')
+    assert.ok(body.startsWith(perf.MARKER))
+    assert.match(body, /Not measured/u)
+    assert.match(body, /`feat\/strict-ui-props`/u)
+    assert.match(body, /retargeted to `main`/u)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})

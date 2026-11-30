@@ -466,6 +466,19 @@ function runFloor(args) {
   for (const name of changes) console.log(name)
 }
 
+// A pull request that targets another branch is not measured: the shards only
+// run on the hop that ships to main. Report that instead of a failure.
+function runSkip(args) {
+  if (!args.out || !args.result) fail('--out and --result are required')
+  if (!args.base) fail('--base is required')
+  const body = `${MARKER}
+### Performance audit
+
+Not measured: this pull request targets \`${args.base}\`, not \`main\`. The performance shards run on the hop that ships, so this layer is measured when it is retargeted to \`main\`.`
+  fs.writeFileSync(args.out, `${body}\n`)
+  fs.writeFileSync(args.result, `skip\n`)
+}
+
 function main() {
   const [command, ...rest] = process.argv.slice(2)
   const args = parseArgs(rest)
@@ -473,7 +486,8 @@ function main() {
   if (command === 'shards') return runShards(args)
   if (command === 'report') return runReport(args)
   if (command === 'floor') return runFloor(args)
-  fail('Use plan, shards, report, or floor.')
+  if (command === 'skip') return runSkip(args)
+  fail('Use plan, shards, report, floor, or skip.')
 }
 
 module.exports = {
@@ -490,6 +504,7 @@ module.exports = {
   report: runReport,
   shardPlan,
   shards: runShards,
+  skip: runSkip,
 }
 
 if (require.main === module) {
