@@ -470,11 +470,13 @@ function runFloor(args) {
 // run on the hop that ships to main. Report that instead of a failure.
 function runSkip(args) {
   if (!args.out || !args.result) fail('--out and --result are required')
-  if (!args.base) fail('--base is required')
+  const target = args.base
+    ? `this pull request targets \`${args.base}\`, not \`main\``
+    : 'this pull request does not target \`main\`'
   const body = `${MARKER}
 ### Performance audit
 
-Not measured: this pull request targets \`${args.base}\`, not \`main\`. The performance shards run on the hop that ships, so this layer is measured when it is retargeted to \`main\`.`
+Not measured: ${target}. The performance shards run on the hop that ships to \`main\`, so this layer is measured when it is retargeted.`
   fs.writeFileSync(args.out, `${body}\n`)
   fs.writeFileSync(args.result, `skip\n`)
 }

@@ -64,7 +64,11 @@ jobs:
               run_id: run.id,
               per_page: 100,
             })
-            core.setOutput('artifact', String(data.artifacts.some((item) => item.name === 'performance' && !item.expired)))
+            const has = (name) => data.artifacts.some((item) => item.name === name && !item.expired)
+            core.setOutput('artifact', String(has('performance')))
+            // Whether this run was scheduled to measure at all, which is not the
+            // same as the base branch the pull request has now.
+            core.setOutput('planned', String(has('performance-plan')))
 
       - name: Download measurement
         if: steps.resolve.outputs.publish == 'true' && steps.resolve.outputs.artifact == 'true'
@@ -79,15 +83,16 @@ jobs:
         if: steps.resolve.outputs.publish == 'true'
         env:
           ARTIFACT: ${{ steps.resolve.outputs.artifact }}
+          PLANNED: ${{ steps.resolve.outputs.planned }}
           BASE_REF: ${{ steps.resolve.outputs.base_ref }}
           RESULT_DIR: ${{ runner.temp }}/performance
         run: |
           set -euo pipefail
           mkdir -p "$RESULT_DIR"
           if [ "$ARTIFACT" != "true" ]; then
-            # A pull request that targets another branch is measured on the hop
-            # that ships, so a missing measurement there is expected.
-            if [ -n "$BASE_REF" ] && [ "$BASE_REF" != "main" ]; then
+            # Shards are only scheduled for the hop that ships to main, so a run
+            # that never planned them is not a missing measurement.
+            if [ "$PLANNED" != "true" ]; then
               node .github/scripts/performance.cjs skip \
                 --base "$BASE_REF" \
                 --out "$RESULT_DIR/comment.md" \
