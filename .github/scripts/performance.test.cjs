@@ -494,21 +494,15 @@ test('a pull request that targets another branch reports not measured and no fai
   try {
     const out = path.join(dir, 'comment.md')
     const result = path.join(dir, 'result.txt')
-    perf.skip({ base: 'feat/strict-ui-props', out, result })
+    perf.skip({ out, result })
 
     assert.equal(fs.readFileSync(result, 'utf8').trim(), 'skip')
     const body = fs.readFileSync(out, 'utf8')
     assert.ok(body.startsWith(perf.MARKER))
     assert.match(body, /Not measured/u)
-    assert.match(body, /`feat\/strict-ui-props`/u)
-    assert.match(body, /retargeted/u)
-
-    // A run that never scheduled the shards has no base branch to name.
-    perf.skip({ out, result })
-    assert.equal(fs.readFileSync(result, 'utf8').trim(), 'skip')
-    const generic = fs.readFileSync(out, 'utf8')
-    assert.match(generic, /does not target `main`/u)
-    assert.doesNotMatch(generic, /undefined/u)
+    assert.match(body, /did not schedule them/u)
+    assert.match(body, /when its pull request targets `main`/u)
+    assert.doesNotMatch(body, /undefined/u)
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }

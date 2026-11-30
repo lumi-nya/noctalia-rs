@@ -78,13 +78,16 @@ jobs:
             --base "$BASE_SHA" \
             --count 16)" >> "$GITHUB_OUTPUT"
 
+      # The audit reads this to tell a run that never scheduled the shards from
+      # one that lost its measurement, so it outlives the run like the
+      # measurement artifact does.
       - uses: actions/upload-artifact@v6
         with:
           name: performance-plan
           path: |
             performance/meta.json
             performance/floor.json
-          retention-days: 1
+          retention-days: 30
 
   performance-shard:
     name: Performance shard ${{ matrix.shard.index }}

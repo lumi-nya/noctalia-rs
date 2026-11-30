@@ -466,17 +466,14 @@ function runFloor(args) {
   for (const name of changes) console.log(name)
 }
 
-// A pull request that targets another branch is not measured: the shards only
-// run on the hop that ships to main. Report that instead of a failure.
+// A run that never scheduled the shards is not a failure: they only run on the
+// hop that ships to main. Report that instead of a failure.
 function runSkip(args) {
   if (!args.out || !args.result) fail('--out and --result are required')
-  const target = args.base
-    ? `this pull request targets \`${args.base}\`, not \`main\``
-    : 'this pull request does not target \`main\`'
   const body = `${MARKER}
 ### Performance audit
 
-Not measured: ${target}. The performance shards run on the hop that ships to \`main\`, so this layer is measured when it is retargeted.`
+Not measured: the performance shards run on the hop that ships to \`main\`, and this run did not schedule them. This layer is measured when its pull request targets \`main\`.`
   fs.writeFileSync(args.out, `${body}\n`)
   fs.writeFileSync(args.result, `skip\n`)
 }

@@ -55,7 +55,6 @@ jobs:
             if (!pr) return core.notice('No pull request for this run.')
             core.setOutput('publish', 'true')
             core.setOutput('number', String(pr.number))
-            core.setOutput('base_ref', pr.base.ref)
             core.setOutput('head_sha', run.head_sha)
             core.setOutput('run_id', String(run.id))
             const { data } = await github.rest.actions.listWorkflowRunArtifacts({
@@ -84,7 +83,6 @@ jobs:
         env:
           ARTIFACT: ${{ steps.resolve.outputs.artifact }}
           PLANNED: ${{ steps.resolve.outputs.planned }}
-          BASE_REF: ${{ steps.resolve.outputs.base_ref }}
           RESULT_DIR: ${{ runner.temp }}/performance
         run: |
           set -euo pipefail
@@ -94,7 +92,6 @@ jobs:
             # that never planned them is not a missing measurement.
             if [ "$PLANNED" != "true" ]; then
               node .github/scripts/performance.cjs skip \
-                --base "$BASE_REF" \
                 --out "$RESULT_DIR/comment.md" \
                 --result "$RESULT_DIR/result.txt"
               exit 0
