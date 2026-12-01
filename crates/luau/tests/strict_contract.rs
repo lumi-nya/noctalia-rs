@@ -953,6 +953,94 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
+fn strict_text_try_and_byte_index_parse_and_run() {
+    let source = strict_source(
+        r#"
+use noctalia_rs::Utf8Text;
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let text = Utf8Text::try_from("hi")?;
+    let first = text.as_bytes()[0];
+    Ok(vec![Op::log(text.as_str()), Op::log(first.to_string())])
+}
+"#,
+        EntryKind::Service,
+    );
+    assert_strict_contract(&source);
+    mlua::Lua::new()
+        .load(&source)
+        .into_function()
+        .expect("generated script parses");
+    let values = ops(&source, "update", json!({}));
+    let messages = values
+        .into_iter()
+        .filter(|op| op["op"] == json!("log"))
+        .map(|op| op["message"].as_str().unwrap_or_default().to_owned())
+        .collect::<Vec<_>>();
+    assert!(messages.iter().any(|item| item == "hi"), "{messages:?}");
+    assert!(messages.iter().any(|item| item == "104"), "{messages:?}");
+}
+
+#[test]
+fn strict_rsplit_keeps_overlapping_separators_on_the_right() {
+    let source = strict_source(
+        r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let parts: Vec<&str> = "aaa".rsplit("aa").collect();
+    Ok(vec![Op::log(format!("[{}]", parts.join("|")))])
+}
+"#,
+        EntryKind::Service,
+    );
+    let values = ops(&source, "update", json!({}));
+    let messages = values
+        .into_iter()
+        .filter(|op| op["op"] == json!("log"))
+        .map(|op| op["message"].as_str().unwrap_or_default().to_owned())
+        .collect::<Vec<_>>();
+    assert!(messages.iter().any(|item| item == "[|a]"), "{messages:?}");
+}
+
+#[test]
+fn strict_json_parse_into_bytes_requires_a_string() {
+    let source = strict_source(
+        r#"
+use noctalia_rs::Bytes;
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let raw = serde_json::from_str::<Bytes>("{\"__noctalia_rs_bytes\":\"ff\"}")?;
+    Ok(vec![Op::log("parsed"), Op::log(raw.len().to_string())])
+}
+"#,
+        EntryKind::Service,
+    );
+    let error = noctalia_rs_luau::dispatch_strict(
+        &context("update", json!({})),
+        &[("strict", &source)],
+    )
+    .expect_err("marker object as bytes");
+    assert!(
+        error.to_string().contains("expected a JSON string"),
+        "{error}"
+    );
+}
+
+#[test]
+fn strict_rejects_a_marker_nested_beyond_the_scan_limit() {
+    let source = r#"
+local value = { __noctalia_rs_bytes = "ff00" }
+for _ = 1, 70 do value = { value } end
+noctalia.writeFile("/tmp/x", value)
+"#;
+    let error = noctalia_rs_luau::dispatch_strict(
+        &context("update", json!({})),
+        &[("strict", source)],
+    )
+    .expect_err("deep marker");
+    assert!(error.to_string().contains("nested deeper than"), "{error}");
+}
+
+#[test]
 fn strict_emit_matrix_parses() {
     let fixtures = [
         r#"

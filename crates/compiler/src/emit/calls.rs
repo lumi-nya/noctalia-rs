@@ -358,11 +358,21 @@ impl<'a> Emitter<'a> {
             if name == "from_str" || name == "serde_json::from_str" {
                 let text = self.expr(arg(&args, 0, call)?)?.0;
                 let base = json_parse_base(call)?;
+                if matches!(base, Base::Bytes | Base::Text) {
+                    return Ok((
+                        format!(
+                            "(function(__value) if type(__value) ~= \"string\" then return nil, \"expected a JSON string\" end return __value end)(json.decode({text}))"
+                        ),
+                        Ty::result(base),
+                    ));
+                }
                 return Ok((format!("json.decode({text})"), Ty::result(base)));
             }
             if name == "serde_json::to_string" {
-                let (text, value_ty) = self.expr(arg(&args, 0, call)?)?;
-                if value_ty.base == Base::Bytes {
+                let argument = arg(&args, 0, call)?;
+                let (text, value_ty) = self.expr(argument)?;
+                if value_ty.base == Base::Bytes || self.carries_bytes(argument)
+                {
                     return Err(Error::at(
                         call.span(),
                         "Bytes cannot be JSON encoded without UTF-8 validation; convert to Utf8Text first",
@@ -628,6 +638,68 @@ impl<'a> Emitter<'a> {
     /// A byte array becomes `string.char(...)` so it stays a Lua string. Any
     /// other expression (a `String`, `&str`, or a value already carrying
     /// bytes) is used as is. Literal elements outside `0..=255` fail here
+    /// Whether an expression can carry raw bytes into a JSON encoder.
+    ///
+    /// A byte value can sit inside a list, tuple or map literal, so the JSON
+    /// boundary looks through the expression instead of its outer type only.
+    pub(super) fn carries_bytes(&self, expr: &Expr) -> bool {
+        match strip_reference(expr) {
+            Expr::Call(call) => {
+                matches!(
+                    path_last_name(&call.func).as_deref(),
+                    Some(
+                        "Bytes::new"
+                            | "Bytes::from"
+                            | "ByteBuf::new"
+                            | "ByteBuf::from"
+                    )
+                ) || call.args.iter().any(|arg| self.carries_bytes(arg))
+            }
+            Expr::Macro(mac) => {
+                macro_name(mac) == "vec"
+                    && parse_vec(mac).is_ok_and(|items| {
+                        items.iter().any(|item| self.carries_bytes(item))
+                    })
+            }
+            Expr::Array(array) => {
+                array.elems.iter().any(|item| self.carries_bytes(item))
+            }
+            Expr::Tuple(tuple) => {
+                tuple.elems.iter().any(|item| self.carries_bytes(item))
+            }
+            Expr::MethodCall(call) => {
+                self.carries_bytes(&call.receiver)
+                    || call.args.iter().any(|arg| self.carries_bytes(arg))
+            }
+            Expr::Path(path) => path
+                .path
+                .get_ident()
+                .and_then(|name| self.lookup(&name.to_string()))
+                .is_some_and(|ty| {
+                    ty.base == Base::Bytes || ty.element == Some(Base::Bytes)
+                }),
+            Expr::Unary(unary) => self.carries_bytes(&unary.expr),
+            Expr::Binary(binary) => {
+                self.carries_bytes(&binary.left)
+                    || self.carries_bytes(&binary.right)
+            }
+            Expr::Field(field) => self.carries_bytes(&field.base),
+            Expr::Index(index) => {
+                self.carries_bytes(&index.expr)
+                    || self.carries_bytes(&index.index)
+            }
+            Expr::Try(item) => self.carries_bytes(&item.expr),
+            Expr::Cast(cast) => self.carries_bytes(&cast.expr),
+            Expr::Paren(paren) => self.carries_bytes(&paren.expr),
+            Expr::Group(group) => self.carries_bytes(&group.expr),
+            Expr::Struct(item) => item
+                .fields
+                .iter()
+                .any(|field| self.carries_bytes(&field.expr)),
+            _ => false,
+        }
+    }
+
     /// instead of producing an invalid Luau string.
     fn byte_string(&mut self, expr: &Expr) -> Result<(String, Ty), Error> {
         let inner = strip_reference(expr);
@@ -637,7 +709,13 @@ impl<'a> Emitter<'a> {
                 array.elems.iter().cloned().collect::<Vec<_>>()
             }
             _ => {
-                let (text, _) = self.expr(expr)?;
+                let (text, ty) = self.expr(expr)?;
+                if !matches!(ty.base, Base::Str | Base::Text | Base::Bytes) {
+                    return Err(Error::at(
+                        expr.span(),
+                        "byte values must be a byte array literal or a Luau string; a byte vector has no exact representation",
+                    ));
+                }
                 return Ok((text, Ty::BYTES));
             }
         };
@@ -684,7 +762,10 @@ impl<'a> Emitter<'a> {
         };
         if matches!(ty.base, Base::Text | Base::Str | Base::Path) {
             if result {
-                return Ok((format!("({text}, nil)"), Ty::result(Base::Text)));
+                return Ok((
+                    format!("(function() return {text}, nil end)()"),
+                    Ty::result(Base::Text),
+                ));
             }
             return Ok((text, Ty::TEXT));
         }

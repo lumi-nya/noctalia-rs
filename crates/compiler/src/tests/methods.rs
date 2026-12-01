@@ -1104,7 +1104,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
             .expect("compiles");
     assert!(compiled.source.contains("break"), "{}", compiled.source);
     assert!(
-        compiled.source.contains("string.split"),
+        compiled.source.contains("string.sub"),
         "{}",
         compiled.source
     );

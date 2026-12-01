@@ -125,9 +125,14 @@ impl Runtime<'_> {
     /// pass a closure. A table with `__host_callback` or `__call` is the
     /// compiler's bridge form, which strict emit does not produce.
     fn reject_markers(&self, value: &LuaValue, depth: usize) -> LuaResult<()> {
-        const MAX_DEPTH: usize = 32;
-        if !self.host.strict() || depth > MAX_DEPTH {
+        const MAX_DEPTH: usize = 64;
+        if !self.host.strict() {
             return Ok(());
+        }
+        if depth > MAX_DEPTH {
+            return Err(mlua::Error::runtime(
+                "a strict value is nested deeper than 64 levels, which cannot be validated for bridge markers",
+            ));
         }
         let LuaValue::Table(table) = value else {
             return Ok(());

@@ -1281,9 +1281,13 @@ impl<'a> Emitter<'a> {
         )
     }
 
+    /// Splits from the right, the way `rsplit` does.
+    ///
+    /// Reversing a forward split puts overlapping separators in the wrong
+    /// place: `"aaa".rsplit("aa")` must yield `["", "a"]`, not `["a", ""]`.
     fn reverse_split(text: &str, separator: &str) -> String {
         format!(
-            "(function() local __parts = string.split({text}, {separator}); local __out = {{}}; for __i = #__parts, 1, -1 do __out[#__out + 1] = __parts[__i] end; __out.__next = 1; return __out end)()"
+            "(function() local __s, __sep = {text}, {separator}; local __out = {{}}; local __size = #__sep; local __end = #__s; if __size == 0 then __out[1] = __s; __out.__next = 1; return __out end; while true do local __at = nil; local __i = __end - __size + 1; while __i >= 1 do if string.sub(__s, __i, __i + __size - 1) == __sep then __at = __i break end __i = __i - 1 end; if __at == nil then break end; __out[#__out + 1] = string.sub(__s, __at + __size, __end); __end = __at - 1 end; __out[#__out + 1] = string.sub(__s, 1, __end); __out.__next = 1; return __out end)()"
         )
     }
 

@@ -9,8 +9,12 @@ impl<'a> Emitter<'a> {
             return Ok((empty_array(), Ty::LIST));
         }
         let mut values = Vec::new();
+        let mut bytes = false;
         for item in items {
             let (text, item_ty) = self.expr(item)?;
+            bytes = bytes
+                || item_ty.base == Base::Bytes
+                || item_ty.element == Some(Base::Bytes);
             if text.is_empty() {
                 continue;
             }
@@ -23,7 +27,11 @@ impl<'a> Emitter<'a> {
             )?;
             values.push(text);
         }
-        Ok((format!("{{ {} }}", values.join(", ")), Ty::LIST))
+        let ty = Ty {
+            element: bytes.then_some(Base::Bytes),
+            ..Ty::LIST
+        };
+        Ok((format!("{{ {} }}", values.join(", ")), ty))
     }
 
     pub(super) fn expr(&mut self, expr: &Expr) -> Result<(String, Ty), Error> {
@@ -1281,7 +1289,19 @@ impl<'a> Emitter<'a> {
                 Ty::OPT_VALUE,
             ));
         }
-        let (base, _) = self.expr(&index.expr)?;
+        let (base, base_ty) = self.expr(&index.expr)?;
+        if base_ty.base == Base::Bytes {
+            if key_ty.base != Base::Int {
+                return Err(Error::at(
+                    index.index.span(),
+                    "byte slices are indexed by an integer",
+                ));
+            }
+            return Ok((
+                format!("string.byte({base}, ({key}) + 1)"),
+                Ty::OPT_INT,
+            ));
+        }
         let base = if base.starts_with('{') {
             format!("({base})")
         } else {
