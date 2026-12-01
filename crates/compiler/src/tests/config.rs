@@ -51,7 +51,17 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 fn config_derive_reads_the_strict_table_in_field_order() {
     let output = compile_config(DERIVE, true).expect("strict compile");
 
-    assert!(!output.contains("noctalia.getConfig"), "{output}");
+    let reads = output
+        .lines()
+        .filter(|line| line.contains("noctalia.getConfig"))
+        .count();
+    let refresh = output
+        .lines()
+        .filter(|line| {
+            line.contains("CONFIG[") && line.contains("noctalia.getConfig")
+        })
+        .count();
+    assert_eq!(reads, refresh, "{output}");
     assert!(output.contains("CONFIG[\"message\"]"), "{output}");
     assert!(output.contains("CONFIG[\"enabled\"]"), "{output}");
     assert!(output.contains("CONFIG[\"count\"]"), "{output}");
@@ -174,7 +184,17 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 "#;
     let output = compile_config(handler, true).expect("strict compile");
-    assert!(!output.contains("noctalia.getConfig"), "{output}");
+    let reads = output
+        .lines()
+        .filter(|line| line.contains("noctalia.getConfig"))
+        .count();
+    let refresh = output
+        .lines()
+        .filter(|line| {
+            line.contains("CONFIG[") && line.contains("noctalia.getConfig")
+        })
+        .count();
+    assert_eq!(reads, refresh, "{output}");
     assert!(output.contains("CONFIG[\"message\"]"), "{output}");
     assert!(
         output.contains("bool_or(CONFIG[\"enabled\"], true)"),
@@ -443,4 +463,56 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     let output = compile_config(handler, true).expect("strict compile");
     assert!(output.contains("^[+-]?%d+$"), "{output}");
     assert!(!output.contains("% 1 ~= 0"), "{output}");
+}
+
+#[test]
+fn strict_config_refreshes_on_config_changed() {
+    let handler = r#"
+use noctalia_rs::Config;
+
+#[derive(Config)]
+struct Settings {
+    #[config(key = "message", default = "fallback")]
+    message: String,
+}
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let settings = Settings::from_ctx(ctx);
+    Ok(vec![Op::log(settings.message)])
+}
+"#;
+    let output = compile_config(handler, true).expect("strict compile");
+    assert!(
+        output.contains("local function __refresh_config()"),
+        "{output}"
+    );
+    assert!(
+        output
+            .contains("CONFIG[\"message\"] = noctalia.getConfig(\"message\")"),
+        "{output}"
+    );
+    assert!(
+        output.contains("function onConfigChanged() __refresh_config()"),
+        "{output}"
+    );
+}
+
+#[test]
+fn auto_config_emit_has_no_refresh_hook() {
+    let handler = r#"
+use noctalia_rs::Config;
+
+#[derive(Config)]
+struct Settings {
+    #[config(key = "message", default = "fallback")]
+    message: String,
+}
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let settings = Settings::from_ctx(ctx);
+    Ok(vec![Op::log(settings.message)])
+}
+"#;
+    let output = compile_config(handler, false).expect("auto compile");
+    assert!(!output.contains("__refresh_config"), "{output}");
 }

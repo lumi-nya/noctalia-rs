@@ -435,6 +435,64 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     assert!(messages.contains(&"true"), "{messages:?}");
 }
 #[test]
+fn strict_config_refreshes_after_a_config_change() {
+    let handler = r#"
+#[derive(noctalia_rs::Config)]
+struct Settings {
+    #[config(key = "message", default = "fallback")]
+    message: String,
+}
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let settings = Settings::from_ctx(ctx);
+    Ok(vec![Op::log(settings.message)])
+}
+"#;
+    let source =
+        format!("use noctalia_rs::{{Context, Op, Result}};\n{handler}\n");
+    let assets = Vec::new();
+    let keys = ["message"];
+    let compiled = compile(
+        &source,
+        &Options {
+            handler: "handler",
+            entry: "strict",
+            state_key: "strict.state",
+            kind: EntryKind::Widget,
+            strings: &keys,
+            settings: &keys,
+            module: "main",
+            modules: &[],
+            native: NativeMode::Deny,
+            strict: Some(StrictOptions {
+                config: "local CONFIG = { [\"message\"] = noctalia.getConfig(\"message\") }\n",
+                translations: TRANSLATIONS,
+                assets: &assets,
+            }),
+        },
+        )
+        .expect("compile refresh")
+        .source;
+
+    let dispatch = |event: &str, message: &str| {
+        let mut ctx = context(event, json!({}));
+        ctx.config = json!({ "message": message });
+        noctalia_rs_luau::dispatch_strict(&ctx, &[("strict", &compiled)])
+            .expect("strict dispatch")
+            .iter()
+            .filter_map(|op| serde_json::to_value(op).ok())
+            .find(|op| op["op"] == "log")
+            .and_then(|op| op["message"].as_str().map(ToOwned::to_owned))
+            .unwrap_or_default()
+    };
+
+    let first = dispatch("render", "one");
+    assert!(first.contains("one"), "{first}");
+    let second = dispatch("config_changed", "two");
+    assert!(second.contains("two"), "{second}");
+}
+
+#[test]
 fn strict_config_scalars_match_the_native_accessors() {
     let handler = r#"
 #[derive(noctalia_rs::Config)]
@@ -600,7 +658,13 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
         "local CONFIG = { [\"message\"] = \"from host\", [\"enabled\"] = false, [\"count\"] = 9 }\n",
     );
     assert_strict_contract(&populated);
-    assert!(!populated.contains("noctalia.getConfig"), "{populated}");
+    let direct = populated
+        .lines()
+        .filter(|line| {
+            line.contains("noctalia.getConfig") && !line.contains("CONFIG[")
+        })
+        .count();
+    assert_eq!(direct, 0, "{populated}");
     let messages = ops(&populated, "render", json!({}));
     let log = messages
         .iter()
