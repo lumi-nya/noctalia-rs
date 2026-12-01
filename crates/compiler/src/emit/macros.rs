@@ -318,7 +318,9 @@ impl<'a> Emitter<'a> {
                     return Ok(("nil".to_owned(), Ty::NULL));
                 }
                 let (text, ty) = self.expr(expr)?;
-                if ty.base == Base::Bytes || self.carries_bytes(expr) {
+                if self.strict()
+                    && (ty.base == Base::Bytes || self.carries_bytes(expr))
+                {
                     return Err(Error::at(
                         expr.span(),
                         "Bytes cannot be placed in json!; convert to Utf8Text first",
@@ -394,10 +396,14 @@ fn format_specifier(
     if plus && !ty.is_numeric() {
         return Err(unsupported());
     }
-    if ty.base == Base::Text && rest.contains('.') {
+    if ty.base == Base::Text
+        && rest
+            .chars()
+            .any(|character| character.is_ascii_digit() || character == '.')
+    {
         return Err(Error::at(
             mac.span(),
-            "`{:.n}` on Utf8Text is not supported: Rust counts characters and Luau counts bytes",
+            "width and precision on Utf8Text are not supported: Rust counts characters and Luau counts bytes",
         ));
     }
     let mut format = String::from("%");

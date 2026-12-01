@@ -10,6 +10,7 @@
 use std::cell::RefCell;
 
 use super::*;
+use string::literal_pattern;
 
 pub(super) fn reset_iter_done() {
     ITER_DONE.with(|slot| slot.borrow_mut().clear());
@@ -1166,6 +1167,15 @@ impl<'a> Emitter<'a> {
                 }
                 "rsplit" => {
                     let args = call.args.iter().collect::<Vec<_>>();
+                    if literal_pattern(arg(&args, 0, call)?).as_deref()
+                        == Some("")
+                    {
+                        return Err(Error::at(
+                            args.first()
+                                .map_or(call.method.span(), |arg| arg.span()),
+                            "an empty separator is not supported: it splits at character boundaries",
+                        ));
+                    }
                     let (text, _) = self.expr(&call.receiver)?;
                     let separator = self.expr(arg(&args, 0, call)?)?.0;
                     let parts = Self::reverse_split(&text, &separator);

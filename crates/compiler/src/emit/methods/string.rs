@@ -1,6 +1,6 @@
 use super::*;
 
-fn literal_pattern(expr: &Expr) -> Option<String> {
+pub(super) fn literal_pattern(expr: &Expr) -> Option<String> {
     let (text, ty) = constant(strip_reference(expr))?;
     if ty.is_string()
         && text.starts_with('"')
@@ -86,6 +86,14 @@ impl<'a> Emitter<'a> {
                     return Err(Error::at(
                         call.method.span(),
                         "rsplit() needs a string receiver",
+                    ));
+                }
+                if literal_pattern(arg(args, 0, call)?).as_deref() == Some("") {
+                    return Err(Error::at(
+                        call.args
+                            .first()
+                            .map_or(call.method.span(), Expr::span),
+                        "an empty separator is not supported: it splits at character boundaries",
                     ));
                 }
                 Ok((Self::reverse_split(receiver, &separator), Ty::LIST))

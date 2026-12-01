@@ -371,7 +371,9 @@ impl<'a> Emitter<'a> {
             if name == "serde_json::to_string" {
                 let argument = arg(&args, 0, call)?;
                 let (text, value_ty) = self.expr(argument)?;
-                if value_ty.base == Base::Bytes || self.carries_bytes(argument)
+                if self.strict()
+                    && (value_ty.base == Base::Bytes
+                        || self.carries_bytes(argument))
                 {
                     return Err(Error::at(
                         call.span(),
@@ -640,21 +642,20 @@ impl<'a> Emitter<'a> {
     /// bytes) is used as is. Literal elements outside `0..=255` fail here
     /// Whether an expression can carry raw bytes into a JSON encoder.
     ///
-    /// A byte value can sit inside a list, tuple or map literal, so the JSON
-    /// boundary looks through the expression instead of its outer type only.
+    /// Only aggregates are inspected, plus a direct byte constructor. A call,
+    /// method result or arithmetic expression is judged by its own emitted
+    /// type at the boundary, so `Bytes::new(..).len()` stays a number.
     pub(super) fn carries_bytes(&self, expr: &Expr) -> bool {
         match strip_reference(expr) {
-            Expr::Call(call) => {
-                matches!(
-                    path_last_name(&call.func).as_deref(),
-                    Some(
-                        "Bytes::new"
-                            | "Bytes::from"
-                            | "ByteBuf::new"
-                            | "ByteBuf::from"
-                    )
-                ) || call.args.iter().any(|arg| self.carries_bytes(arg))
-            }
+            Expr::Call(call) => matches!(
+                path_last_name(&call.func).as_deref(),
+                Some(
+                    "Bytes::new"
+                        | "Bytes::from"
+                        | "ByteBuf::new"
+                        | "ByteBuf::from"
+                )
+            ),
             Expr::Macro(mac) => {
                 macro_name(mac) == "vec"
                     && parse_vec(mac).is_ok_and(|items| {
@@ -667,10 +668,6 @@ impl<'a> Emitter<'a> {
             Expr::Tuple(tuple) => {
                 tuple.elems.iter().any(|item| self.carries_bytes(item))
             }
-            Expr::MethodCall(call) => {
-                self.carries_bytes(&call.receiver)
-                    || call.args.iter().any(|arg| self.carries_bytes(arg))
-            }
             Expr::Path(path) => path
                 .path
                 .get_ident()
@@ -678,16 +675,6 @@ impl<'a> Emitter<'a> {
                 .is_some_and(|ty| {
                     ty.base == Base::Bytes || ty.element == Some(Base::Bytes)
                 }),
-            Expr::Unary(unary) => self.carries_bytes(&unary.expr),
-            Expr::Binary(binary) => {
-                self.carries_bytes(&binary.left)
-                    || self.carries_bytes(&binary.right)
-            }
-            Expr::Field(field) => self.carries_bytes(&field.base),
-            Expr::Index(index) => {
-                self.carries_bytes(&index.expr)
-                    || self.carries_bytes(&index.index)
-            }
             Expr::Try(item) => self.carries_bytes(&item.expr),
             Expr::Cast(cast) => self.carries_bytes(&cast.expr),
             Expr::Paren(paren) => self.carries_bytes(&paren.expr),

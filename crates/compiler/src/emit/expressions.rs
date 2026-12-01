@@ -9,12 +9,10 @@ impl<'a> Emitter<'a> {
             return Ok((empty_array(), Ty::LIST));
         }
         let mut values = Vec::new();
-        let mut bytes = false;
+        let mut bytes = true;
         for item in items {
             let (text, item_ty) = self.expr(item)?;
-            bytes = bytes
-                || item_ty.base == Base::Bytes
-                || item_ty.element == Some(Base::Bytes);
+            bytes = bytes && item_ty.base == Base::Bytes;
             if text.is_empty() {
                 continue;
             }

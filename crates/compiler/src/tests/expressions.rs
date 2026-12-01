@@ -568,6 +568,24 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
+fn auto_mode_still_json_encodes_a_byte_buffer() {
+    let handler = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let encoded = serde_json::to_string(&ByteBuf::new(vec![1u8]))?;
+    Ok(vec![Op::log(encoded)])
+}
+"#;
+    let compiled =
+        compile(&source(handler), &options("handler", EntryKind::Service))
+            .expect("auto compile");
+    assert!(
+        compiled.source.contains("json.encode("),
+        "{}",
+        compiled.source
+    );
+}
+
+#[test]
 fn auto_mode_keeps_byte_and_text_strings_without_markers() {
     let handler = r#"
 use noctalia_rs::{Bytes, Utf8Text};

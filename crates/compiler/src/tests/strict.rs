@@ -415,7 +415,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn strict_text_formatting_aligns_left_and_rejects_precision() {
+fn strict_text_formatting_rejects_byte_counted_width_and_precision() {
     let aligned = r#"
 use noctalia_rs::Utf8Text;
 
@@ -424,8 +424,9 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(format!("[{:4}]", text))])
 }
 "#;
-    let output = compile_strict(aligned, &[]).expect("compile");
-    assert!(output.contains("%-4s"), "{output}");
+    let error = compile_strict(aligned, &[]).expect_err("width");
+    assert!(error.contains("widget.rs:"), "{error}");
+    assert!(error.contains("counts bytes"), "{error}");
 
     let precise = r#"
 use noctalia_rs::Utf8Text;
@@ -437,7 +438,54 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 "#;
     let error = compile_strict(precise, &[]).expect_err("precision");
     assert!(error.contains("widget.rs:"), "{error}");
-    assert!(error.contains("counts characters"), "{error}");
+    assert!(error.contains("counts bytes"), "{error}");
+}
+
+#[test]
+fn strict_json_allows_a_byte_length_and_plain_text_formatting() {
+    let handler = r#"
+use noctalia_rs::{Bytes, Utf8Text};
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let size = Bytes::new(vec![255u8]).len();
+    let text = Utf8Text::new("h");
+    let value = json!({ "size": size, "text": text.as_str() });
+    Ok(vec![Op::log(value.to_string())])
+}
+"#;
+    let output = compile_strict(handler, &[]).expect("compile");
+    assert!(output.contains("(json.encode(value))"), "{output}");
+}
+
+#[test]
+fn strict_nested_byte_lists_keep_their_list_type() {
+    let handler = r#"
+use noctalia_rs::Bytes;
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let rows = vec![vec![Bytes::new(vec![65u8])]];
+    let sizes = rows.iter().map(|row| row[0].len()).collect::<Vec<_>>();
+    Ok(vec![Op::log(sizes.len().to_string())])
+}
+"#;
+    let output = compile_strict(handler, &[]).expect("compile");
+    assert!(
+        !output.contains("string.byte(row"),
+        "a nested list was read as bytes: {output}"
+    );
+}
+
+#[test]
+fn strict_rsplit_rejects_an_empty_separator() {
+    let handler = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let parts: Vec<&str> = "ab".rsplit("").collect();
+    Ok(vec![Op::log(parts.len().to_string())])
+}
+"#;
+    let error = compile_strict(handler, &[]).expect_err("empty separator");
+    assert!(error.contains("widget.rs:"), "{error}");
+    assert!(error.contains("empty separator"), "{error}");
 }
 
 #[test]
