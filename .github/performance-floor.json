@@ -339,28 +339,28 @@
       "updatedAt": "2026-11-30T23:54:09.470Z"
     },
     "plugin_als_brightness_luau": {
-      "sha": "c677f29649fcd3f94f82d7e360bb9c066b20ba03",
+      "sha": "2c9675037cf690ebe8019d10a226b3f3b5115e97",
       "method": 1,
-      "medianMs": 0.152771,
-      "worstMedianMs": 0.153827,
-      "p95Ms": 0.160082,
-      "worstP95Ms": 0.162665,
-      "p99Ms": 0.16576000000000002,
-      "worstP99Ms": 0.172881,
+      "medianMs": 0.160889,
+      "worstMedianMs": 0.1631275,
+      "p95Ms": 0.167319,
+      "worstP95Ms": 0.17959799999999998,
+      "p99Ms": 0.17346899999999998,
+      "worstP99Ms": 0.19756400000000002,
       "budgetMs": 2,
-      "updatedAt": "2026-11-27T22:22:50.807Z"
+      "updatedAt": "2026-12-01T16:50:50.355Z"
     },
     "plugin_als_brightness_rust": {
-      "sha": "f7f75739862f8a5aa8ca6012fe5c463447d91ada",
+      "sha": "2c9675037cf690ebe8019d10a226b3f3b5115e97",
       "method": 1,
-      "medianMs": 0.039028,
-      "worstMedianMs": 0.039514,
-      "p95Ms": 0.040496000000000004,
-      "worstP95Ms": 0.04256,
-      "p99Ms": 0.047920000000000004,
-      "worstP99Ms": 0.048731000000000003,
+      "medianMs": 0.031046,
+      "worstMedianMs": 0.031446999999999996,
+      "p95Ms": 0.031627,
+      "worstP95Ms": 0.035773,
+      "p99Ms": 0.039348,
+      "worstP99Ms": 0.046359000000000004,
       "budgetMs": 0.5,
-      "updatedAt": "2026-11-27T14:03:35.410Z"
+      "updatedAt": "2026-12-01T16:50:50.355Z"
     },
     "plugin_mihomo_control_luau": {
       "sha": "9b566798663f140e5eaee0e6f972833040782540",
@@ -375,16 +375,16 @@
       "updatedAt": "2026-11-27T20:00:48.892Z"
     },
     "plugin_mihomo_control_rust": {
-      "sha": "c337bfc48e4aedbb2c14b294819fc7715411fb2a",
+      "sha": "2c9675037cf690ebe8019d10a226b3f3b5115e97",
       "method": 1,
-      "medianMs": 0.8886285,
-      "worstMedianMs": 0.8947569999999999,
-      "p95Ms": 0.9108229999999999,
-      "worstP95Ms": 0.91744,
-      "p99Ms": 0.914549,
-      "worstP99Ms": 0.974202,
+      "medianMs": 0.8610115,
+      "worstMedianMs": 0.9010349999999999,
+      "p95Ms": 0.890514,
+      "worstP95Ms": 0.9205809999999999,
+      "p99Ms": 0.9080090000000001,
+      "worstP99Ms": 0.944187,
       "budgetMs": 4,
-      "updatedAt": "2026-11-30T15:36:56.995Z"
+      "updatedAt": "2026-12-01T16:50:50.355Z"
     },
     "plugin_file_search_luau": {
       "sha": "bb0c1311203ad9074c9744efb745aae65ad1da56",
@@ -471,16 +471,16 @@
       "updatedAt": "2026-11-30T16:04:22.021Z"
     },
     "generated_event_compiled": {
-      "sha": "62887a017adea4b38bf8171b3e03ad2e6de340a8",
+      "sha": "2c9675037cf690ebe8019d10a226b3f3b5115e97",
       "method": 1,
-      "medianMs": 0.0035555,
-      "worstMedianMs": 0.003626,
-      "p95Ms": 0.004066,
-      "worstP95Ms": 0.0044859999999999995,
-      "p99Ms": 0.005848,
-      "worstP99Ms": 0.016605,
+      "medianMs": 0.0039885,
+      "worstMedianMs": 0.004079000000000001,
+      "p95Ms": 0.004476999999999999,
+      "worstP95Ms": 0.004776,
+      "p99Ms": 0.005248999999999999,
+      "worstP99Ms": 0.014223,
       "budgetMs": 0.1,
-      "updatedAt": "2026-11-30T18:21:45.267Z"
+      "updatedAt": "2026-12-01T16:50:50.355Z"
     },
     "bridge_event": {
       "sha": "df72e299c88bad8a85616cf3227d27e39353698c",
