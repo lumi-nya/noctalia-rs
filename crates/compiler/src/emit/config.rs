@@ -46,6 +46,13 @@ impl<'a> Emitter<'a> {
             return Ok(None);
         }
         let class = segments[segments.len() - 2].clone();
+        let Some(fields) = self
+            .program
+            .config_fields(&self.module, &class)
+            .map(<[ConfigField]>::to_vec)
+        else {
+            return Ok(None);
+        };
         if segments.len() > 2
             && segments[..segments.len() - 2] != [self.module.clone()]
         {
@@ -54,20 +61,14 @@ impl<'a> Emitter<'a> {
                 "a qualified config struct path is not supported: the field list comes from the calling module",
             ));
         }
-        let Some(fields) = self
-            .program
-            .config_fields(&self.module, &class)
-            .map(<[ConfigField]>::to_vec)
-        else {
-            return Ok(None);
-        };
         if args.len() != 1 || !self.is_ctx_expr(args[0]) {
             return Err(Error::at(call.span(), UNSUPPORTED_ARG));
         }
 
         let result = self.temp();
         self.line(&format!("local {result} = {{}}"));
-        self.classes.insert(result.clone(), class);
+        self.classes.insert(result.clone(), class.clone());
+        self.pending_class = Some(class);
         for field in fields {
             self.config_field(&result, &field);
         }
@@ -89,8 +90,10 @@ impl<'a> Emitter<'a> {
         match field.kind {
             ConfigKind::Str => {
                 let default = field.default.lua();
+                let kind = self.temp();
+                self.line(&format!("local {kind} = type({value})"));
                 self.line(&format!(
-                    "if {value} == nil then {target} = {default} else {target} = tostring({value}) end"
+                    "if {kind} == \"string\" or {kind} == \"number\" or {kind} == \"boolean\" then {target} = tostring({value}) else {target} = {default} end"
                 ));
             }
             ConfigKind::Bool => {
@@ -109,13 +112,19 @@ impl<'a> Emitter<'a> {
             }
             ConfigKind::I32 | ConfigKind::U32 => {
                 let number = self.temp();
+                let text = self.temp();
                 let default = field.default.lua();
                 let (minimum, maximum) =
                     ConfigLiteral::integer_range(field.kind)
                         .expect("integer config fields have a range");
-                self.line(&format!("local {number} = tonumber({value})"));
                 self.line(&format!(
-                    "if {number} == nil or {number} % 1 ~= 0 or {number} < {minimum} or {number} > {maximum} then {target} = {default} else {target} = {number} end"
+                    "local {text} = type({value}) == \"string\" and {value} or tostring({value})"
+                ));
+                self.line(&format!(
+                    "local {number} = string.match({text}, \"^[+-]?%d+$\") and tonumber({text}) or nil"
+                ));
+                self.line(&format!(
+                    "if {number} == nil or {number} < {minimum} or {number} > {maximum} then {target} = {default} else {target} = {number} end"
                 ));
             }
         }

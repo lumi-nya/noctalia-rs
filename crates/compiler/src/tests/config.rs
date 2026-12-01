@@ -97,7 +97,7 @@ fn config_derive_checks_integer_width_and_signedness() {
     let output = compile_config(DERIVE, true).expect("strict compile");
     assert!(output.contains("4294967295"), "{output}");
     assert!(output.contains("< 0"), "{output}");
-    assert!(output.contains("% 1 ~= 0"), "{output}");
+    assert!(output.contains("^[+-]?%d+$"), "{output}");
     assert!(
         output.contains("tonumber(") && output.contains("CONFIG[\"scale\"]"),
         "{output}"
@@ -354,4 +354,93 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     assert!(output.contains("[\"repeat\"] = \"assigned\""), "{output}");
     assert!(!output.contains(".[\"repeat\"]"), "{output}");
     assert!(!output.contains(".repeat"), "{output}");
+}
+
+#[test]
+fn bound_config_struct_keeps_its_field_types() {
+    let handler = r#"
+use noctalia_rs::Config;
+
+#[derive(Config)]
+struct Settings {
+    #[config(key = "count", default = 4)]
+    count: u32,
+}
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let settings = Settings::from_ctx(ctx);
+    let half = settings.count / 2;
+    Ok(vec![Op::log(half.to_string())])
+}
+"#;
+    let output = compile_config(handler, true).expect("strict compile");
+    assert!(output.contains("math.modf(settings.count / 2)"), "{output}");
+}
+
+#[test]
+fn non_config_from_ctx_calls_still_compile() {
+    let handler = r#"
+mod other {
+    pub struct Reader;
+
+    impl Reader {
+        pub fn from_ctx(_ctx: &Context) -> u32 {
+            7
+        }
+    }
+}
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let value = other::Reader::from_ctx(ctx);
+    Ok(vec![Op::log(value.to_string())])
+}
+"#;
+    let output = compile_config(handler, false).expect("auto compile");
+    assert!(output.contains("__t1 = 7"), "{output}");
+}
+
+#[test]
+fn string_config_fields_ignore_tables() {
+    let handler = r#"
+use noctalia_rs::Config;
+
+#[derive(Config)]
+struct Settings {
+    #[config(key = "message", default = "fallback")]
+    message: String,
+}
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let settings = Settings::from_ctx(ctx);
+    Ok(vec![Op::log(settings.message)])
+}
+"#;
+    let output = compile_config(handler, true).expect("strict compile");
+    assert!(output.contains("== \"number\""), "{output}");
+    assert!(output.contains("== \"boolean\""), "{output}");
+    assert!(
+        !output.contains("else __t1.message = tostring("),
+        "{output}"
+    );
+}
+
+#[test]
+fn integer_config_fields_require_decimal_digits() {
+    let handler = r#"
+use noctalia_rs::Config;
+
+#[derive(Config)]
+struct Settings {
+    #[config(key = "count", default = 3)]
+    count: u32,
+}
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let settings = Settings::from_ctx(ctx);
+    Ok(vec![Op::log(settings.count.to_string())])
+}
+"#;
+    let output = compile_config(handler, true).expect("strict compile");
+    assert!(output.contains("^[+-]?%d+$"), "{output}");
+    assert!(!output.contains("% 1 ~= 0"), "{output}");
 }

@@ -435,6 +435,73 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     assert!(messages.contains(&"true"), "{messages:?}");
 }
 #[test]
+fn strict_config_scalars_match_the_native_accessors() {
+    let handler = r#"
+#[derive(noctalia_rs::Config)]
+struct Settings {
+    #[config(key = "message", default = "fallback")]
+    message: String,
+    #[config(key = "count", default = 3)]
+    count: u32,
+}
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let settings = Settings::from_ctx(ctx);
+    let half = settings.count / 2;
+    Ok(vec![Op::log(format!("{}:{}", settings.message, half))])
+}
+"#;
+    let run = |config: &'static str| {
+        let source =
+            format!("use noctalia_rs::{{Context, Op, Result}};\n{handler}\n");
+        let assets = Vec::new();
+        let keys = ["message", "count"];
+        let compiled = compile(
+            &source,
+            &Options {
+                handler: "handler",
+                entry: "strict",
+                state_key: "strict.state",
+                kind: EntryKind::Widget,
+                strings: &keys,
+                settings: &keys,
+                module: "main",
+                modules: &[],
+                native: NativeMode::Deny,
+                strict: Some(StrictOptions {
+                    config,
+                    translations: TRANSLATIONS,
+                    assets: &assets,
+                }),
+            },
+        )
+        .expect("compile scalars")
+        .source;
+        let messages = ops(&compiled, "render", json!({}));
+        let log = messages
+            .iter()
+            .find(|op| op["op"] == "log")
+            .expect("log op");
+        log["message"].as_str().expect("message").to_owned()
+    };
+
+    // A decimal string is not an integer to Rust's parser, so the default holds.
+    let decimal = run(
+        "local CONFIG = { [\"message\"] = \"ok\", [\"count\"] = \"4.0\" }\n",
+    );
+    assert!(decimal.contains("ok:1"), "{decimal}");
+
+    let digits =
+        run("local CONFIG = { [\"message\"] = \"ok\", [\"count\"] = \"5\" }\n");
+    assert!(digits.contains("ok:2"), "{digits}");
+
+    // A table is not a string, so the declared default holds.
+    let table =
+        run("local CONFIG = { [\"message\"] = { a = 1 }, [\"count\"] = 9 }\n");
+    assert!(table.contains("fallback:4"), "{table}");
+}
+
+#[test]
 fn strict_config_field_named_after_a_luau_keyword_parses() {
     let handler = r#"
 #[derive(noctalia_rs::Config)]
