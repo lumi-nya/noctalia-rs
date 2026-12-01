@@ -29,6 +29,11 @@ pub(super) fn strict_config_key(expr: &Expr) -> Result<(), Error> {
 }
 
 impl<'a> Emitter<'a> {
+    /// Whether the entry's generated table carries this key.
+    pub(super) fn declares_config_key(&self, key: &str) -> bool {
+        self.settings.iter().any(|item| item == key)
+    }
+
     pub(super) fn config_from_ctx(
         &mut self,
         call: &ExprCall,

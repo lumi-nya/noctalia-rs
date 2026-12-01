@@ -548,3 +548,32 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
         "{output}"
     );
 }
+
+#[test]
+fn undeclared_strict_keys_fall_back_to_the_host_read() {
+    let handler = r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let message = ctx.config_str("message").unwrap_or_default();
+    let extra = ctx.config_str("external").unwrap_or_default();
+    let flag = ctx.config_bool("external_flag", false);
+    let value = ctx.config.get("external_value");
+    let _ = (flag, value);
+    Ok(vec![Op::log(format!("{message}{extra}"))])
+}
+"#;
+    let output = compile_config(handler, true).expect("strict compile");
+    assert!(output.contains("CONFIG[\"message\"]"), "{output}");
+    assert!(
+        output.contains("noctalia.getConfig(\"external\")"),
+        "{output}"
+    );
+    assert!(
+        output.contains("noctalia.getConfig(\"external_flag\")"),
+        "{output}"
+    );
+    assert!(
+        output.contains("noctalia.getConfig(\"external_value\")"),
+        "{output}"
+    );
+    assert!(!output.contains("CONFIG[\"external\""), "{output}");
+}

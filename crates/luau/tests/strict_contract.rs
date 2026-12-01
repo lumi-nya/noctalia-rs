@@ -493,6 +493,58 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
+fn strict_undeclared_config_keys_read_the_host() {
+    let handler = r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let declared = ctx.config_str("message").unwrap_or_default();
+    let external = ctx.config_str("external").unwrap_or_default();
+    Ok(vec![Op::log(format!("{declared}:{external}"))])
+}
+"#;
+    let source =
+        format!("use noctalia_rs::{{Context, Op, Result}};\n{handler}\n");
+    let assets = Vec::new();
+    let keys = ["message"];
+    let compiled = compile(
+        &source,
+        &Options {
+            handler: "handler",
+            entry: "strict",
+            state_key: "strict.state",
+            kind: EntryKind::Widget,
+            strings: &keys,
+            settings: &keys,
+            module: "main",
+            modules: &[],
+            native: NativeMode::Deny,
+            strict: Some(StrictOptions {
+                config: "local CONFIG = { [\"message\"] = noctalia.getConfig(\"message\") }\n",
+                translations: TRANSLATIONS,
+                assets: &assets,
+            }),
+        },
+    )
+    .expect("compile undeclared key")
+    .source;
+
+    let mut ctx = context("render", json!({}));
+    ctx.config = json!({ "message": "declared", "external": "host" });
+    let messages: Vec<Value> =
+        noctalia_rs_luau::dispatch_strict(&ctx, &[("strict", &compiled)])
+            .expect("strict dispatch")
+            .iter()
+            .filter_map(|op| serde_json::to_value(op).ok())
+            .collect();
+    let log = messages
+        .iter()
+        .find(|op| op["op"] == "log")
+        .expect("log op");
+    let message = log["message"].as_str().expect("message");
+    assert!(message.contains("declared"), "{message}");
+    assert!(message.contains("host"), "{message}");
+}
+
+#[test]
 fn strict_config_struct_update_with_a_keyword_field_parses() {
     let handler = r#"
 #[derive(noctalia_rs::Config)]

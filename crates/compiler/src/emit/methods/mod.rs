@@ -1549,7 +1549,8 @@ impl<'a> Emitter<'a> {
             if self.strict() {
                 strict_config_key(arg(&args, 0, call)?)?;
             }
-            if self.strict() {
+            if self.strict() && self.declares_config_key(key.trim_matches('"'))
+            {
                 self.uses_config_table = true;
                 return Ok((format!("CONFIG[{key}]"), Ty::OPT_VALUE));
             }
@@ -1691,6 +1692,8 @@ impl<'a> Emitter<'a> {
                 let raw = key.trim_matches('"');
                 if self.strict() {
                     strict_config_key(arg(args, 0, call)?)?;
+                }
+                if self.strict() && self.declares_config_key(raw) {
                     self.uses_config_table = true;
                     let source = format!("CONFIG[{key}]");
                     if self.strings.iter().any(|item| item == raw) {
@@ -1717,16 +1720,20 @@ impl<'a> Emitter<'a> {
             }
             "config_bool" => {
                 self.uses_bool_or = true;
+                let key = self.string_arg(args, 0, call)?;
                 if self.strict() {
                     strict_config_key(arg(args, 0, call)?)?;
+                }
+                let declared =
+                    self.strict() && self.declares_config_key(key.trim_matches('"'));
+                if declared {
                     self.uses_config_table = true;
                 }
-                let key = self.string_arg(args, 0, call)?;
                 let (default, _) = self.expr(arg(args, 1, call)?)?;
                 Ok((
                     format!(
                         "bool_or({}, {default})",
-                        if self.strict() {
+                        if declared {
                             format!("CONFIG[{key}]")
                         } else {
                             format!("noctalia.getConfig({key})")
