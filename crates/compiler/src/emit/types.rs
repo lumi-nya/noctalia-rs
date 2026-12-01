@@ -46,6 +46,9 @@ pub(crate) struct Ty {
     /// are bytes, two means lists of bytes, and so on. Zero means unknown.
     /// Nested lists stay tables.
     pub(crate) element_bytes: u8,
+    /// The value is built only from empty lists, so it carries no element
+    /// type and must not contradict a sibling that does.
+    pub(crate) empty: bool,
 }
 
 impl Ty {
@@ -59,6 +62,7 @@ impl Ty {
             element: None,
             bytes: false,
             element_bytes: 0,
+            empty: false,
         }
     }
 
@@ -72,6 +76,7 @@ impl Ty {
             element: None,
             bytes: false,
             element_bytes: 0,
+            empty: false,
         }
     }
 
@@ -85,6 +90,7 @@ impl Ty {
             element: None,
             bytes: false,
             element_bytes: 0,
+            empty: false,
         }
     }
 
@@ -112,6 +118,7 @@ impl Ty {
         element: None,
         bytes: false,
         element_bytes: 0,
+        empty: false,
     };
     pub(crate) const LIST: Self = Self::new(Base::List);
     pub(crate) const OPT_LIST: Self = Self::opt(Base::List);
@@ -130,6 +137,7 @@ impl Ty {
         element: None,
         bytes: false,
         element_bytes: 0,
+        empty: false,
     };
     pub(crate) const LIST_OF_KEYS: Self = Self {
         base: Base::List,
@@ -140,6 +148,7 @@ impl Ty {
         element: Some(Base::Str),
         bytes: false,
         element_bytes: 0,
+        empty: false,
     };
     pub(crate) const STRING_LIST: Self = Self {
         base: Base::List,
@@ -150,6 +159,7 @@ impl Ty {
         element: Some(Base::Str),
         bytes: false,
         element_bytes: 0,
+        empty: false,
     };
 
     pub(crate) const fn is_numeric(self) -> bool {

@@ -6,23 +6,33 @@ impl<'a> Emitter<'a> {
         items: &[Expr],
     ) -> Result<(String, Ty), Error> {
         if items.is_empty() {
-            return Ok((empty_array(), Ty::LIST));
+            return Ok((
+                empty_array(),
+                Ty {
+                    empty: true,
+                    ..Ty::LIST
+                },
+            ));
         }
         let mut values = Vec::new();
         let mut all_bytes = true;
         let mut any_bytes = false;
+        let mut only_empty = true;
         let mut depth = 0u8;
         for item in items {
             let (text, item_ty) = self.expr(item)?;
             all_bytes = all_bytes && item_ty.base == Base::Bytes;
             let child = if item_ty.base == Base::Bytes {
                 0
-            } else if item_ty.base == Base::List {
+            } else if item_ty.base == Base::List && item_ty.element_bytes > 0 {
                 item_ty.element_bytes
             } else {
                 u8::MAX
             };
-            if !is_empty_list(item) {
+            if item_ty.empty {
+                all_bytes = false;
+            } else {
+                only_empty = false;
                 depth = if depth == 0 {
                     child
                 } else if depth == child {
@@ -45,20 +55,18 @@ impl<'a> Emitter<'a> {
             )?;
             values.push(text);
         }
+        let known = !only_empty && depth != u8::MAX;
         let ty = Ty {
             element: if all_bytes {
                 Some(Base::Bytes)
-            } else if depth > 1 && depth != u8::MAX {
+            } else if known && depth > 1 {
                 Some(Base::List)
             } else {
                 None
             },
             bytes: any_bytes,
-            element_bytes: if depth == u8::MAX {
-                0
-            } else {
-                depth.saturating_add(1)
-            },
+            element_bytes: if !known { 0 } else { depth.saturating_add(1) },
+            empty: only_empty,
             ..Ty::LIST
         };
         Ok((format!("{{ {} }}", values.join(", ")), ty))
@@ -348,18 +356,24 @@ impl<'a> Emitter<'a> {
                 let mut values = Vec::new();
                 let mut all_bytes = true;
                 let mut any_bytes = false;
+                let mut only_empty = true;
                 let mut depth = 0u8;
                 for item in &array.elems {
                     let (text, item_ty) = self.expr(item)?;
                     all_bytes = all_bytes && item_ty.base == Base::Bytes;
                     let child = if item_ty.base == Base::Bytes {
                         0
-                    } else if item_ty.base == Base::List {
+                    } else if item_ty.base == Base::List
+                        && item_ty.element_bytes > 0
+                    {
                         item_ty.element_bytes
                     } else {
                         u8::MAX
                     };
-                    if !is_empty_list(item) {
+                    if item_ty.empty {
+                        all_bytes = false;
+                    } else {
+                        only_empty = false;
                         depth = if depth == 0 {
                             child
                         } else if depth == child {
@@ -383,22 +397,24 @@ impl<'a> Emitter<'a> {
                     }
                 }
                 let empty = array.elems.is_empty();
+                let known = !empty && !only_empty && depth != u8::MAX;
                 let ty = Ty {
                     element: if empty {
                         None
                     } else if all_bytes {
                         Some(Base::Bytes)
-                    } else if depth > 1 && depth != u8::MAX {
+                    } else if known && depth > 1 {
                         Some(Base::List)
                     } else {
                         None
                     },
                     bytes: any_bytes,
-                    element_bytes: if empty || depth == u8::MAX {
-                        0
-                    } else {
+                    element_bytes: if known {
                         depth.saturating_add(1)
+                    } else {
+                        0
                     },
+                    empty: empty || only_empty,
                     ..Ty::LIST
                 };
                 Ok((format!("{{ {} }}", values.join(", ")), ty))
@@ -2099,18 +2115,5 @@ fn pattern_binding_names(pattern: &Pat, names: &mut Vec<String>) {
             }
         }
         _ => {}
-    }
-}
-
-/// Whether an expression is an empty list literal, which says nothing about
-/// the element type its siblings share.
-fn is_empty_list(expr: &Expr) -> bool {
-    match strip_reference(expr) {
-        Expr::Array(array) => array.elems.is_empty(),
-        Expr::Macro(mac) => {
-            macro_name(mac) == "vec"
-                && parse_vec(mac).is_ok_and(|items| items.is_empty())
-        }
-        _ => false,
     }
 }
