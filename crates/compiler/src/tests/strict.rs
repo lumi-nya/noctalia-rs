@@ -719,6 +719,31 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
+fn strict_empty_sibling_list_keeps_the_element_depth() {
+    for handler in [
+        r#"
+use noctalia_rs::Bytes;
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let byte = vec![vec![Bytes::new(vec![65u8])], vec![]][0][0][0];
+    Ok(vec![Op::log(byte.to_string())])
+}
+"#,
+        r#"
+use noctalia_rs::Bytes;
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let byte = vec![vec![], vec![Bytes::new(vec![65u8])]][1][0][0];
+    Ok(vec![Op::log(byte.to_string())])
+}
+"#,
+    ] {
+        let output = compile_strict(handler, &[]).expect("compile");
+        assert!(output.contains("string.byte("), "{output}");
+    }
+}
+
+#[test]
 fn strict_empty_array_is_not_a_byte_list() {
     let handler = r#"
 fn handler(_ctx: &Context) -> Result<Vec<Op>> {

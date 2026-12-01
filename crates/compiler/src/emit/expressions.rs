@@ -22,13 +22,15 @@ impl<'a> Emitter<'a> {
             } else {
                 u8::MAX
             };
-            depth = if depth == 0 {
-                child
-            } else if depth == child {
-                depth
-            } else {
-                u8::MAX
-            };
+            if !is_empty_list(item) {
+                depth = if depth == 0 {
+                    child
+                } else if depth == child {
+                    depth
+                } else {
+                    u8::MAX
+                };
+            }
             any_bytes =
                 any_bytes || item_ty.base == Base::Bytes || item_ty.bytes;
             if text.is_empty() {
@@ -357,13 +359,15 @@ impl<'a> Emitter<'a> {
                     } else {
                         u8::MAX
                     };
-                    depth = if depth == 0 {
-                        child
-                    } else if depth == child {
-                        depth
-                    } else {
-                        u8::MAX
-                    };
+                    if !is_empty_list(item) {
+                        depth = if depth == 0 {
+                            child
+                        } else if depth == child {
+                            depth
+                        } else {
+                            u8::MAX
+                        };
+                    }
                     any_bytes = any_bytes
                         || item_ty.base == Base::Bytes
                         || item_ty.bytes;
@@ -2095,5 +2099,18 @@ fn pattern_binding_names(pattern: &Pat, names: &mut Vec<String>) {
             }
         }
         _ => {}
+    }
+}
+
+/// Whether an expression is an empty list literal, which says nothing about
+/// the element type its siblings share.
+fn is_empty_list(expr: &Expr) -> bool {
+    match strip_reference(expr) {
+        Expr::Array(array) => array.elems.is_empty(),
+        Expr::Macro(mac) => {
+            macro_name(mac) == "vec"
+                && parse_vec(mac).is_ok_and(|items| items.is_empty())
+        }
+        _ => false,
     }
 }
