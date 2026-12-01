@@ -338,7 +338,8 @@ impl<'a> Emitter<'a> {
                     }
                 }
                 let ty = Ty {
-                    element: all_bytes.then_some(Base::Bytes),
+                    element: (all_bytes && !array.elems.is_empty())
+                        .then_some(Base::Bytes),
                     bytes: any_bytes,
                     ..Ty::LIST
                 };

@@ -678,6 +678,22 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
+fn strict_empty_array_is_not_a_byte_list() {
+    let handler = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let empty: [u8; 0] = [];
+    let first = empty[0];
+    Ok(vec![Op::log(first.to_string())])
+}
+"#;
+    let output = compile_strict(handler, &[]).expect("compile");
+    assert!(
+        !output.contains("string.byte("),
+        "an empty array was read as bytes: {output}"
+    );
+}
+
+#[test]
 fn strict_list_index_of_bytes_reads_one_byte() {
     let handler = r#"
 use noctalia_rs::Bytes;
