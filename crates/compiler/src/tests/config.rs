@@ -547,6 +547,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
         output.contains("function onConfigChanged() __refresh_config() end"),
         "{output}"
     );
+    assert!(!output.contains("body_events"), "{output}");
 }
 
 #[test]

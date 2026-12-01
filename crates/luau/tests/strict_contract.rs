@@ -493,6 +493,72 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
+fn strict_render_only_handler_refreshes_between_dispatches() {
+    let handler = r#"
+#[derive(noctalia_rs::Config)]
+struct Settings {
+    #[config(key = "message", default = "fallback")]
+    message: String,
+}
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    match ctx.widget_event() {
+        WidgetEvent::Render(_) => {
+            let settings = Settings::from_ctx(ctx);
+            Ok(vec![Op::log(settings.message)])
+        }
+        _ => Ok(Vec::new()),
+    }
+}
+"#;
+    let source =
+        format!("use noctalia_rs::{{Context, Op, Result}};\n{handler}\n");
+    let assets = Vec::new();
+    let keys = ["message"];
+    let compiled = compile(
+        &source,
+        &Options {
+            handler: "handler",
+            entry: "strict",
+            state_key: "strict.state",
+            kind: EntryKind::Widget,
+            strings: &keys,
+            settings: &keys,
+            module: "main",
+            modules: &[],
+            native: NativeMode::Deny,
+            strict: Some(StrictOptions {
+                config: "local CONFIG = { [\"message\"] = noctalia.getConfig(\"message\") }\n",
+                translations: TRANSLATIONS,
+                assets: &assets,
+            }),
+        },
+    )
+    .expect("compile render-only handler")
+    .source;
+    assert!(!compiled.contains("body_events"), "{compiled}");
+
+    let log = |event: &str, message: &str| {
+        let mut ctx = context(event, json!({}));
+        ctx.config = json!({ "message": message });
+        noctalia_rs_luau::dispatch_strict(&ctx, &[("strict", &compiled)])
+            .expect("strict dispatch")
+            .iter()
+            .filter_map(|op| serde_json::to_value(op).ok())
+            .find(|op| op["op"] == "log")
+            .and_then(|op| op["message"].as_str().map(ToOwned::to_owned))
+            .unwrap_or_default()
+    };
+
+    let first = log("render", "one");
+    assert!(first.contains("one"), "{first}");
+    let changed = log("config_changed", "two");
+    assert!(changed.is_empty(), "config_changed logged {changed}");
+    let second = log("render", "two");
+    assert!(second.contains("two"), "{second}");
+}
+
+#[test]
 fn strict_undeclared_config_keys_read_the_host() {
     let handler = r#"
 fn handler(ctx: &Context) -> Result<Vec<Op>> {
