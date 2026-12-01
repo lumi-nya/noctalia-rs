@@ -473,6 +473,21 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
+fn strict_json_rejects_bytes_in_a_mixed_tuple() {
+    let handler = r#"
+use noctalia_rs::Bytes;
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let payload = (Bytes::new(vec![255u8]), 1);
+    let value = json!({ "payload": payload });
+    Ok(vec![Op::log(value.to_string())])
+}
+"#;
+    let error = compile_strict(handler, &[]).expect_err("mixed tuple");
+    assert!(error.contains("cannot be placed in json!"), "{error}");
+}
+
+#[test]
 fn strict_json_allows_an_inline_utf8_conversion() {
     let handler = r#"
 use noctalia_rs::{Bytes, Utf8Text};

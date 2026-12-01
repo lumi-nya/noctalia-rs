@@ -38,6 +38,9 @@ pub(crate) struct Ty {
     pub(crate) absent: bool,
     /// Element type of a list that is known, used by `next()`.
     pub(crate) element: Option<Base>,
+    /// The value holds raw bytes somewhere inside it, which a JSON encoder
+    /// cannot represent without a marker.
+    pub(crate) bytes: bool,
 }
 
 impl Ty {
@@ -49,6 +52,7 @@ impl Ty {
             null: false,
             absent: false,
             element: None,
+            bytes: false,
         }
     }
 
@@ -60,6 +64,7 @@ impl Ty {
             null: false,
             absent: false,
             element: None,
+            bytes: false,
         }
     }
 
@@ -71,6 +76,7 @@ impl Ty {
             null: false,
             absent: false,
             element: None,
+            bytes: false,
         }
     }
 
@@ -96,6 +102,7 @@ impl Ty {
         null: false,
         absent: true,
         element: None,
+        bytes: false,
     };
     pub(crate) const LIST: Self = Self::new(Base::List);
     pub(crate) const OPT_LIST: Self = Self::opt(Base::List);
@@ -112,6 +119,7 @@ impl Ty {
         null: true,
         absent: false,
         element: None,
+        bytes: false,
     };
     pub(crate) const LIST_OF_KEYS: Self = Self {
         base: Base::List,
@@ -120,6 +128,7 @@ impl Ty {
         null: false,
         absent: false,
         element: Some(Base::Str),
+        bytes: false,
     };
     pub(crate) const STRING_LIST: Self = Self {
         base: Base::List,
@@ -128,6 +137,7 @@ impl Ty {
         null: false,
         absent: false,
         element: Some(Base::Str),
+        bytes: false,
     };
 
     pub(crate) const fn is_numeric(self) -> bool {

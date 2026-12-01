@@ -201,17 +201,20 @@ impl<'a> Emitter<'a> {
             {
                 let mut values = Vec::new();
                 let mut shapes = Vec::new();
-                let mut bytes = true;
+                let mut all_bytes = true;
+                let mut any_bytes = false;
                 for argument in &args {
                     let (text, ty) = self.expr(argument)?;
-                    bytes = bytes && ty.base == Base::Bytes;
+                    all_bytes = all_bytes && ty.base == Base::Bytes;
+                    any_bytes = any_bytes || ty.base == Base::Bytes || ty.bytes;
                     shapes.push(TupleShape::Leaf(ty));
                     values.push(text);
                 }
                 let text = format!("{{ {} }}", values.join(", "));
                 self.tuple_expr_shapes.insert(text.clone(), shapes);
                 let ty = Ty {
-                    element: bytes.then_some(Base::Bytes),
+                    element: all_bytes.then_some(Base::Bytes),
+                    bytes: any_bytes,
                     ..Ty::VALUE
                 };
                 return Ok((text, ty));
@@ -679,7 +682,9 @@ impl<'a> Emitter<'a> {
                 .get_ident()
                 .and_then(|name| self.lookup(&name.to_string()))
                 .is_some_and(|ty| {
-                    ty.base == Base::Bytes || ty.element == Some(Base::Bytes)
+                    ty.base == Base::Bytes
+                        || ty.bytes
+                        || ty.element == Some(Base::Bytes)
                 }),
             Expr::Try(item) => self.carries_bytes(&item.expr),
             Expr::Cast(cast) => self.carries_bytes(&cast.expr),
@@ -709,7 +714,13 @@ impl<'a> Emitter<'a> {
                         "byte values must be a byte array literal or a Luau string; a byte vector has no exact representation",
                     ));
                 }
-                return Ok((text, Ty::BYTES));
+                return Ok((
+                    text,
+                    Ty {
+                        bytes: true,
+                        ..Ty::BYTES
+                    },
+                ));
             }
         };
         let mut values = Vec::new();
@@ -733,7 +744,13 @@ impl<'a> Emitter<'a> {
             }
             values.push(byte.to_string());
         }
-        Ok((format!("string.char({})", values.join(", ")), Ty::BYTES))
+        Ok((
+            format!("string.char({})", values.join(", ")),
+            Ty {
+                bytes: true,
+                ..Ty::BYTES
+            },
+        ))
     }
 
     /// Emits `Utf8Text` as a Luau string. A value already known to be text is

@@ -9,10 +9,13 @@ impl<'a> Emitter<'a> {
             return Ok((empty_array(), Ty::LIST));
         }
         let mut values = Vec::new();
-        let mut bytes = true;
+        let mut all_bytes = true;
+        let mut any_bytes = false;
         for item in items {
             let (text, item_ty) = self.expr(item)?;
-            bytes = bytes && item_ty.base == Base::Bytes;
+            all_bytes = all_bytes && item_ty.base == Base::Bytes;
+            any_bytes =
+                any_bytes || item_ty.base == Base::Bytes || item_ty.bytes;
             if text.is_empty() {
                 continue;
             }
@@ -26,7 +29,8 @@ impl<'a> Emitter<'a> {
             values.push(text);
         }
         let ty = Ty {
-            element: bytes.then_some(Base::Bytes),
+            element: all_bytes.then_some(Base::Bytes),
+            bytes: any_bytes,
             ..Ty::LIST
         };
         Ok((format!("{{ {} }}", values.join(", ")), ty))
@@ -335,10 +339,12 @@ impl<'a> Emitter<'a> {
             Expr::Tuple(tuple) => {
                 let mut values = Vec::new();
                 let mut types = Vec::new();
-                let mut bytes = true;
+                let mut all_bytes = true;
+                let mut any_bytes = false;
                 for element in &tuple.elems {
                     let (text, ty) = self.expr(element)?;
-                    bytes = bytes && ty.base == Base::Bytes;
+                    all_bytes = all_bytes && ty.base == Base::Bytes;
+                    any_bytes = any_bytes || ty.base == Base::Bytes || ty.bytes;
                     types.push(TupleShape::Leaf(ty));
                     values.push(text);
                 }
@@ -346,7 +352,8 @@ impl<'a> Emitter<'a> {
                 self.tuple_expr_shapes.insert(text.clone(), types.clone());
                 self.tuple_types.insert(text.clone(), types);
                 let ty = Ty {
-                    element: bytes.then_some(Base::Bytes),
+                    element: all_bytes.then_some(Base::Bytes),
+                    bytes: any_bytes,
                     ..Ty::LIST
                 };
                 Ok((text, ty))
