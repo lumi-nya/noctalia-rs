@@ -10,15 +10,25 @@ impl<'a> Emitter<'a> {
         }
         let mut values = Vec::new();
         let mut all_bytes = true;
-        let mut all_lists = true;
-        let mut all_list_bytes = true;
         let mut any_bytes = false;
+        let mut depth = 0u8;
         for item in items {
             let (text, item_ty) = self.expr(item)?;
             all_bytes = all_bytes && item_ty.base == Base::Bytes;
-            all_lists = all_lists && item_ty.base == Base::List;
-            all_list_bytes =
-                all_list_bytes && item_ty.element == Some(Base::Bytes);
+            let child = if item_ty.base == Base::Bytes {
+                0
+            } else if item_ty.base == Base::List {
+                item_ty.element_bytes
+            } else {
+                u8::MAX
+            };
+            depth = if depth == 0 {
+                child
+            } else if depth == child {
+                depth
+            } else {
+                u8::MAX
+            };
             any_bytes =
                 any_bytes || item_ty.base == Base::Bytes || item_ty.bytes;
             if text.is_empty() {
@@ -36,11 +46,17 @@ impl<'a> Emitter<'a> {
         let ty = Ty {
             element: if all_bytes {
                 Some(Base::Bytes)
+            } else if depth > 1 && depth != u8::MAX {
+                Some(Base::List)
             } else {
-                all_lists.then_some(Base::List)
+                None
             },
             bytes: any_bytes,
-            element_bytes: all_lists && all_list_bytes,
+            element_bytes: if depth == u8::MAX {
+                0
+            } else {
+                depth.saturating_add(1)
+            },
             ..Ty::LIST
         };
         Ok((format!("{{ {} }}", values.join(", ")), ty))
@@ -329,15 +345,25 @@ impl<'a> Emitter<'a> {
             Expr::Array(array) => {
                 let mut values = Vec::new();
                 let mut all_bytes = true;
-                let mut all_lists = true;
-                let mut all_list_bytes = true;
                 let mut any_bytes = false;
+                let mut depth = 0u8;
                 for item in &array.elems {
                     let (text, item_ty) = self.expr(item)?;
                     all_bytes = all_bytes && item_ty.base == Base::Bytes;
-                    all_lists = all_lists && item_ty.base == Base::List;
-                    all_list_bytes =
-                        all_list_bytes && item_ty.element == Some(Base::Bytes);
+                    let child = if item_ty.base == Base::Bytes {
+                        0
+                    } else if item_ty.base == Base::List {
+                        item_ty.element_bytes
+                    } else {
+                        u8::MAX
+                    };
+                    depth = if depth == 0 {
+                        child
+                    } else if depth == child {
+                        depth
+                    } else {
+                        u8::MAX
+                    };
                     any_bytes = any_bytes
                         || item_ty.base == Base::Bytes
                         || item_ty.bytes;
@@ -358,11 +384,17 @@ impl<'a> Emitter<'a> {
                         None
                     } else if all_bytes {
                         Some(Base::Bytes)
+                    } else if depth > 1 && depth != u8::MAX {
+                        Some(Base::List)
                     } else {
-                        all_lists.then_some(Base::List)
+                        None
                     },
                     bytes: any_bytes,
-                    element_bytes: !empty && all_lists && all_list_bytes,
+                    element_bytes: if empty || depth == u8::MAX {
+                        0
+                    } else {
+                        depth.saturating_add(1)
+                    },
                     ..Ty::LIST
                 };
                 Ok((format!("{{ {} }}", values.join(", ")), ty))
@@ -1354,13 +1386,14 @@ impl<'a> Emitter<'a> {
         } else {
             base
         };
-        let element = match base_ty.element {
-            Some(Base::Bytes) => Ty::opt(Base::Bytes),
-            Some(Base::List) if base_ty.element_bytes => Ty {
-                element: Some(Base::Bytes),
+        let element = match base_ty.element_bytes {
+            0 => Ty::OPT_VALUE,
+            1 => Ty::opt(Base::Bytes),
+            depth => Ty {
+                element: Some(Base::List),
+                element_bytes: depth.saturating_sub(1),
                 ..Ty::LIST
             },
-            _ => Ty::OPT_VALUE,
         };
         if key_ty.base == Base::Int {
             Ok((format!("{base}[({key}) + 1]"), element))

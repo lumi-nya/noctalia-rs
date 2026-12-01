@@ -705,6 +705,20 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
+fn strict_deep_byte_index_reads_the_byte() {
+    let handler = r#"
+use noctalia_rs::Bytes;
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let byte = vec![vec![vec![Bytes::new(vec![65u8])]]][0][0][0][0];
+    Ok(vec![Op::log(byte.to_string())])
+}
+"#;
+    let output = compile_strict(handler, &[]).expect("compile");
+    assert!(output.contains("string.byte("), "{output}");
+}
+
+#[test]
 fn strict_empty_array_is_not_a_byte_list() {
     let handler = r#"
 fn handler(_ctx: &Context) -> Result<Vec<Op>> {

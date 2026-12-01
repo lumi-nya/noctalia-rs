@@ -41,9 +41,11 @@ pub(crate) struct Ty {
     /// The value holds raw bytes somewhere inside it, which a JSON encoder
     /// cannot represent without a marker.
     pub(crate) bytes: bool,
-    /// Every element is a list whose elements are bytes, so one index yields
-    /// a byte list. Nested lists stay tables.
-    pub(crate) element_bytes: bool,
+    /// How many indexes it takes to reach a byte value inside this value's
+    /// elements, when every element path is the same. One means the elements
+    /// are bytes, two means lists of bytes, and so on. Zero means unknown.
+    /// Nested lists stay tables.
+    pub(crate) element_bytes: u8,
 }
 
 impl Ty {
@@ -56,7 +58,7 @@ impl Ty {
             absent: false,
             element: None,
             bytes: false,
-            element_bytes: false,
+            element_bytes: 0,
         }
     }
 
@@ -69,7 +71,7 @@ impl Ty {
             absent: false,
             element: None,
             bytes: false,
-            element_bytes: false,
+            element_bytes: 0,
         }
     }
 
@@ -82,7 +84,7 @@ impl Ty {
             absent: false,
             element: None,
             bytes: false,
-            element_bytes: false,
+            element_bytes: 0,
         }
     }
 
@@ -109,7 +111,7 @@ impl Ty {
         absent: true,
         element: None,
         bytes: false,
-        element_bytes: false,
+        element_bytes: 0,
     };
     pub(crate) const LIST: Self = Self::new(Base::List);
     pub(crate) const OPT_LIST: Self = Self::opt(Base::List);
@@ -127,7 +129,7 @@ impl Ty {
         absent: false,
         element: None,
         bytes: false,
-        element_bytes: false,
+        element_bytes: 0,
     };
     pub(crate) const LIST_OF_KEYS: Self = Self {
         base: Base::List,
@@ -137,7 +139,7 @@ impl Ty {
         absent: false,
         element: Some(Base::Str),
         bytes: false,
-        element_bytes: false,
+        element_bytes: 0,
     };
     pub(crate) const STRING_LIST: Self = Self {
         base: Base::List,
@@ -147,7 +149,7 @@ impl Ty {
         absent: false,
         element: Some(Base::Str),
         bytes: false,
-        element_bytes: false,
+        element_bytes: 0,
     };
 
     pub(crate) const fn is_numeric(self) -> bool {
