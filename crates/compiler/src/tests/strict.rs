@@ -538,6 +538,51 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
+fn strict_write_format_error_points_at_the_format_string() {
+    let handler = r#"
+use noctalia_rs::Utf8Text;
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let path = ctx.plugin_dir().join("log.txt");
+    let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
+    let text = Utf8Text::new("x");
+    let _ = writeln!(
+        file,
+        "{:.1}",
+        text
+    );
+    Ok(vec![Op::log("done")])
+}
+"#;
+    let error = compile_strict(handler, &[]).expect_err("write precision");
+    assert!(
+        error.starts_with(&format!(
+            "widget.rs:{}:{}:",
+            spec_line(handler, "{:.1}"),
+            spec_column(handler, "{:.1}")
+        )),
+        "the diagnostic should point at the format string, not the writer: {error}"
+    );
+}
+
+/// Line of a literal inside a handler, offset by the harness preamble.
+fn spec_line(handler: &str, needle: &str) -> usize {
+    handler
+        .lines()
+        .position(|line| line.contains(needle))
+        .map_or(1, |index| index + 4)
+}
+
+/// Column of a literal inside a handler, counted from one.
+fn spec_column(handler: &str, needle: &str) -> usize {
+    handler
+        .lines()
+        .find(|line| line.contains(needle))
+        .and_then(|line| line.find('"'))
+        .map_or(1, |index| index + 1)
+}
+
+#[test]
 fn strict_list_index_keeps_the_byte_element_type() {
     let handler = r#"
 use noctalia_rs::Bytes;
@@ -623,8 +668,30 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 "#;
     let output = compile_strict(handler, &[]).expect("compile");
     assert!(
-        !output.contains("string.byte(row"),
+        !output.contains("string.byte("),
         "a nested list was read as bytes: {output}"
+    );
+    assert!(
+        output.contains("count_keys("),
+        "row stayed unknown: {output}"
+    );
+}
+
+#[test]
+fn strict_list_index_of_bytes_reads_one_byte() {
+    let handler = r#"
+use noctalia_rs::Bytes;
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let rows = vec![Bytes::new(vec![65u8])];
+    let first = rows[0][0];
+    Ok(vec![Op::log(first.to_string())])
+}
+"#;
+    let output = compile_strict(handler, &[]).expect("compile");
+    assert!(
+        output.contains("string.byte("),
+        "a byte list was not read as bytes: {output}"
     );
 }
 

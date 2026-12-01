@@ -110,8 +110,12 @@ impl<'a> Emitter<'a> {
                         ));
                     };
                     match spec {
-                        Some(spec) => pieces
-                            .push(format_specifier(value, ty, &spec, mac)?),
+                        Some(spec) => pieces.push(format_specifier(
+                            value,
+                            ty,
+                            &spec,
+                            parsed.span,
+                        )?),
                         None => pieces.push(format_piece(value, ty)),
                     }
                 }
@@ -350,11 +354,11 @@ fn format_specifier(
     value: String,
     ty: Ty,
     spec: &str,
-    mac: &ExprMacro,
+    span: proc_macro2::Span,
 ) -> Result<String, Error> {
     let unsupported = || {
         Error::at(
-            mac.span(),
+            span,
             format!(
                 "format specifier `{spec}` is not supported by the Luau compiler"
             ),
@@ -370,7 +374,7 @@ fn format_specifier(
             }
             Base::Value => {
                 return Err(Error::at(
-                    mac.span(),
+                    span,
                     "`{:?}` on a JSON value has no Luau equivalent: Rust prints `String(\"x\")` and `Number(1)`",
                 ));
             }
@@ -404,12 +408,7 @@ fn format_specifier(
             .any(|character| character.is_ascii_digit() || character == '.')
     {
         return Err(Error::at(
-            mac.mac
-                .tokens
-                .clone()
-                .into_iter()
-                .next()
-                .map_or_else(|| mac.span(), |token| token.span()),
+            span,
             "width and precision on Utf8Text are not supported: Rust counts characters and Luau counts bytes",
         ));
     }
@@ -494,12 +493,16 @@ impl Parse for MatchesArgs {
 
 pub(crate) struct FormatArgs {
     pub(crate) literal: String,
+    /// Span of the format string itself, which every diagnostic about a
+    /// specifier points at.
+    pub(crate) span: proc_macro2::Span,
     pub(crate) arguments: Vec<(Option<String>, Expr)>,
 }
 
 impl Parse for FormatArgs {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         let literal: syn::LitStr = input.parse()?;
+        let span = literal.span();
         let mut arguments = Vec::new();
         while !input.is_empty() {
             let _: Token![,] = input.parse()?;
@@ -517,6 +520,7 @@ impl Parse for FormatArgs {
         }
         Ok(Self {
             literal: literal.value(),
+            span,
             arguments,
         })
     }

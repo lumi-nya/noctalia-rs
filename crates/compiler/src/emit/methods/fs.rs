@@ -133,10 +133,12 @@ impl Parse for WriteArgs {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         let writer: Expr = input.parse()?;
         if input.is_empty() {
+            let span = writer.span();
             return Ok(Self {
                 writer,
                 format: FormatArgs {
                     literal: String::new(),
+                    span,
                     arguments: Vec::new(),
                 },
             });
