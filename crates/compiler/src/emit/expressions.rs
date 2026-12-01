@@ -10,10 +10,15 @@ impl<'a> Emitter<'a> {
         }
         let mut values = Vec::new();
         let mut all_bytes = true;
+        let mut all_lists = true;
+        let mut all_list_bytes = true;
         let mut any_bytes = false;
         for item in items {
             let (text, item_ty) = self.expr(item)?;
             all_bytes = all_bytes && item_ty.base == Base::Bytes;
+            all_lists = all_lists && item_ty.base == Base::List;
+            all_list_bytes =
+                all_list_bytes && item_ty.element == Some(Base::Bytes);
             any_bytes =
                 any_bytes || item_ty.base == Base::Bytes || item_ty.bytes;
             if text.is_empty() {
@@ -29,8 +34,13 @@ impl<'a> Emitter<'a> {
             values.push(text);
         }
         let ty = Ty {
-            element: all_bytes.then_some(Base::Bytes),
+            element: if all_bytes {
+                Some(Base::Bytes)
+            } else {
+                all_lists.then_some(Base::List)
+            },
             bytes: any_bytes,
+            element_bytes: all_lists && all_list_bytes,
             ..Ty::LIST
         };
         Ok((format!("{{ {} }}", values.join(", ")), ty))
@@ -319,10 +329,15 @@ impl<'a> Emitter<'a> {
             Expr::Array(array) => {
                 let mut values = Vec::new();
                 let mut all_bytes = true;
+                let mut all_lists = true;
+                let mut all_list_bytes = true;
                 let mut any_bytes = false;
                 for item in &array.elems {
                     let (text, item_ty) = self.expr(item)?;
                     all_bytes = all_bytes && item_ty.base == Base::Bytes;
+                    all_lists = all_lists && item_ty.base == Base::List;
+                    all_list_bytes =
+                        all_list_bytes && item_ty.element == Some(Base::Bytes);
                     any_bytes = any_bytes
                         || item_ty.base == Base::Bytes
                         || item_ty.bytes;
@@ -337,10 +352,17 @@ impl<'a> Emitter<'a> {
                         values.push(text);
                     }
                 }
+                let empty = array.elems.is_empty();
                 let ty = Ty {
-                    element: (all_bytes && !array.elems.is_empty())
-                        .then_some(Base::Bytes),
+                    element: if empty {
+                        None
+                    } else if all_bytes {
+                        Some(Base::Bytes)
+                    } else {
+                        all_lists.then_some(Base::List)
+                    },
                     bytes: any_bytes,
+                    element_bytes: !empty && all_lists && all_list_bytes,
                     ..Ty::LIST
                 };
                 Ok((format!("{{ {} }}", values.join(", ")), ty))
@@ -1334,6 +1356,10 @@ impl<'a> Emitter<'a> {
         };
         let element = match base_ty.element {
             Some(Base::Bytes) => Ty::opt(Base::Bytes),
+            Some(Base::List) if base_ty.element_bytes => Ty {
+                element: Some(Base::Bytes),
+                ..Ty::LIST
+            },
             _ => Ty::OPT_VALUE,
         };
         if key_ty.base == Base::Int {
