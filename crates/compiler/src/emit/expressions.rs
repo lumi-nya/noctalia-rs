@@ -335,15 +335,21 @@ impl<'a> Emitter<'a> {
             Expr::Tuple(tuple) => {
                 let mut values = Vec::new();
                 let mut types = Vec::new();
+                let mut bytes = true;
                 for element in &tuple.elems {
                     let (text, ty) = self.expr(element)?;
+                    bytes = bytes && ty.base == Base::Bytes;
                     types.push(TupleShape::Leaf(ty));
                     values.push(text);
                 }
                 let text = format!("{{ {} }}", values.join(", "));
                 self.tuple_expr_shapes.insert(text.clone(), types.clone());
                 self.tuple_types.insert(text.clone(), types);
-                Ok((text, Ty::LIST))
+                let ty = Ty {
+                    element: bytes.then_some(Base::Bytes),
+                    ..Ty::LIST
+                };
+                Ok((text, ty))
             }
             other => Err(Error::at(
                 other.span(),

@@ -201,14 +201,20 @@ impl<'a> Emitter<'a> {
             {
                 let mut values = Vec::new();
                 let mut shapes = Vec::new();
+                let mut bytes = true;
                 for argument in &args {
                     let (text, ty) = self.expr(argument)?;
+                    bytes = bytes && ty.base == Base::Bytes;
                     shapes.push(TupleShape::Leaf(ty));
                     values.push(text);
                 }
                 let text = format!("{{ {} }}", values.join(", "));
                 self.tuple_expr_shapes.insert(text.clone(), shapes);
-                return Ok((text, Ty::VALUE));
+                let ty = Ty {
+                    element: bytes.then_some(Base::Bytes),
+                    ..Ty::VALUE
+                };
+                return Ok((text, ty));
             }
             match name.as_str() {
                 name @ ("Some" | "Option::Some")
