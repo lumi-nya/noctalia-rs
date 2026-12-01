@@ -692,6 +692,19 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
+fn strict_json_allows_an_empty_array() {
+    let handler = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let payload: [u8; 0] = [];
+    let value = json!({ "payload": payload });
+    Ok(vec![Op::log(value.to_string())])
+}
+"#;
+    let output = compile_strict(handler, &[]).expect("compile");
+    assert!(output.contains("(json.encode(value))"), "{output}");
+}
+
+#[test]
 fn strict_empty_array_is_not_a_byte_list() {
     let handler = r#"
 fn handler(_ctx: &Context) -> Result<Vec<Op>> {
