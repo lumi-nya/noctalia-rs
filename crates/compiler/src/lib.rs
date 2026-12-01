@@ -915,6 +915,16 @@ fn compile_once(
             .or(fallback)
             .filter(|slot| !slot.body.is_empty)
         else {
+            if callback.event == "config_changed"
+                && options.strict.is_some()
+                && uses_config
+            {
+                let _ = writeln!(
+                    out,
+                    "function {}({}) __refresh_config() end",
+                    callback.function, callback.params
+                );
+            }
             continue;
         };
         let dynamic =

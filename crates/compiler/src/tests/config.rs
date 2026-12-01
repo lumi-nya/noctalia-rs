@@ -516,3 +516,35 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     let output = compile_config(handler, false).expect("auto compile");
     assert!(!output.contains("__refresh_config"), "{output}");
 }
+
+#[test]
+fn strict_config_change_refreshes_when_the_handler_has_no_slot() {
+    let handler = r#"
+use noctalia_rs::Config;
+
+#[derive(Config)]
+struct Settings {
+    #[config(key = "message", default = "fallback")]
+    message: String,
+}
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    match ctx.widget_event() {
+        WidgetEvent::Render(_) => {
+            let settings = Settings::from_ctx(ctx);
+            Ok(vec![Op::log(settings.message)])
+        }
+        _ => Ok(Vec::new()),
+    }
+}
+"#;
+    let output = compile_config(handler, true).expect("strict compile");
+    assert!(
+        output.contains("local function __refresh_config()"),
+        "{output}"
+    );
+    assert!(
+        output.contains("function onConfigChanged() __refresh_config() end"),
+        "{output}"
+    );
+}
