@@ -420,7 +420,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::Parts;
+    use crate::compat::Parts;
 
     fn context(event: &str, payload: Value) -> Context {
         Context::new(

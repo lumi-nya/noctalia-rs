@@ -17,7 +17,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::Result;
-use crate::context::{Context, Parts};
+use crate::compat::Parts;
+use crate::context::Context;
 use crate::manifest::Plugin;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(1);

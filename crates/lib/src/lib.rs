@@ -5,8 +5,8 @@ pub mod callback;
 pub mod cli;
 pub mod clock;
 pub mod codegen;
+pub mod compat;
 pub mod context;
-pub mod coroutine;
 pub mod events;
 pub mod handles;
 pub mod json;
@@ -20,11 +20,8 @@ pub mod ui;
 pub use bytes::{ByteBuf, Bytes, Utf8Text};
 pub use callback::{Action, Callback};
 pub use cli::run;
-pub use clock::{ClockBudget, os_clock, unix_seconds};
-pub use context::{Context, FileInfo, Parts};
-pub use coroutine::{
-    Coroutine, Poll as CoroutinePoll, run_budgeted, yield_now, yield_value,
-};
+pub use clock::{os_clock, unix_seconds};
+pub use context::{Context, FileInfo};
 pub use events::{
     ActionPayload, ActivatePayload, AudioSpectrumPayload, DesktopWidgetEvent,
     ExitPayload, FramePayload, HostCallbackPayload, HoverPayload, IpcPayload,
