@@ -278,8 +278,13 @@ impl<'a> Emitter<'a> {
             .collect::<BTreeMap<_, _>>();
         self.local_helpers = names.clone();
         let owned_strings = self.strings.clone();
+        let owned_settings = self.settings.clone();
         let strings =
             owned_strings.iter().map(String::as_str).collect::<Vec<_>>();
+        let settings = owned_settings
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
         let mut defs = String::new();
         for name in names.values() {
             let indent = " ".repeat(self.indent.saturating_mul(2));
@@ -293,6 +298,7 @@ impl<'a> Emitter<'a> {
                 &ident,
                 None,
                 &strings,
+                &settings,
                 &[],
                 self.program,
                 &helper.module,
