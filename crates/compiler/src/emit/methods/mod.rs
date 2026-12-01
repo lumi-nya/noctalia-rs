@@ -1690,6 +1690,7 @@ impl<'a> Emitter<'a> {
                 let key = self.string_arg(args, 0, call)?;
                 let raw = key.trim_matches('"');
                 if self.strict() {
+                    strict_config_key(arg(args, 0, call)?)?;
                     self.uses_config_table = true;
                     let source = format!("CONFIG[{key}]");
                     if self.strings.iter().any(|item| item == raw) {
@@ -1717,6 +1718,7 @@ impl<'a> Emitter<'a> {
             "config_bool" => {
                 self.uses_bool_or = true;
                 if self.strict() {
+                    strict_config_key(arg(args, 0, call)?)?;
                     self.uses_config_table = true;
                 }
                 let key = self.string_arg(args, 0, call)?;

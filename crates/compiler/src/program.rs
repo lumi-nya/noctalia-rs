@@ -106,7 +106,9 @@ impl Program {
             }
             let file = syn::parse_file(item.source)
                 .map_err(|error| Error::from(error).with_file(&path))?;
-            program.insert(&path, &file)?;
+            program
+                .insert(&path, &file)
+                .map_err(|error| error.with_file(&path))?;
         }
         program.root = if program.units.contains_key("main") {
             "main".to_owned()

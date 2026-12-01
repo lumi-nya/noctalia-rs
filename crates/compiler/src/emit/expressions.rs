@@ -1199,7 +1199,7 @@ impl<'a> Emitter<'a> {
                     .map(|(_, ty)| type_hint(ty))
             })
             .unwrap_or(Ty::OPT_VALUE);
-        let text = if is_identifier(&member) {
+        let text = if is_identifier(&member) && !is_luau_keyword(&member) {
             format!("{base}.{member}")
         } else {
             format!("{base}[{}]", quote(&member))
@@ -1868,7 +1868,7 @@ pub(super) fn unquote(value: &str) -> String {
 }
 
 pub(super) fn lua_key(key: &str) -> String {
-    if is_identifier(key) {
+    if is_identifier(key) && !is_luau_keyword(key) {
         key.to_owned()
     } else {
         format!("[{}]", quote(key))

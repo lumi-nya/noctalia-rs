@@ -79,9 +79,7 @@ pub fn config_derive(tokens: TokenStream) -> TokenStream {
 }
 
 fn expand_config(input: &DeriveInput) -> Result<TokenStream2> {
-    let def = config::parse(input)?.ok_or_else(|| {
-        Error::new(input.ident.span(), "Config derive was not applied")
-    })?;
+    let def = config::parse_def(input)?;
     let name = &input.ident;
     let (impl_generics, type_generics, where_clause) =
         input.generics.split_for_impl();
@@ -91,7 +89,7 @@ fn expand_config(input: &DeriveInput) -> Result<TokenStream2> {
         .iter()
         .map(|field| {
             let ident = format_ident!("{}", field.name);
-            let value = literal(&field.default);
+            let value = default_literal(field);
             quote!(#ident: #value)
         })
         .collect::<Vec<_>>();
@@ -140,6 +138,15 @@ fn field_read(field: &ConfigField) -> TokenStream2 {
                 .unwrap_or(#default)
         },
     }
+}
+
+/// The `Default` field value: strings need an owned value, the rest are scalars.
+fn default_literal(field: &ConfigField) -> TokenStream2 {
+    let value = literal(&field.default);
+    if field.kind == ConfigKind::Str {
+        return quote!(#value.to_owned());
+    }
+    value
 }
 
 fn literal(default: &ConfigLiteral) -> TokenStream2 {
@@ -284,8 +291,8 @@ mod tests {
     }
     #[test]
     fn config_derive_generates_typed_reads_and_defaults() {
+        // rustc strips the invoking derive attribute before the macro runs.
         let input: DeriveInput = syn::parse_quote! {
-            #[derive(Config)]
             struct Settings {
                 #[config(key = "message", default = "hello")]
                 message: String,
@@ -304,12 +311,12 @@ mod tests {
         assert!(tokens.contains("config_bool"), "{tokens}");
         assert!(tokens.contains("parse :: < u32 >"), "{tokens}");
         assert!(tokens.contains("Default for Settings"), "{tokens}");
+        assert!(tokens.contains("to_owned"), "{tokens}");
     }
 
     #[test]
     fn config_derive_rejects_an_unsupported_field_type() {
         let input: DeriveInput = syn::parse_quote! {
-            #[derive(Config)]
             struct Settings {
                 #[config(default = 1)]
                 count: i64,

@@ -435,6 +435,55 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     assert!(messages.contains(&"true"), "{messages:?}");
 }
 #[test]
+fn strict_config_field_named_after_a_luau_keyword_parses() {
+    let handler = r#"
+#[derive(noctalia_rs::Config)]
+struct Settings {
+    #[config(key = "repeat", default = "x")]
+    repeat: String,
+}
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let settings = Settings::from_ctx(ctx);
+    Ok(vec![Op::log(settings.repeat)])
+}
+"#;
+    let source =
+        format!("use noctalia_rs::{{Context, Op, Result}};\n{handler}\n");
+    let assets = Vec::new();
+    let keys = ["repeat"];
+    let compiled = compile(
+        &source,
+        &Options {
+            handler: "handler",
+            entry: "strict",
+            state_key: "strict.state",
+            kind: EntryKind::Widget,
+            strings: &keys,
+            settings: &keys,
+            module: "main",
+            modules: &[],
+            native: NativeMode::Deny,
+            strict: Some(StrictOptions {
+                config: "local CONFIG = { [\"repeat\"] = \"from host\" }\n",
+                translations: TRANSLATIONS,
+                assets: &assets,
+            }),
+        },
+    )
+    .expect("compile keyword field")
+    .source;
+
+    let messages = ops(&compiled, "render", json!({}));
+    let log = messages
+        .iter()
+        .find(|op| op["op"] == "log")
+        .expect("log op");
+    let message = log["message"].as_str().expect("message");
+    assert!(message.contains("from host"), "{message}");
+}
+
+#[test]
 fn strict_typed_config_reads_the_injected_table() {
     let handler = r#"
 #[derive(noctalia_rs::Config)]

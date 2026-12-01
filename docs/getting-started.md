@@ -118,7 +118,10 @@ struct Settings {
 
 fn service(ctx: &Context) -> Result<Vec<Op>> {
     let settings = Settings::from_ctx(ctx);
-    Ok(vec![Op::set_interval(1000), Op::log(format!("{} {}", settings.message, settings.refresh_ms))])
+    Ok(vec![
+        Op::set_interval(u64::from(settings.refresh_ms)),
+        Op::log(settings.message),
+    ])
 }
 ```
 

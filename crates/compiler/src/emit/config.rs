@@ -46,6 +46,14 @@ impl<'a> Emitter<'a> {
             return Ok(None);
         }
         let class = segments[segments.len() - 2].clone();
+        if segments.len() > 2
+            && segments[..segments.len() - 2] != [self.module.clone()]
+        {
+            return Err(Error::at(
+                call.span(),
+                "a qualified config struct path is not supported: the field list comes from the calling module",
+            ));
+        }
         let Some(fields) = self
             .program
             .config_fields(&self.module, &class)
@@ -73,7 +81,12 @@ impl<'a> Emitter<'a> {
         } else {
             format!("noctalia.getConfig({})", quote(&field.key))
         };
-        let target = format!("{result}.{}", lua_key(&field.name));
+        let name = lua_key(&field.name);
+        let target = if name.starts_with('[') {
+            format!("{result}{name}")
+        } else {
+            format!("{result}.{name}")
+        };
         let value = self.temp();
         self.line("do");
         self.indent = self.indent.saturating_add(1);

@@ -102,10 +102,20 @@ pub fn parse_struct(item: &syn::ItemStruct) -> syn::Result<Option<ConfigDef>> {
 }
 
 /// Parses a derive input, returning `None` when it does not derive `Config`.
+///
+/// Source scans use this: they must tell a `Config` struct from any other.
 pub fn parse(input: &DeriveInput) -> syn::Result<Option<ConfigDef>> {
     if !derives_config(&input.attrs) {
         return Ok(None);
     }
+    parse_def(input).map(Some)
+}
+
+/// Parses a struct that is known to derive `Config`.
+///
+/// rustc removes the invoking `#[derive(Config)]` before the derive macro
+/// runs, so the macro cannot look for the attribute on its own input.
+pub fn parse_def(input: &DeriveInput) -> syn::Result<ConfigDef> {
     let Data::Struct(data) = &input.data else {
         return Err(syn::Error::new_spanned(
             input,
@@ -206,10 +216,10 @@ pub fn parse(input: &DeriveInput) -> syn::Result<Option<ConfigDef>> {
             ));
         }
     }
-    Ok(Some(ConfigDef {
+    Ok(ConfigDef {
         name: input.ident.to_string(),
         fields: parsed,
-    }))
+    })
 }
 
 /// Parses every `Config` struct in a file, including inline modules.

@@ -215,3 +215,117 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     assert!(rendered.starts_with("main.rs:"), "{rendered}");
     assert!(rendered.contains("strict config keys"), "{rendered}");
 }
+
+#[test]
+fn strict_config_helpers_reject_dynamic_keys() {
+    let handler = r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let key = "message";
+    let text = ctx.config_str(key).unwrap_or_default();
+    let flag = ctx.config_bool(key, false);
+    let _ = (text, flag);
+    Ok(Vec::new())
+}
+"#;
+    let error = compile_config(handler, true).expect_err("dynamic key");
+    let rendered = error.render("main.rs");
+    assert!(rendered.starts_with("main.rs:"), "{rendered}");
+    assert!(rendered.contains("strict config keys"), "{rendered}");
+}
+
+#[test]
+fn config_fields_named_after_luau_keywords_use_bracket_keys() {
+    let handler = r#"
+use noctalia_rs::Config;
+
+#[derive(Config)]
+struct Settings {
+    #[config(key = "repeat", default = "x")]
+    repeat: String,
+}
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let settings = Settings::from_ctx(ctx);
+    Ok(vec![Op::log(settings.repeat)])
+}
+"#;
+    let output = compile_config(handler, true).expect("strict compile");
+    assert!(output.contains("[\"repeat\"]"), "{output}");
+    assert!(!output.contains(".repeat"), "{output}");
+}
+
+#[test]
+fn qualified_config_struct_paths_fail_closed() {
+    let handler = r#"
+use noctalia_rs::Config;
+
+#[derive(Config)]
+struct Settings {
+    #[config(key = "message", default = "hello")]
+    message: String,
+}
+
+mod other {
+    use noctalia_rs::Config;
+
+    #[derive(Config)]
+    pub struct Settings {
+        #[config(key = "count", default = 1)]
+        pub count: u32,
+    }
+}
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let settings = other::Settings::from_ctx(ctx);
+    Ok(vec![Op::log(settings.count.to_string())])
+}
+"#;
+    let error = compile_config(handler, true).expect_err("qualified path");
+    let rendered = error.render("main.rs");
+    assert!(rendered.starts_with("main.rs:"), "{rendered}");
+    assert!(rendered.contains("qualified config struct"), "{rendered}");
+}
+
+#[test]
+fn extra_module_config_errors_keep_the_module_filename() {
+    use crate::{EntryKind, Module, NativeMode, Options, compile};
+
+    let handler = r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let settings = crate::settings::Settings::from_ctx(ctx);
+    Ok(vec![Op::log(settings.message)])
+}
+"#;
+    let settings = r#"
+use noctalia_rs::Config;
+
+#[derive(Config)]
+struct Settings {
+    #[config(key = "message", default = 1)]
+    message: String,
+}
+"#;
+    let modules = [Module {
+        path: "settings",
+        source: settings,
+    }];
+    let keys = ["message"];
+    let error = compile(
+        &super::source(handler),
+        &Options {
+            handler: "handler",
+            entry: "widget",
+            state_key: "hello.state",
+            kind: EntryKind::Widget,
+            strings: &keys,
+            settings: &keys,
+            module: "main",
+            modules: &modules,
+            native: NativeMode::Deny,
+            strict: None,
+        },
+    )
+    .expect_err("mismatched default");
+    let rendered = error.render("main.rs");
+    assert!(rendered.starts_with("settings:"), "{rendered}");
+}
