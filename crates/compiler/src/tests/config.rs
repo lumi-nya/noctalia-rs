@@ -578,3 +578,20 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     );
     assert!(!output.contains("CONFIG[\"external\""), "{output}");
 }
+
+#[test]
+fn strict_config_index_rejects_dynamic_keys() {
+    let handler = r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let key = "message";
+    let value = ctx.config[key];
+    let _ = value;
+    Ok(Vec::new())
+}
+"#;
+    let error = compile_config(handler, true).expect_err("dynamic index");
+    let rendered = error.render("main.rs");
+    assert!(rendered.starts_with("main.rs:"), "{rendered}");
+    assert!(rendered.contains("strict config keys"), "{rendered}");
+    compile_config(handler, false).expect("auto index compiles");
+}
