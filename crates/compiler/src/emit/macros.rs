@@ -319,7 +319,9 @@ impl<'a> Emitter<'a> {
                 }
                 let (text, ty) = self.expr(expr)?;
                 if self.strict()
-                    && (ty.base == Base::Bytes || self.carries_bytes(expr))
+                    && (ty.base == Base::Bytes
+                        || ty.bytes
+                        || self.carries_bytes(expr))
                 {
                     return Err(Error::at(
                         expr.span(),

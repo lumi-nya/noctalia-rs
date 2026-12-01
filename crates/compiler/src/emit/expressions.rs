@@ -80,7 +80,7 @@ impl<'a> Emitter<'a> {
                     }) =>
             {
                 let (text, ty) = self.expr(&call.receiver)?;
-                if ty.base == Base::Str {
+                if matches!(ty.base, Base::Str | Base::Text) {
                     return Ok((text, ty));
                 }
                 if self.is_chars(&text) {
@@ -101,7 +101,7 @@ impl<'a> Emitter<'a> {
                     ));
                 }
                 let (source, ty) = self.expr(&call.receiver)?;
-                if ty.base != Base::Str {
+                if !matches!(ty.base, Base::Str | Base::Text) {
                     return self.method(call);
                 }
                 let value = self.temp();
@@ -1320,10 +1320,14 @@ impl<'a> Emitter<'a> {
         } else {
             base
         };
+        let element = match base_ty.element {
+            Some(Base::Bytes) => Ty::opt(Base::Bytes),
+            _ => Ty::OPT_VALUE,
+        };
         if key_ty.base == Base::Int {
-            Ok((format!("{base}[({key}) + 1]"), Ty::OPT_VALUE))
+            Ok((format!("{base}[({key}) + 1]"), element))
         } else {
-            Ok((format!("{base}[{key}]"), Ty::OPT_VALUE))
+            Ok((format!("{base}[{key}]"), element))
         }
     }
 

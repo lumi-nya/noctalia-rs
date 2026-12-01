@@ -382,6 +382,7 @@ impl<'a> Emitter<'a> {
                 let (text, value_ty) = self.expr(argument)?;
                 if self.strict()
                     && (value_ty.base == Base::Bytes
+                        || value_ty.bytes
                         || self.carries_bytes(argument))
                 {
                     return Err(Error::at(

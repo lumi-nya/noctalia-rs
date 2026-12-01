@@ -488,6 +488,48 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
+fn strict_json_rejects_a_byte_carrying_method_result() {
+    let handler = r#"
+use noctalia_rs::Bytes;
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let value = json!({ "payload": vec![Bytes::new(vec![255u8])].clone() });
+    Ok(vec![Op::log(value.to_string())])
+}
+"#;
+    let error = compile_strict(handler, &[]).expect_err("cloned bytes");
+    assert!(error.contains("cannot be placed in json!"), "{error}");
+}
+
+#[test]
+fn strict_list_index_keeps_the_byte_element_type() {
+    let handler = r#"
+use noctalia_rs::Bytes;
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let byte = vec![Bytes::new(vec![65u8])][0][0];
+    Ok(vec![Op::log(byte.to_string())])
+}
+"#;
+    let output = compile_strict(handler, &[]).expect("compile");
+    assert!(output.contains("string.byte("), "{output}");
+}
+
+#[test]
+fn strict_text_chars_iterate_characters() {
+    let handler = r#"
+use noctalia_rs::Utf8Text;
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let text = Utf8Text::new("é");
+    Ok(vec![Op::log(text.chars().count().to_string())])
+}
+"#;
+    let output = compile_strict(handler, &[]).expect("compile");
+    assert!(output.contains("utf8.codes("), "{output}");
+}
+
+#[test]
 fn strict_json_rejects_bytes_in_a_bound_nested_list() {
     let handler = r#"
 use noctalia_rs::Bytes;
