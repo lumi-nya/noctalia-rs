@@ -418,8 +418,8 @@ impl<'a> Emitter<'a> {
             }
             if let Some(target) = &copied {
                 self.line(&format!(
-                    "{target}.{} = {value}",
-                    lua_key(&name.to_string())
+                    "{} = {value}",
+                    lua_member(target, &name.to_string())
                 ));
             } else {
                 fields.insert(name.to_string(), value);
@@ -1872,6 +1872,16 @@ pub(super) fn lua_key(key: &str) -> String {
         key.to_owned()
     } else {
         format!("[{}]", quote(key))
+    }
+}
+
+/// A field access on `base` for a name that may not be a bare identifier.
+pub(super) fn lua_member(base: &str, key: &str) -> String {
+    let name = lua_key(key);
+    if name.starts_with('[') {
+        format!("{base}{name}")
+    } else {
+        format!("{base}.{name}")
     }
 }
 

@@ -81,12 +81,7 @@ impl<'a> Emitter<'a> {
         } else {
             format!("noctalia.getConfig({})", quote(&field.key))
         };
-        let name = lua_key(&field.name);
-        let target = if name.starts_with('[') {
-            format!("{result}{name}")
-        } else {
-            format!("{result}.{name}")
-        };
+        let target = lua_member(result, &field.name);
         let value = self.temp();
         self.line("do");
         self.indent = self.indent.saturating_add(1);

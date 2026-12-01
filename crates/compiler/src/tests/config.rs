@@ -329,3 +329,29 @@ struct Settings {
     let rendered = error.render("main.rs");
     assert!(rendered.starts_with("settings:"), "{rendered}");
 }
+
+#[test]
+fn keyword_named_config_fields_assign_and_update_with_bracket_keys() {
+    let handler = r#"
+use noctalia_rs::Config;
+
+#[derive(Config)]
+struct Settings {
+    #[config(key = "repeat", default = "x")]
+    repeat: String,
+}
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let mut settings = Settings::from_ctx(ctx);
+    settings.repeat = "assigned".to_owned();
+    let updated = Settings {
+        repeat: settings.repeat.clone(),
+    };
+    Ok(vec![Op::log(updated.repeat)])
+}
+"#;
+    let output = compile_config(handler, true).expect("strict compile");
+    assert!(output.contains("[\"repeat\"] = \"assigned\""), "{output}");
+    assert!(!output.contains(".[\"repeat\"]"), "{output}");
+    assert!(!output.contains(".repeat"), "{output}");
+}

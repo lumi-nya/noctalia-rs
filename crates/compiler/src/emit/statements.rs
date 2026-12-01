@@ -2508,7 +2508,7 @@ impl<'a> Emitter<'a> {
                     self.assign_target(strip_reference(&field.base), is_local)?;
                 match &field.member {
                     Member::Named(name) => {
-                        Ok(format!("{}.{}", base, lua_key(&name.to_string())))
+                        Ok(lua_member(&base, &name.to_string()))
                     }
                     Member::Unnamed(index) => {
                         Ok(format!("{base}[{}]", index.index + 1))
