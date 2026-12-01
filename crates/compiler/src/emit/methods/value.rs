@@ -103,7 +103,12 @@ impl<'a> Emitter<'a> {
             }
             "len" if matches!(ty.base, Base::Value | Base::Table) => {
                 self.uses_count_keys = true;
-                Ok((format!("count_keys({receiver})"), Ty::INT))
+                Ok((
+                    format!(
+                        "(function(__value) if type(__value) == \"string\" then return #__value end return count_keys(__value) end)({receiver})"
+                    ),
+                    Ty::INT,
+                ))
             }
             "contains_key" => {
                 let (key, key_ty) = self.expr(arg(args, 0, call)?)?;

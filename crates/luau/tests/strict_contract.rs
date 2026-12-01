@@ -1050,6 +1050,33 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
+fn strict_nested_byte_lists_count_bytes_at_runtime() {
+    let source = strict_source(
+        r#"
+use noctalia_rs::Bytes;
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let rows = vec![vec![Bytes::new(vec![65u8])]];
+    let sizes = rows
+        .iter()
+        .enumerate()
+        .map(|(_, row)| row[0].len())
+        .collect::<Vec<_>>();
+    Ok(vec![Op::log(sizes.len().to_string())])
+}
+"#,
+        EntryKind::Service,
+    );
+    let values = ops(&source, "update", json!({}));
+    let messages = values
+        .into_iter()
+        .filter(|op| op["op"] == json!("log"))
+        .map(|op| op["message"].as_str().unwrap_or_default().to_owned())
+        .collect::<Vec<_>>();
+    assert!(messages.iter().any(|item| item == "1"), "{messages:?}");
+}
+
+#[test]
 fn strict_json_parse_into_bytes_requires_a_string() {
     let source = strict_source(
         r#"
