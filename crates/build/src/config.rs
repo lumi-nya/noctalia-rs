@@ -23,7 +23,7 @@ struct SettingInfo {
 pub fn validate(root: &toml::Table, source: &Path) -> Result<(), BoxError> {
     let mut settings = BTreeMap::new();
     collect_settings(root.get("setting"), &mut settings);
-    for file in crate::crate_modules(source)? {
+    for file in sources(root, source)? {
         if !file.source.contains("Config") {
             continue;
         }
@@ -93,6 +93,42 @@ pub fn validate(root: &toml::Table, source: &Path) -> Result<(), BoxError> {
         }
     }
     Ok(())
+}
+
+/// Every Rust source the build may compile: the module tree plus a handler
+/// file a manifest selects directly, which need not be reachable from `main`.
+fn sources(
+    root: &toml::Table,
+    source: &Path,
+) -> Result<Vec<crate::ModuleFile>, BoxError> {
+    let mut files = crate::crate_modules(source)?;
+    for kind in crate::ENTRY_KINDS {
+        let Some(entries) = root.get(*kind).and_then(Value::as_array) else {
+            continue;
+        };
+        for entry in entries {
+            let Some(luau) = entry.get("luau").and_then(Value::as_str) else {
+                continue;
+            };
+            if !luau.ends_with(".rs") {
+                continue;
+            }
+            let relative = crate::safe_relative_path(luau, "luau")?;
+            let file = source.join(&relative);
+            if files.iter().any(|item| item.file == file) {
+                continue;
+            }
+            let text = std::fs::read_to_string(&file)
+                .map_err(|error| format!("read {}: {error}", file.display()))?;
+            files.push(crate::ModuleFile {
+                module: crate::module_path(&relative)
+                    .unwrap_or_else(|| "handler".to_owned()),
+                file,
+                source: text,
+            });
+        }
+    }
+    Ok(files)
 }
 
 fn collect_settings(
@@ -249,6 +285,24 @@ struct Settings {
         let error = validate(&root, &dir).expect_err("missing key");
         std::fs::remove_dir_all(dir)?;
         assert!(error.to_string().contains("is not declared"), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn validates_a_handler_source_selected_by_the_manifest()
+    -> Result<(), BoxError> {
+        let manifest = "id = \"me/test\"\nname = \"Test\"\n\n[[setting]]\nkey = \"message\"\ntype = \"string\"\nlabel_key = \"settings.message.label\"\ndefault = \"Hello\"\n\n[[service]]\nid = \"service\"\nentry = \"service.luau\"\nhandler = \"handler\"\nluau = \"src/handler.rs\"\n";
+        let (root, dir) =
+            fixture("selected-handler", manifest, "fn main() {}\n")?;
+        std::fs::write(
+            dir.join("src/handler.rs"),
+            "use noctalia_rs::Config;\n\n#[derive(Config)]\nstruct Settings {\n    #[config(key = \"missing\", default = \"x\")]\n    value: String,\n}\n",
+        )?;
+        let error = validate(&root, &dir).expect_err("selected handler");
+        std::fs::remove_dir_all(dir)?;
+        let message = error.to_string();
+        assert!(message.contains("handler.rs:"), "{message}");
+        assert!(message.contains("is not declared"), "{message}");
         Ok(())
     }
 

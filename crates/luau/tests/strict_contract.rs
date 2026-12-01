@@ -493,6 +493,62 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
+fn strict_config_struct_update_with_a_keyword_field_parses() {
+    let handler = r#"
+#[derive(noctalia_rs::Config)]
+struct Settings {
+    #[config(key = "repeat", default = "x")]
+    repeat: String,
+    #[config(key = "count", default = 1)]
+    count: u32,
+}
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let settings = Settings::from_ctx(ctx);
+    let updated = Settings {
+        repeat: "assigned".to_owned(),
+        ..settings
+    };
+    Ok(vec![Op::log(format!("{}:{}", updated.repeat, updated.count))])
+}
+"#;
+    let source =
+        format!("use noctalia_rs::{{Context, Op, Result}};\n{handler}\n");
+    let assets = Vec::new();
+    let keys = ["repeat", "count"];
+    let compiled = compile(
+        &source,
+        &Options {
+            handler: "handler",
+            entry: "strict",
+            state_key: "strict.state",
+            kind: EntryKind::Widget,
+            strings: &keys,
+            settings: &keys,
+            module: "main",
+            modules: &[],
+            native: NativeMode::Deny,
+            strict: Some(StrictOptions {
+                config: "local CONFIG = { [\"repeat\"] = \"host\", [\"count\"] = 7 }\n",
+                translations: TRANSLATIONS,
+                assets: &assets,
+            }),
+        },
+    )
+    .expect("compile struct update")
+    .source;
+
+    assert!(!compiled.contains(".[\"repeat\"]"), "{compiled}");
+    let messages = ops(&compiled, "render", json!({}));
+    let log = messages
+        .iter()
+        .find(|op| op["op"] == "log")
+        .expect("log op");
+    let message = log["message"].as_str().expect("message");
+    assert!(message.contains("assigned:7"), "{message}");
+}
+
+#[test]
 fn strict_config_scalars_match_the_native_accessors() {
     let handler = r#"
 #[derive(noctalia_rs::Config)]

@@ -445,7 +445,10 @@ fn optional_string_list(
     }
 }
 
-fn safe_relative_path(value: &str, label: &str) -> Result<PathBuf, BoxError> {
+pub(crate) fn safe_relative_path(
+    value: &str,
+    label: &str,
+) -> Result<PathBuf, BoxError> {
     let normalized = value.replace('\\', "/");
     let path = Path::new(&normalized);
     let safe = !normalized.is_empty()
@@ -1148,7 +1151,7 @@ pub(crate) struct ModuleFile {
 
 /// Module path from a file path, used when the file is not reachable from
 /// `src/main.rs` (a standalone `luau` file, for example).
-fn module_path(relative: &Path) -> Option<String> {
+pub(crate) fn module_path(relative: &Path) -> Option<String> {
     let relative = relative.strip_prefix("src").ok()?;
     let mut parts = relative
         .components()
