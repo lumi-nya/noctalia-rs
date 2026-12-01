@@ -425,7 +425,10 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 "#;
     let error = compile_strict(aligned, &[]).expect_err("width");
-    assert!(error.contains("widget.rs:"), "{error}");
+    assert!(
+        error.starts_with(&format!("widget.rs:{}:", format_line(aligned))),
+        "the diagnostic should point at the format string: {error}"
+    );
     assert!(error.contains("counts bytes"), "{error}");
 
     let precise = r#"
@@ -437,8 +440,20 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 "#;
     let error = compile_strict(precise, &[]).expect_err("precision");
-    assert!(error.contains("widget.rs:"), "{error}");
+    assert!(
+        error.starts_with(&format!("widget.rs:{}:", format_line(precise))),
+        "the diagnostic should point at the format string: {error}"
+    );
     assert!(error.contains("counts bytes"), "{error}");
+}
+
+/// The line a handler's `format!` call lands on once the test harness
+/// prepends its `use` lines.
+fn format_line(handler: &str) -> usize {
+    handler
+        .lines()
+        .position(|line| line.contains("format!("))
+        .map_or(1, |index| index + 4)
 }
 
 #[test]
@@ -470,6 +485,21 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 "#;
     let error = compile_strict(handler, &[]).expect_err("bound tuple");
     assert!(error.contains("cannot be placed in json!"), "{error}");
+}
+
+#[test]
+fn strict_json_rejects_bytes_in_a_bound_nested_list() {
+    let handler = r#"
+use noctalia_rs::Bytes;
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let rows = vec![vec![Bytes::new(vec![255u8])]];
+    let encoded = serde_json::to_string(&rows)?;
+    Ok(vec![Op::log(encoded)])
+}
+"#;
+    let error = compile_strict(handler, &[]).expect_err("nested bytes");
+    assert!(error.contains("UTF-8 validation"), "{error}");
 }
 
 #[test]

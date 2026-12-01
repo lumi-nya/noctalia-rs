@@ -402,7 +402,12 @@ fn format_specifier(
             .any(|character| character.is_ascii_digit() || character == '.')
     {
         return Err(Error::at(
-            mac.span(),
+            mac.mac
+                .tokens
+                .clone()
+                .into_iter()
+                .next()
+                .map_or_else(|| mac.span(), |token| token.span()),
             "width and precision on Utf8Text are not supported: Rust counts characters and Luau counts bytes",
         ));
     }
