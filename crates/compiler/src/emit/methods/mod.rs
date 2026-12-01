@@ -10,7 +10,6 @@
 use std::cell::RefCell;
 
 use super::*;
-use string::literal_pattern;
 
 pub(super) fn reset_iter_done() {
     ITER_DONE.with(|slot| slot.borrow_mut().clear());
@@ -1167,15 +1166,6 @@ impl<'a> Emitter<'a> {
                 }
                 "rsplit" => {
                     let args = call.args.iter().collect::<Vec<_>>();
-                    if literal_pattern(arg(&args, 0, call)?).as_deref()
-                        == Some("")
-                    {
-                        return Err(Error::at(
-                            args.first()
-                                .map_or(call.method.span(), |arg| arg.span()),
-                            "an empty separator is not supported: it splits at character boundaries",
-                        ));
-                    }
                     let (text, _) = self.expr(&call.receiver)?;
                     let separator = self.expr(arg(&args, 0, call)?)?.0;
                     let parts = Self::reverse_split(&text, &separator);
@@ -1295,9 +1285,11 @@ impl<'a> Emitter<'a> {
     ///
     /// Reversing a forward split puts overlapping separators in the wrong
     /// place: `"aaa".rsplit("aa")` must yield `["", "a"]`, not `["a", ""]`.
+    /// An empty separator splits at character boundaries, so `"ab"` yields
+    /// `["", "b", "a", ""]`.
     fn reverse_split(text: &str, separator: &str) -> String {
         format!(
-            "(function() local __s, __sep = {text}, {separator}; local __out = {{}}; local __size = #__sep; local __end = #__s; if __size == 0 then __out[1] = __s; __out.__next = 1; return __out end; while true do local __at = nil; local __i = __end - __size + 1; while __i >= 1 do if string.sub(__s, __i, __i + __size - 1) == __sep then __at = __i break end __i = __i - 1 end; if __at == nil then break end; __out[#__out + 1] = string.sub(__s, __at + __size, __end); __end = __at - 1 end; __out[#__out + 1] = string.sub(__s, 1, __end); __out.__next = 1; return __out end)()"
+            "(function() local __s, __sep = {text}, {separator}; local __out = {{}}; local __size = #__sep; local __end = #__s; if __size == 0 then __out[1] = \"\"; local __chars = {{}}; for __pos, __code in utf8.codes(__s) do __chars[#__chars + 1] = utf8.char(__code) end; for __i = #__chars, 1, -1 do __out[#__out + 1] = __chars[__i] end; __out[#__out + 1] = \"\"; __out.__next = 1; return __out end; while true do local __at = nil; local __i = __end - __size + 1; while __i >= 1 do if string.sub(__s, __i, __i + __size - 1) == __sep then __at = __i break end __i = __i - 1 end; if __at == nil then break end; __out[#__out + 1] = string.sub(__s, __at + __size, __end); __end = __at - 1 end; __out[#__out + 1] = string.sub(__s, 1, __end); __out.__next = 1; return __out end)()"
         )
     }
 

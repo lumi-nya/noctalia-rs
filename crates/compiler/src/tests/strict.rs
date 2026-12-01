@@ -506,16 +506,19 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn strict_rsplit_rejects_an_empty_separator() {
+fn strict_rsplit_splits_an_empty_separator_at_characters() {
     let handler = r#"
 fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     let parts: Vec<&str> = "ab".rsplit("").collect();
     Ok(vec![Op::log(parts.len().to_string())])
 }
 "#;
-    let error = compile_strict(handler, &[]).expect_err("empty separator");
-    assert!(error.contains("widget.rs:"), "{error}");
-    assert!(error.contains("empty separator"), "{error}");
+    let output = compile_strict(handler, &[]).expect("compile");
+    assert!(output.contains("utf8.codes("), "{output}");
+    assert!(
+        !output.contains("__out[1] = __s"),
+        "an empty separator still returns the whole string: {output}"
+    );
 }
 
 #[test]
@@ -531,6 +534,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 "#;
     let output = compile_strict(handler, &[]).expect("compile");
     assert!(output.contains("string.byte("), "{output}");
+    assert!(output.contains("byte index out of bounds"), "{output}");
 }
 
 #[test]

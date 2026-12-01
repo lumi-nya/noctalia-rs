@@ -1302,8 +1302,10 @@ impl<'a> Emitter<'a> {
                 ));
             }
             return Ok((
-                format!("string.byte({base}, ({key}) + 1)"),
-                Ty::OPT_INT,
+                format!(
+                    "(function(__bytes, __index) if __index < 0 or __index >= #__bytes then error(\"byte index out of bounds\") end return string.byte(__bytes, __index + 1) end)({base}, {key})"
+                ),
+                Ty::INT,
             ));
         }
         let base = if base.starts_with('{') {

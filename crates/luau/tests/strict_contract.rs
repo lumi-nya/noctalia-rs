@@ -1002,6 +1002,54 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
+fn strict_rsplit_with_an_empty_separator_matches_rust() {
+    let source = strict_source(
+        r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let parts: Vec<&str> = "ab".rsplit("").collect();
+    Ok(vec![Op::log(format!("[{}]", parts.join("|")))])
+}
+"#,
+        EntryKind::Service,
+    );
+    let values = ops(&source, "update", json!({}));
+    let messages = values
+        .into_iter()
+        .filter(|op| op["op"] == json!("log"))
+        .map(|op| op["message"].as_str().unwrap_or_default().to_owned())
+        .collect::<Vec<_>>();
+    assert!(
+        messages.iter().any(|item| item == "[|b|a|]"),
+        "{messages:?}"
+    );
+}
+
+#[test]
+fn strict_byte_index_out_of_range_errors() {
+    let source = strict_source(
+        r#"
+use noctalia_rs::Utf8Text;
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let text = Utf8Text::new("h");
+    let first = text.as_bytes()[5];
+    Ok(vec![Op::log(first.to_string())])
+}
+"#,
+        EntryKind::Service,
+    );
+    let error = noctalia_rs_luau::dispatch_strict(
+        &context("update", json!({})),
+        &[("strict", &source)],
+    )
+    .expect_err("out of range");
+    assert!(
+        error.to_string().contains("byte index out of bounds"),
+        "{error}"
+    );
+}
+
+#[test]
 fn strict_json_parse_into_bytes_requires_a_string() {
     let source = strict_source(
         r#"
