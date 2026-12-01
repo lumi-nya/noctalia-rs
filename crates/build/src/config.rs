@@ -23,7 +23,7 @@ struct SettingInfo {
 pub fn validate(root: &toml::Table, source: &Path) -> Result<(), BoxError> {
     let mut settings = BTreeMap::new();
     collect_settings(root.get("setting"), &mut settings);
-    for file in crate::walk_all(source)? {
+    for file in crate::crate_modules(source)? {
         if !file.source.contains("Config") {
             continue;
         }
@@ -249,6 +249,26 @@ struct Settings {
         let error = validate(&root, &dir).expect_err("missing key");
         std::fs::remove_dir_all(dir)?;
         assert!(error.to_string().contains("is not declared"), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn validates_modules_reached_through_a_path_attribute()
+    -> Result<(), BoxError> {
+        let (root, dir) = fixture("path-module", MANIFEST, "")?;
+        std::fs::write(
+            dir.join("src/main.rs"),
+            "#[path = \"../settings.rs\"]\nmod settings;\n",
+        )?;
+        std::fs::write(
+            dir.join("settings.rs"),
+            "use noctalia_rs::Config;\n\n#[derive(Config)]\nstruct Settings {\n    #[config(key = \"missing\", default = \"x\")]\n    value: String,\n}\n",
+        )?;
+        let error = validate(&root, &dir).expect_err("path module");
+        std::fs::remove_dir_all(dir)?;
+        let message = error.to_string();
+        assert!(message.contains("settings.rs:"), "{message}");
+        assert!(message.contains("is not declared"), "{message}");
         Ok(())
     }
 

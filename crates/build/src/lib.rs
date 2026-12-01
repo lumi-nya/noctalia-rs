@@ -1206,7 +1206,7 @@ fn walk_sources(
 
 /// Reads the crate's module tree from `src/main.rs` or `src/lib.rs`, following
 /// `mod` declarations and `#[path]` attributes.
-fn crate_modules(root: &Path) -> Result<Vec<ModuleFile>, BoxError> {
+pub(crate) fn crate_modules(root: &Path) -> Result<Vec<ModuleFile>, BoxError> {
     let main = root.join("src/main.rs");
     let lib = root.join("src/lib.rs");
     let mut modules = Vec::new();
