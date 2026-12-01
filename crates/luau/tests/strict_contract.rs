@@ -1062,7 +1062,9 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
         .enumerate()
         .map(|(_, row)| row[0].len())
         .collect::<Vec<_>>();
-    Ok(vec![Op::log(sizes.len().to_string())])
+    Ok(vec![Op::log(
+        sizes.first().copied().unwrap_or_default().to_string(),
+    )])
 }
 "#,
         EntryKind::Service,
