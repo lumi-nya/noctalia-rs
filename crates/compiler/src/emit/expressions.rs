@@ -318,8 +318,14 @@ impl<'a> Emitter<'a> {
             }
             Expr::Array(array) => {
                 let mut values = Vec::new();
+                let mut all_bytes = true;
+                let mut any_bytes = false;
                 for item in &array.elems {
                     let (text, item_ty) = self.expr(item)?;
+                    all_bytes = all_bytes && item_ty.base == Base::Bytes;
+                    any_bytes = any_bytes
+                        || item_ty.base == Base::Bytes
+                        || item_ty.bytes;
                     reject_null(
                         &text,
                         item_ty,
@@ -331,7 +337,12 @@ impl<'a> Emitter<'a> {
                         values.push(text);
                     }
                 }
-                Ok((format!("{{ {} }}", values.join(", ")), Ty::LIST))
+                let ty = Ty {
+                    element: all_bytes.then_some(Base::Bytes),
+                    bytes: any_bytes,
+                    ..Ty::LIST
+                };
+                Ok((format!("{{ {} }}", values.join(", ")), ty))
             }
             Expr::Tuple(tuple) if tuple.elems.is_empty() => {
                 Ok(("nil".to_owned(), Ty::VOID))

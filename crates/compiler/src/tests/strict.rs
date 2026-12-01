@@ -426,7 +426,11 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 "#;
     let error = compile_strict(aligned, &[]).expect_err("width");
     assert!(
-        error.starts_with(&format!("widget.rs:{}:", format_line(aligned))),
+        error.starts_with(&format!(
+            "widget.rs:{}:{}:",
+            format_line(aligned),
+            format_column(aligned)
+        )),
         "the diagnostic should point at the format string: {error}"
     );
     assert!(error.contains("counts bytes"), "{error}");
@@ -441,7 +445,11 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 "#;
     let error = compile_strict(precise, &[]).expect_err("precision");
     assert!(
-        error.starts_with(&format!("widget.rs:{}:", format_line(precise))),
+        error.starts_with(&format!(
+            "widget.rs:{}:{}:",
+            format_line(precise),
+            format_column(precise)
+        )),
         "the diagnostic should point at the format string: {error}"
     );
     assert!(error.contains("counts bytes"), "{error}");
@@ -454,6 +462,19 @@ fn format_line(handler: &str) -> usize {
         .lines()
         .position(|line| line.contains("format!("))
         .map_or(1, |index| index + 4)
+}
+
+/// The column of the format string literal, counted from one.
+fn format_column(handler: &str) -> usize {
+    let line = handler
+        .lines()
+        .find(|line| line.contains("format!("))
+        .unwrap_or_default();
+    let start = line
+        .find("format!(")
+        .map_or(0, |index| index + "format!(".len());
+    let quote = line[start..].find('"').map_or(0, |index| index + start);
+    quote.saturating_add(1)
 }
 
 #[test]
@@ -484,6 +505,21 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 "#;
     let error = compile_strict(handler, &[]).expect_err("bound tuple");
+    assert!(error.contains("cannot be placed in json!"), "{error}");
+}
+
+#[test]
+fn strict_json_rejects_bytes_in_a_bound_array() {
+    let handler = r#"
+use noctalia_rs::Bytes;
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let payload = [Bytes::new(vec![255u8])];
+    let value = json!({ "payload": payload });
+    Ok(vec![Op::log(value.to_string())])
+}
+"#;
+    let error = compile_strict(handler, &[]).expect_err("bound array");
     assert!(error.contains("cannot be placed in json!"), "{error}");
 }
 
