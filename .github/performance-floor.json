@@ -243,16 +243,16 @@
       "updatedAt": "2026-11-23T21:12:02.373Z"
     },
     "service_update_luau": {
-      "sha": "b63a326c6421866958f43a408cca8a3e393520d5",
+      "sha": "bb0c1311203ad9074c9744efb745aae65ad1da56",
       "method": 1,
-      "medianMs": 0.0115415,
-      "worstMedianMs": 0.011646499999999999,
-      "p95Ms": 0.014958,
-      "worstP95Ms": 0.016862,
-      "p99Ms": 0.016361,
-      "worstP99Ms": 0.028874,
+      "medianMs": 0.011782,
+      "worstMedianMs": 0.011842499999999999,
+      "p95Ms": 0.015347999999999999,
+      "worstP95Ms": 0.015880000000000002,
+      "p99Ms": 0.017773,
+      "worstP99Ms": 0.027039999999999998,
       "budgetMs": 10,
-      "updatedAt": "2026-11-30T23:54:09.470Z"
+      "updatedAt": "2026-12-01T13:01:15.586Z"
     },
     "service_update_rust": {
       "sha": "87b385b19cc8710e126ad523623298d63778b80e",
@@ -387,16 +387,16 @@
       "updatedAt": "2026-11-30T15:36:56.995Z"
     },
     "plugin_file_search_luau": {
-      "sha": "b63a326c6421866958f43a408cca8a3e393520d5",
+      "sha": "bb0c1311203ad9074c9744efb745aae65ad1da56",
       "method": 1,
-      "medianMs": 0.0230465,
-      "worstMedianMs": 0.023232,
-      "p95Ms": 0.031829,
-      "worstP95Ms": 0.035602999999999996,
-      "p99Ms": 0.042584,
-      "worstP99Ms": 0.048765,
+      "medianMs": 0.03241549999999999,
+      "worstMedianMs": 0.033277499999999995,
+      "p95Ms": 0.044964,
+      "worstP95Ms": 0.047138,
+      "p99Ms": 0.052226999999999996,
+      "worstP99Ms": 0.077134,
       "budgetMs": 0.2,
-      "updatedAt": "2026-11-30T23:54:09.470Z"
+      "updatedAt": "2026-12-01T13:01:15.586Z"
     },
     "plugin_file_search_rust": {
       "sha": "57796e4a9a4fc70cd9af758b296f9f4d30f987eb",
@@ -423,16 +423,16 @@
       "updatedAt": "2026-11-30T15:36:56.995Z"
     },
     "generated_hello_bar_compiled": {
-      "sha": "c337bfc48e4aedbb2c14b294819fc7715411fb2a",
+      "sha": "bb0c1311203ad9074c9744efb745aae65ad1da56",
       "method": 1,
-      "medianMs": 0.0017430000000000002,
-      "worstMedianMs": 0.0017620000000000001,
-      "p95Ms": 0.0017829999999999999,
-      "worstP95Ms": 0.001813,
-      "p99Ms": 0.0017929999999999999,
-      "worstP99Ms": 0.001823,
+      "medianMs": 0.0024935,
+      "worstMedianMs": 0.0025434999999999998,
+      "p95Ms": 0.0025830000000000002,
+      "worstP95Ms": 0.002644,
+      "p99Ms": 0.002604,
+      "worstP99Ms": 0.0026639999999999997,
       "budgetMs": 0.1,
-      "updatedAt": "2026-11-30T15:36:56.995Z"
+      "updatedAt": "2026-12-01T13:01:15.586Z"
     },
     "generated_ui_panel_handwritten": {
       "sha": "df72e299c88bad8a85616cf3227d27e39353698c",
