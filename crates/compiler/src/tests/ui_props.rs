@@ -556,6 +556,43 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
+fn strict_rejects_a_negative_integer_prop_above_the_exact_range() {
+    let handler = r#"
+use noctalia_rs::Props;
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let tree = ui::label(Props::new().int("fontSize", -9007199254740993_i64));
+    Ok(vec![Op::BarRender { tree }])
+}
+"#;
+    let error =
+        compile_strict(handler).expect_err("inexact negative must fail");
+
+    assert!(
+        error.contains("integer props above 2^53 have no exact Luau number"),
+        "{error}"
+    );
+    assert!(error.starts_with("widget.rs:8:"), "{error}");
+}
+
+#[test]
+fn strict_allows_the_exact_integer_limit() {
+    let handler = r#"
+use noctalia_rs::Props;
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let tree = ui::label(
+        Props::new().int("fontSize", -9007199254740992_i64),
+    );
+    Ok(vec![Op::BarRender { tree }])
+}
+"#;
+    let output = compile_strict(handler).expect("exact limit compiles");
+
+    assert!(output.contains("-9007199254740992"), "{output}");
+}
+
+#[test]
 fn strict_keeps_an_option_props_out_of_builder_dispatch() {
     let handler = r#"
 use noctalia_rs::Props;

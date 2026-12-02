@@ -332,10 +332,16 @@ impl<'a> Emitter<'a> {
         if !self.strict() {
             return Ok(());
         }
+        let mut expr = strip_reference(expr);
+        if let Expr::Unary(unary) = expr
+            && matches!(unary.op, syn::UnOp::Neg(_))
+        {
+            expr = strip_reference(&unary.expr);
+        }
         let Expr::Lit(syn::ExprLit {
             lit: syn::Lit::Int(value),
             ..
-        }) = strip_reference(expr)
+        }) = expr
         else {
             return Ok(());
         };
