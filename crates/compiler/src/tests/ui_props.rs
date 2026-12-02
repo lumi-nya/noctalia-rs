@@ -483,6 +483,40 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     assert!(output.contains("= 9"), "{output}");
 }
 
+/// A repeated `super` climbs the module tree before resolving the type.
+#[test]
+fn strict_keeps_a_doubly_nested_imported_crate_props() {
+    let handler = r#"
+mod local {
+    pub struct Props;
+
+    impl Props {
+        pub fn new() -> i64 {
+            9
+        }
+    }
+}
+
+mod outer {
+    pub mod inner {
+        use super::super::local::Props;
+
+        pub fn value() -> i64 {
+            Props::new()
+        }
+    }
+}
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let value = outer::inner::value();
+    Ok(vec![Op::log(value.to_string())])
+}
+"#;
+    let output = compile_strict(handler).expect("compile");
+
+    assert!(output.contains("= 9"), "{output}");
+}
+
 /// A relative `use` binding a crate `Props` keeps its constructor.
 #[test]
 fn strict_keeps_a_relative_imported_crate_props() {

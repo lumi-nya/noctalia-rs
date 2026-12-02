@@ -933,13 +933,27 @@ impl Program {
     /// `crate::` roots at the crate, `self::` at this module, and `super::`
     /// climbs one level. Every other path is already a module key.
     fn module_key(&self, module: &str, path: &[String]) -> Option<String> {
-        let (first, rest) = path.split_first()?;
-        let base = match first.as_str() {
-            "crate" => self.root.clone(),
-            "self" => module.to_owned(),
-            "super" => self.parent(module)?,
+        let mut index = 0;
+        let base = match path.first()?.as_str() {
+            "crate" => {
+                index = 1;
+                self.root.clone()
+            }
+            "self" => {
+                index = 1;
+                module.to_owned()
+            }
+            "super" => {
+                let mut base = module.to_owned();
+                while path.get(index).is_some_and(|part| part == "super") {
+                    base = self.parent(&base)?;
+                    index = index.saturating_add(1);
+                }
+                base
+            }
             _ => return Some(path.join("::")),
         };
+        let rest = &path[index..];
         if rest.is_empty() {
             return Some(base);
         }
