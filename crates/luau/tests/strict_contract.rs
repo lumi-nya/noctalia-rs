@@ -2096,3 +2096,40 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
         .collect::<Vec<_>>();
     assert_eq!(messages.first().copied(), Some("5 1"), "{produced:?}");
 }
+
+/// Keyword and non-identifier prop keys generate a script that parses and
+/// reaches the host with the keys intact.
+#[test]
+fn strict_prop_keys_parse_and_reach_the_host() {
+    let source = strict_source(
+        r#"
+use noctalia_rs::Props;
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    if ctx.event == "render" {
+        let props = Props::new().text("end", "x").text("data-id", "row");
+        let tree = ui::label(props);
+        return Ok(vec![Op::BarRender { tree }]);
+    }
+    Ok(Vec::new())
+}
+"#,
+        EntryKind::Widget,
+    );
+
+    assert!(source.contains("[\"end\"] = \"x\""), "{source}");
+    assert!(source.contains("[\"data-id\"] = \"row\""), "{source}");
+    mlua::Lua::new()
+        .load(&source)
+        .into_function()
+        .expect("generated strict script parses");
+
+    let rendered = ops(&source, "render", json!({}));
+    let tree = rendered
+        .iter()
+        .find(|op| op["op"] == "bar_render")
+        .expect("bar render op")["tree"]
+        .clone();
+    assert_eq!(tree["props"]["end"], "x", "{tree}");
+    assert_eq!(tree["props"]["data-id"], "row", "{tree}");
+}
