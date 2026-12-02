@@ -883,6 +883,35 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     );
 }
 
+/// A nested block inside a larger initializer does not supply the id.
+#[test]
+fn strict_ignores_a_nested_block_id_in_a_larger_initializer() {
+    let handler = r#"
+use noctalia_rs::{Action, Props};
+
+struct Save;
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    if ctx.event == "action" {
+        return Ok(vec![Op::log("action")]);
+    }
+    let action = (
+        { Action::<Save>::named("ignored") },
+        Action::<Save>::named("save"),
+    )
+        .1;
+    let tree = ui::button(Props::new().action("onClick", &action));
+    Ok(vec![Op::BarRender { tree }])
+}
+"#;
+    let error = compile_strict(handler).expect_err("tuple id must fail");
+
+    assert!(
+        error.contains("a Props action needs a typed Action handle"),
+        "{error}"
+    );
+}
+
 /// A pending id from a tuple initializer does not leak into the next binding.
 #[test]
 fn strict_keeps_a_pending_action_id_with_its_initializer() {

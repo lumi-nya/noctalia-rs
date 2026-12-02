@@ -434,7 +434,15 @@ impl<'a> Emitter<'a> {
         {
             scope.insert(name.clone(), id);
         }
-        let pending = self.pending_action_id.take();
+        // Only a block or conditional binds its own value here. An id left by
+        // a nested expression belongs to that expression, not to this binding.
+        let pending = match strip_reference(&init.expr) {
+            Expr::Block(_) | Expr::If(_) => self.pending_action_id.take(),
+            _ => {
+                self.pending_action_id = None;
+                None
+            }
+        };
         let action_id = pending.or_else(|| self.typed_action_id(&init.expr));
         let tracked = self
             .action_ids
