@@ -963,6 +963,18 @@ impl Program {
                 || unit.tuple_structs.contains_key(name)
                 || unit.type_aliases.contains_key(name)
         };
+        // An alias stands for its target, so the declared name is the target's.
+        if let Some(target) = unit.type_aliases.get(name) {
+            let syn::Type::Path(path) = target else {
+                return Some(name.to_owned());
+            };
+            let ident = path.path.segments.last()?.ident.to_string();
+            return self.resolve_bound_type(
+                module,
+                &ident,
+                depth.saturating_add(1),
+            );
+        }
         if declares(unit, name) {
             return Some(name.to_owned());
         }

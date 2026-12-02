@@ -1138,7 +1138,45 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 "#;
     let error = compile_strict(handler).expect_err("alias must fail closed");
 
-    assert!(error.contains("Props::new needs"), "{error}");
+    assert!(error.contains("Props::new"), "{error}");
+    assert!(!error.contains("value.to_string"), "{error}");
+}
+
+/// A type alias named `Props` never reaches an unrelated constructor.
+#[test]
+fn strict_rejects_a_type_alias_beside_an_unrelated_props() {
+    let handler = r#"
+use noctalia_rs::*;
+
+mod other {
+    pub struct Props;
+
+    impl Props {
+        pub fn new() -> i64 {
+            7
+        }
+    }
+}
+
+struct LocalProps;
+
+impl LocalProps {
+    fn new() -> i64 {
+        9
+    }
+}
+
+type Props = LocalProps;
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let value = Props::new();
+    Ok(vec![Op::log(value.to_string())])
+}
+"#;
+    let error = compile_strict(handler).expect_err("alias must fail closed");
+
+    assert!(error.contains("Props::new"), "{error}");
+    assert!(!error.contains("value.to_string"), "{error}");
 }
 
 /// `Props::new` without the library import or a crate type fails closed.
