@@ -927,12 +927,7 @@ impl Emitter<'_> {
         match name {
             "noctalia_rs::Props::new" => true,
             "Props::new" => {
-                !self.program.binds_crate_type(&self.module, "Props")
-                    && self.program.imports_library_type(
-                        &self.module,
-                        "noctalia_rs",
-                        "Props",
-                    )
+                self.program.binds_library_type(&self.module, "Props")
             }
             _ => false,
         }

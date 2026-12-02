@@ -84,6 +84,15 @@ impl Unit {
 
 /// Every module in the crate, keyed by path. The crate root is the `main`
 /// module when it exists, so `crate::a::b` resolves against it.
+/// Where a visible type name resolves.
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum BoundType {
+    /// The plugin API crate, such as `noctalia_rs::Props`.
+    Library,
+    /// A type declared in this crate, under its declared name.
+    Crate(String),
+}
+
 pub(crate) struct Program {
     units: HashMap<String, Unit>,
     root: String,
@@ -903,32 +912,12 @@ impl Program {
     /// A name binds when this module declares the type, when a `use` in this
     /// module names it, or when a glob import covers it. A type declared in
     /// another module does not bind here on its own.
-    pub(crate) fn binds_crate_type(&self, module: &str, name: &str) -> bool {
-        self.resolve_bound_type(module, name, 0).is_some()
-    }
-
-    /// Whether `module` names the library type `crate_name::name`.
-    ///
-    /// True for an explicit `use crate_name::name;` and for a glob import of
-    /// the crate (`use crate_name::*;`).
-    pub(crate) fn imports_library_type(
-        &self,
-        module: &str,
-        crate_name: &str,
-        name: &str,
-    ) -> bool {
-        let Some(unit) = self.units.get(module) else {
-            return false;
-        };
-        if let Some(target) = unit.imports.get(name) {
-            return target.len() == 2
-                && target.first().is_some_and(|part| part == crate_name)
-                && target.get(1).is_some_and(|part| part == name);
-        }
-        unit.globs.iter().any(|glob| {
-            glob.len() == 1
-                && glob.first().is_some_and(|part| part == crate_name)
-        })
+    /// Whether `module` names the library type instead of a crate type.
+    pub(crate) fn binds_library_type(&self, module: &str, name: &str) -> bool {
+        matches!(
+            self.resolve_bound_type(module, name, 0),
+            Some(BoundType::Library)
+        )
     }
 
     /// Whether `name` is a crate import renamed from a different type.
@@ -936,8 +925,10 @@ impl Program {
     /// A renamed type cannot be resolved by its alias in the call path, so the
     /// caller must reject it instead of guessing a constructor.
     pub(crate) fn binds_renamed_type(&self, module: &str, name: &str) -> bool {
-        self.resolve_bound_type(module, name, 0)
-            .is_some_and(|declared| declared != name)
+        matches!(
+            self.resolve_bound_type(module, name, 0),
+            Some(BoundType::Crate(declared)) if declared != name
+        )
     }
 
     /// The declared name a visible type binding resolves to.
@@ -950,7 +941,7 @@ impl Program {
         module: &str,
         name: &str,
         depth: usize,
-    ) -> Option<String> {
+    ) -> Option<BoundType> {
         if depth > 16 {
             return None;
         }
@@ -967,7 +958,7 @@ impl Program {
         // The target may be qualified, and an alias always binds the name.
         if let Some(target) = unit.type_aliases.get(name) {
             let syn::Type::Path(path) = target else {
-                return Some(name.to_owned());
+                return Some(BoundType::Crate(name.to_owned()));
             };
             let segments = path
                 .path
@@ -976,33 +967,34 @@ impl Program {
                 .map(|segment| segment.ident.to_string())
                 .collect::<Vec<_>>();
             let Some((tail, owner)) = segments.split_last() else {
-                return Some(name.to_owned());
+                return Some(BoundType::Crate(name.to_owned()));
             };
-            if owner.is_empty() {
-                return Some(
-                    self.resolve_bound_type(
-                        module,
-                        tail,
-                        depth.saturating_add(1),
-                    )
-                    .unwrap_or_else(|| tail.clone()),
-                );
+            if owner.first().is_some_and(|part| part == "noctalia_rs") {
+                return Some(BoundType::Library);
             }
-            let resolved = self
-                .module_key_in(module, owner, depth.saturating_add(1))
-                .and_then(|owner| {
-                    self.resolve_bound_type(
-                        &owner,
-                        tail,
-                        depth.saturating_add(1),
-                    )
-                });
-            return Some(resolved.unwrap_or_else(|| tail.clone()));
+            let resolved = if owner.is_empty() {
+                self.resolve_bound_type(module, tail, depth.saturating_add(1))
+            } else {
+                self.module_key_in(module, owner, depth.saturating_add(1))
+                    .and_then(|owner| {
+                        self.resolve_bound_type(
+                            &owner,
+                            tail,
+                            depth.saturating_add(1),
+                        )
+                    })
+            };
+            return Some(
+                resolved.unwrap_or_else(|| BoundType::Crate(tail.clone())),
+            );
         }
         if declares(unit, name) {
-            return Some(name.to_owned());
+            return Some(BoundType::Crate(name.to_owned()));
         }
         if let Some(target) = unit.imports.get(name) {
+            if target.first().is_some_and(|part| part == "noctalia_rs") {
+                return Some(BoundType::Library);
+            }
             let (tail, owner) = target.split_last()?;
             let owner = if owner.is_empty() {
                 module.to_owned()
@@ -1016,6 +1008,11 @@ impl Program {
             );
         }
         for glob in &unit.globs {
+            if glob.len() == 1
+                && glob.first().is_some_and(|part| part == "noctalia_rs")
+            {
+                return Some(BoundType::Library);
+            }
             let Some(owner) = self.module_key(module, glob) else {
                 continue;
             };
@@ -1028,6 +1025,11 @@ impl Program {
         None
     }
 
+    /// The declared name a visible type binding resolves to.
+    ///
+    /// The chain follows `use` targets, renamed re-exports, and glob imports,
+    /// so an alias, a re-export, and a direct declaration all report the type
+    /// that is finally declared.
     /// The key of a module path written inside `module`.
     ///
     /// `crate::` roots at the crate, `self::` at this module, and `super::`

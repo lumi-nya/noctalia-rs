@@ -1142,6 +1142,35 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     assert!(!error.contains("value.to_string"), "{error}");
 }
 
+/// An alias to the library type keeps the builder, even beside a crate Props.
+#[test]
+fn strict_keeps_an_alias_to_the_library_props() {
+    let handler = r#"
+use noctalia_rs::*;
+
+mod other {
+    pub struct Props;
+
+    impl Props {
+        pub fn new() -> i64 {
+            7
+        }
+    }
+}
+
+type Props = noctalia_rs::Props;
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let tree = ui::label(Props::new().text("text", "x"));
+    Ok(vec![Op::BarRender { tree }])
+}
+"#;
+    let output = compile_strict(handler).expect("library alias compiles");
+
+    assert!(output.contains("ui.label("), "{output}");
+    assert!(!output.contains("= 7"), "{output}");
+}
+
 /// A qualified type alias target still shadows a library glob.
 #[test]
 fn strict_rejects_a_qualified_type_alias_named_props() {
