@@ -2200,8 +2200,10 @@ impl Escape {
                 }
             }
             Expr::ForLoop(item) => {
+                self.expr(&item.expr);
                 self.block(&item.body);
             }
+            Expr::Macro(item) => self.mac(item),
             Expr::While(item) => {
                 self.expr(&item.cond);
                 self.block(&item.body);
@@ -2270,6 +2272,18 @@ impl Escape {
             }
             _ => {}
         }
+    }
+
+    fn mac(&mut self, item: &syn::ExprMacro) {
+        use proc_macro2::{Delimiter, Group, TokenStream, TokenTree};
+        let Ok(group) =
+            syn::parse2::<Expr>(TokenStream::from(TokenTree::Group(
+                Group::new(Delimiter::Parenthesis, item.mac.tokens.clone()),
+            )))
+        else {
+            return;
+        };
+        self.expr(&group);
     }
 
     fn block(&mut self, block: &syn::Block) {

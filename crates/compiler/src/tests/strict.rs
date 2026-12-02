@@ -2480,3 +2480,55 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     assert!(error.contains("widget.rs:"), "{error}");
     assert!(error.contains("json null"), "{error}");
 }
+
+#[test]
+fn strict_rejects_a_question_mark_in_a_value_match_macro_argument() {
+    let handler = r#"
+fn read(_ctx: &Context) -> Result<String> { return Ok(String::new()); }
+
+fn value(ctx: &Context) -> Result<String> {
+    let text = match true {
+        true => format!("{}", read(ctx)?),
+        false => String::new(),
+    };
+    Ok(text)
+}
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let value = value(ctx)?;
+    Ok(vec![Op::log(value)])
+}
+"#;
+    let error = compile_strict(handler, &[]).expect_err("macro escape");
+    assert!(error.contains("widget.rs:"), "{error}");
+    assert!(error.contains("used as a value"), "{error}");
+}
+
+#[test]
+fn strict_rejects_a_question_mark_in_a_value_match_for_range() {
+    let handler = r#"
+fn bound(_ctx: &Context) -> Result<i64> { return Ok(2); }
+
+fn value(ctx: &Context) -> Result<i64> {
+    let value = match true {
+        true => {
+            let mut total = 0;
+            for index in 0..bound(ctx)? {
+                total += index;
+            }
+            total
+        }
+        false => 0,
+    };
+    Ok(value)
+}
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let value = value(ctx)?;
+    Ok(vec![Op::log(value.to_string())])
+}
+"#;
+    let error = compile_strict(handler, &[]).expect_err("range escape");
+    assert!(error.contains("widget.rs:"), "{error}");
+    assert!(error.contains("used as a value"), "{error}");
+}
