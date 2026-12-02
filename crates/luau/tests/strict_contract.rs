@@ -1896,3 +1896,113 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
         "{delivered:?}"
     );
 }
+
+#[test]
+fn strict_local_helper_callback_value_is_invoked() {
+    let handler = r#"
+fn count(n: i64) -> i64 {
+    if n <= 0 { 0 } else { count(n - 1) + 1 }
+}
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let value = Some(4).map(count).unwrap_or_default();
+    Ok(vec![Op::log(value.to_string())])
+}
+"#;
+    let source = strict_source(handler, EntryKind::Widget);
+    let produced = ops(&source, "render", json!({}));
+    let messages = produced
+        .iter()
+        .filter_map(|op| op.get("message").and_then(serde_json::Value::as_str))
+        .collect::<Vec<_>>();
+    assert_eq!(messages.first().copied(), Some("4"), "{produced:?}");
+}
+
+#[test]
+fn strict_deep_helper_chain_loads_and_runs() {
+    let mut handler = String::new();
+    for index in 0..12 {
+        handler.push_str(&format!(
+            "fn h{index}(ctx: &Context) -> i64 {{ h{}(ctx) }}\n",
+            index + 1
+        ));
+    }
+    handler.push_str("fn h12(_ctx: &Context) -> i64 { 1 }\n");
+    handler.push_str(
+        "fn handler(ctx: &Context) -> Result<Vec<Op>> {\n    let value = h0(ctx);\n",
+    );
+    for _ in 0..120 {
+        handler.push_str("    let _ = h12(ctx);\n");
+    }
+    handler.push_str("    Ok(vec![Op::log(value.to_string())])\n}\n");
+    let source = strict_source(&handler, EntryKind::Widget);
+    let produced = ops(&source, "render", json!({}));
+    let messages = produced
+        .iter()
+        .filter_map(|op| op.get("message").and_then(serde_json::Value::as_str))
+        .collect::<Vec<_>>();
+    assert_eq!(messages.first().copied(), Some("1"), "{produced:?}");
+}
+
+#[test]
+fn strict_local_helper_arguments_keep_source_order() {
+    let handler = r#"
+fn first(ctx: &Context) -> i64 {
+    ctx.http_start(json!({ "url": "https://example.invalid/a" }), "a");
+    1
+}
+
+fn second(ctx: &Context) -> i64 {
+    ctx.http_start(json!({ "url": "https://example.invalid/b" }), "b");
+    2
+}
+
+fn sum(left: i64, right: i64) -> i64 { left + right }
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    if ctx.event == "host_callback" {
+        return Ok(vec![Op::log(ctx.payload_str("id").unwrap_or_default())]);
+    }
+    Ok(vec![Op::log(sum(first(ctx), second(ctx)).to_string())])
+}
+"#;
+    let source = strict_source(handler, EntryKind::Service);
+    let produced = ops(&source, "render", json!({}));
+    let urls = produced
+        .iter()
+        .filter(|op| op["path"] == json!(["http"]))
+        .map(|op| op["args"][0]["url"].as_str().unwrap_or_default().to_owned())
+        .collect::<Vec<_>>();
+    assert!(
+        urls.starts_with(&[
+            "https://example.invalid/a".to_owned(),
+            "https://example.invalid/b".to_owned()
+        ]),
+        "{produced:?}"
+    );
+    let messages = produced
+        .iter()
+        .filter_map(|op| op.get("message").and_then(serde_json::Value::as_str))
+        .collect::<Vec<_>>();
+    assert_eq!(messages.first().copied(), Some("3"), "{produced:?}");
+}
+
+#[test]
+fn strict_recursive_helper_inside_a_macro_runs() {
+    let handler = r#"
+fn count(n: i64) -> i64 {
+    if n <= 0 { 0 } else { count(n - 1) + 1 }
+}
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    Ok(vec![Op::log(count(5).to_string())])
+}
+"#;
+    let source = strict_source(handler, EntryKind::Widget);
+    let produced = ops(&source, "render", json!({}));
+    let messages = produced
+        .iter()
+        .filter_map(|op| op.get("message").and_then(serde_json::Value::as_str))
+        .collect::<Vec<_>>();
+    assert_eq!(messages.first().copied(), Some("5"), "{produced:?}");
+}

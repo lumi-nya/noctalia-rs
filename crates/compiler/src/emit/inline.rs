@@ -257,6 +257,9 @@ impl<'a> Emitter<'a> {
         let Some(helper) = self.helper(call) else {
             return Ok(None);
         };
+        if let Some(value) = self.local_invoke(&helper, call, mode)? {
+            return Ok(Some(value));
+        }
         let bindings = self.bindings(&helper, call)?;
         self.inline_resolved(helper, mode, call.span(), bindings)
     }

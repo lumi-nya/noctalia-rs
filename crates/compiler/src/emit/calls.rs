@@ -93,9 +93,7 @@ impl<'a> Emitter<'a> {
             function: resolved.function.clone(),
             class: None,
         };
-        if let Some(name) = self.local_helper_name(&helper) {
-            return Ok(Some((name, Ty::VALUE)));
-        }
+        let local = self.local_helper_name(&helper);
         let params = typed_args(&helper.function);
         if params.len() != values.len() {
             return Err(Error::at(
@@ -107,6 +105,15 @@ impl<'a> Emitter<'a> {
                     values.len()
                 ),
             ));
+        }
+        if let Some(name) = local {
+            return Ok(Some((
+                format!("{name}({})", values.join(", ")),
+                match return_kind(&helper.function)? {
+                    Returns::Value(ty) => ty,
+                    Returns::VecOps | Returns::Ops | Returns::Unit => Ty::VALUE,
+                },
+            )));
         }
         let mut bindings = Vec::new();
         for ((pattern, _), value) in params.iter().zip(values) {

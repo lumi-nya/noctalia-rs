@@ -64,12 +64,11 @@ impl<'a> Emitter<'a> {
                     let value = call.args.first().ok_or_else(|| {
                         Error::at(call.span(), "Ok() needs a value")
                     })?;
-                    let (text, _) = self.expr(value)?;
-                    let suffix = if self.helper_pair { ", nil" } else { "" };
+                    let (text, ty) = self.expr(value)?;
                     if let Some(target) = self.tail_target.clone() {
-                        self.line(&format!("{target} = {text}{suffix}"));
+                        self.line(&format!("{target} = {text}"));
                     } else {
-                        self.line(&format!("return {text}{suffix}"));
+                        self.line(&self.pair_return(&text, ty));
                     }
                     Ok(())
                 } else {
@@ -654,14 +653,23 @@ impl<'a> Emitter<'a> {
                 return Ok(());
             }
         }
-        let (text, _) = self.expr(expr)?;
+        let (text, ty) = self.expr(expr)?;
         if let Some(target) = self.tail_target.clone() {
             self.line(&format!("{target} = {text}"));
         } else {
-            let suffix = if self.helper_pair { ", nil" } else { "" };
-            self.line(&format!("return {text}{suffix}"));
+            self.line(&self.pair_return(&text, ty));
         }
         Ok(())
+    }
+
+    /// A `Result<T>` helper returns two values. Forwarding an expression that
+    /// already yields the pair must not append a second `nil`.
+    pub(super) fn pair_return(&self, text: &str, ty: Ty) -> String {
+        if self.helper_pair && !ty.result {
+            format!("return {text}, nil")
+        } else {
+            format!("return {text}")
+        }
     }
 
     pub(super) fn ok(
@@ -699,12 +707,30 @@ impl<'a> Emitter<'a> {
             }
             return Ok(());
         }
+        if self.value_helper || self.helper_pair {
+            let (text, ty) = self.expr(value)?;
+            if emit_return {
+                self.line(&self.pair_return(&text, ty));
+            } else if let Some(target) = self.tail_target.clone() {
+                self.line(&format!("{target} = {text}"));
+            } else {
+                self.line(&self.pair_return(&text, ty));
+            }
+            return Ok(());
+        }
         if let Expr::Call(call) = value
             && let Some(helper) = self.helper(call)
             && matches!(return_kind(&helper.function)?, Returns::VecOps)
         {
-            let bindings = self.bindings(&helper, call)?;
-            self.inline_resolved(helper, Inline::Ops, call.span(), bindings)?;
+            if self.local_invoke(&helper, call, Inline::Ops)?.is_none() {
+                let bindings = self.bindings(&helper, call)?;
+                self.inline_resolved(
+                    helper,
+                    Inline::Ops,
+                    call.span(),
+                    bindings,
+                )?;
+            }
             if emit_return {
                 self.helper_return();
             }

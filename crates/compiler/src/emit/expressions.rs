@@ -257,6 +257,18 @@ impl<'a> Emitter<'a> {
             }
             Expr::Closure(item) => self.closure(item),
             Expr::Match(item) => {
+                if self.helper_result || self.helper_pair {
+                    let mut scan = Scan::default();
+                    for arm in &item.arms {
+                        scan.expr(&arm.body);
+                    }
+                    if let Some(span) = scan.try_span.or(scan.return_span) {
+                        return Err(Error::at(
+                            span,
+                            "a `?` or `return` inside a match used as a value cannot leave the generated Luau function; bind the match to a local statement instead",
+                        ));
+                    }
+                }
                 let saved_out = std::mem::take(&mut self.out);
                 let saved_indent = self.indent;
                 let saved_target = self.tail_target.clone();

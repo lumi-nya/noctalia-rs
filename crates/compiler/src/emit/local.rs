@@ -1,5 +1,7 @@
 use super::*;
 
+use proc_macro2::{Delimiter, Group, TokenStream, TokenTree};
+
 /// Builds the mangled Luau name for one strict helper.
 fn helper_name(key: &str) -> String {
     let mut hash: u32 = 0x811c_9dc5;
@@ -16,6 +18,7 @@ fn has_result_return(helper: &Helper) -> bool {
         syn::ReturnType::Type(_, ty) if is_result(ty)
     )
 }
+
 fn helper_key(helper: &Helper) -> String {
     format!("{}::{}", helper.module, helper.name)
 }
@@ -40,205 +43,398 @@ fn is_mut_other(ty: &Type) -> bool {
     matches!(ty, Type::Reference(reference) if reference.mutability.is_some() && !is_ops_vec(&reference.elem))
 }
 
-fn note_path(
-    program: &Program,
-    module: &str,
-    path: &syn::Path,
-    out: &mut BTreeMap<String, Helper>,
-) {
-    let Some(segments) = path_segments(path) else {
-        return;
-    };
-    let Some(resolved) = program.resolve(module, &segments) else {
-        return;
-    };
-    let key = format!("{}::{}", resolved.module, segments.join("::"));
-    if out.contains_key(&key) {
-        return;
+/// Whether a helper can hand back `nil` from its tail expression. Strict emit
+/// reads the answer at the call site, the way the inline path kept the inferred
+/// nullness of the inlined body.
+fn returns_null(block: &syn::Block) -> bool {
+    fn path_is_null(path: &syn::Path) -> bool {
+        path.segments
+            .last()
+            .is_some_and(|segment| segment.ident == "Null")
     }
-    out.insert(
-        key,
-        Helper {
-            module: resolved.module.clone(),
-            function: resolved.function.clone(),
-            name: segments.join("::"),
-            class: None,
-        },
-    );
-}
 
-fn note_call(
-    program: &Program,
-    module: &str,
-    call: &ExprCall,
-    out: &mut BTreeMap<String, Helper>,
-) {
-    let Expr::Path(path) = &*call.func else {
-        return;
+    fn macro_is_null(item: &syn::ExprMacro) -> bool {
+        let Some(segment) = item.mac.path.segments.last() else {
+            return false;
+        };
+        if segment.ident != "json" {
+            return false;
+        }
+        item.mac
+            .tokens
+            .to_string()
+            .split_whitespace()
+            .collect::<String>()
+            == "null"
+    }
+
+    fn expr_is_null(expr: &Expr) -> bool {
+        match strip_reference(expr) {
+            Expr::Path(path) => path_is_null(&path.path),
+            Expr::Macro(item) => macro_is_null(item),
+            Expr::Paren(item) => expr_is_null(&item.expr),
+            Expr::Group(item) => expr_is_null(&item.expr),
+            Expr::Block(item) => returns_null(&item.block),
+            Expr::If(item) => {
+                let Some((_, branch)) = &item.else_branch else {
+                    return false;
+                };
+                expr_is_null(&Expr::Block(syn::ExprBlock {
+                    attrs: Vec::new(),
+                    label: None,
+                    block: item.then_branch.clone(),
+                })) && expr_is_null(branch)
+            }
+            Expr::Match(item) => {
+                !item.arms.is_empty()
+                    && item.arms.iter().all(|arm| expr_is_null(&arm.body))
+            }
+            Expr::Return(item) => {
+                item.expr.as_deref().is_some_and(expr_is_null)
+            }
+            _ => false,
+        }
+    }
+
+    let Some(last) = block.stmts.last() else {
+        return true;
     };
-    note_path(program, module, &path.path, out);
+    match last {
+        Stmt::Expr(expr, _) => expr_is_null(expr),
+        _ => false,
+    }
 }
 
-fn walk_expr(
-    program: &Program,
-    module: &str,
-    expr: &Expr,
-    out: &mut BTreeMap<String, Helper>,
-) {
-    match expr {
-        Expr::Array(item) => {
-            for element in &item.elems {
-                walk_expr(program, module, element, out);
+/// Names bound by a pattern, so discovery does not mistake a local for a crate
+/// function that happens to share its name.
+fn pattern_names(pattern: &Pat, out: &mut BTreeSet<String>) {
+    match pattern {
+        Pat::Ident(ident) => {
+            if ident.ident != "_" {
+                out.insert(ident.ident.to_string());
             }
         }
-        Expr::Assign(item) => {
-            walk_expr(program, module, &item.left, out);
-            walk_expr(program, module, &item.right, out);
-        }
-        Expr::Binary(item) => {
-            walk_expr(program, module, &item.left, out);
-            walk_expr(program, module, &item.right, out);
-        }
-        Expr::Block(item) => walk_block(program, module, &item.block, out),
-        Expr::Call(item) => {
-            walk_expr(program, module, &item.func, out);
-            for argument in &item.args {
-                walk_expr(program, module, argument, out);
-            }
-            note_call(program, module, item, out);
-        }
-        Expr::Cast(item) => walk_expr(program, module, &item.expr, out),
-        Expr::Closure(item) => walk_expr(program, module, &item.body, out),
-        Expr::Field(item) => walk_expr(program, module, &item.base, out),
-        Expr::ForLoop(item) => {
-            walk_expr(program, module, &item.expr, out);
-            walk_block(program, module, &item.body, out);
-        }
-        Expr::Group(item) => walk_expr(program, module, &item.expr, out),
-        Expr::Path(item) => note_path(program, module, &item.path, out),
-        Expr::If(item) => {
-            walk_expr(program, module, &item.cond, out);
-            walk_block(program, module, &item.then_branch, out);
-            if let Some((_, branch)) = &item.else_branch {
-                walk_expr(program, module, branch, out);
+        Pat::Type(typed) => pattern_names(&typed.pat, out),
+        Pat::Paren(paren) => pattern_names(&paren.pat, out),
+        Pat::Reference(reference) => pattern_names(&reference.pat, out),
+        Pat::Tuple(tuple) => {
+            for element in &tuple.elems {
+                pattern_names(element, out);
             }
         }
-        Expr::Index(item) => {
-            walk_expr(program, module, &item.expr, out);
-            walk_expr(program, module, &item.index, out);
-        }
-        Expr::Let(item) => walk_expr(program, module, &item.expr, out),
-        Expr::Loop(item) => walk_block(program, module, &item.body, out),
-        Expr::Match(item) => {
-            walk_expr(program, module, &item.expr, out);
-            for arm in &item.arms {
-                walk_expr(program, module, &arm.body, out);
+        Pat::TupleStruct(tuple) => {
+            for element in &tuple.elems {
+                pattern_names(element, out);
             }
         }
-        Expr::MethodCall(item) => {
-            walk_expr(program, module, &item.receiver, out);
-            for argument in &item.args {
-                walk_expr(program, module, argument, out);
-            }
-        }
-        Expr::Paren(item) => walk_expr(program, module, &item.expr, out),
-        Expr::Range(item) => {
-            if let Some(start) = &item.start {
-                walk_expr(program, module, start, out);
-            }
-            if let Some(end) = &item.end {
-                walk_expr(program, module, end, out);
-            }
-        }
-        Expr::Reference(item) => walk_expr(program, module, &item.expr, out),
-        Expr::Repeat(item) => {
-            walk_expr(program, module, &item.expr, out);
-            walk_expr(program, module, &item.len, out);
-        }
-        Expr::Return(item) => {
-            if let Some(value) = &item.expr {
-                walk_expr(program, module, value, out);
-            }
-        }
-        Expr::Struct(item) => {
+        Pat::Struct(item) => {
             for field in &item.fields {
-                walk_expr(program, module, &field.expr, out);
-            }
-            if let Some(rest) = &item.rest {
-                walk_expr(program, module, rest, out);
+                pattern_names(&field.pat, out);
             }
         }
-        Expr::Try(item) => walk_expr(program, module, &item.expr, out),
-        Expr::Tuple(item) => {
-            for element in &item.elems {
-                walk_expr(program, module, element, out);
+        Pat::Slice(slice) => {
+            for element in &slice.elems {
+                pattern_names(element, out);
             }
         }
-        Expr::Unary(item) => walk_expr(program, module, &item.expr, out),
-        Expr::While(item) => {
-            walk_expr(program, module, &item.cond, out);
-            walk_block(program, module, &item.body, out);
+        Pat::Or(or) => {
+            for case in &or.cases {
+                pattern_names(case, out);
+            }
         }
-        other => {
-            let _ = other;
-        }
+        _ => {}
     }
 }
 
-fn walk_block(
-    program: &Program,
-    module: &str,
-    block: &syn::Block,
-    out: &mut BTreeMap<String, Helper>,
-) {
-    for statement in &block.stmts {
-        match statement {
-            Stmt::Local(local) => {
-                if let Some(init) = &local.init {
-                    walk_expr(program, module, &init.expr, out);
-                    if let Some((_, diverge)) = &init.diverge {
-                        walk_expr(program, module, diverge, out);
+struct Discovery<'a> {
+    program: &'a Program,
+    helpers: BTreeMap<String, Helper>,
+    scopes: Vec<BTreeSet<String>>,
+}
+
+impl<'a> Discovery<'a> {
+    fn new(program: &'a Program) -> Self {
+        Self {
+            program,
+            helpers: BTreeMap::new(),
+            scopes: vec![BTreeSet::new()],
+        }
+    }
+
+    fn push(&mut self) {
+        self.scopes.push(BTreeSet::new());
+    }
+
+    fn pop(&mut self) {
+        self.scopes.pop();
+    }
+
+    fn bind(&mut self, name: String) {
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.insert(name);
+        }
+    }
+
+    fn bound(&self, name: &str) -> bool {
+        self.scopes.iter().rev().any(|scope| scope.contains(name))
+    }
+
+    fn note(&mut self, module: &str, path: &syn::Path) {
+        let Some(segments) = path_segments(path) else {
+            return;
+        };
+        if let Some(first) = segments.first()
+            && self.bound(first)
+        {
+            return;
+        }
+        let Some(resolved) = self.program.resolve(module, &segments) else {
+            return;
+        };
+        let key = format!("{}::{}", resolved.module, segments.join("::"));
+        if self.helpers.contains_key(&key) {
+            return;
+        }
+        self.helpers.insert(
+            key,
+            Helper {
+                module: resolved.module.clone(),
+                function: resolved.function.clone(),
+                name: segments.join("::"),
+                class: None,
+            },
+        );
+    }
+
+    fn block(&mut self, module: &str, block: &syn::Block) {
+        self.push();
+        for statement in &block.stmts {
+            match statement {
+                Stmt::Local(local) => {
+                    if let Some(init) = &local.init {
+                        self.expr(module, &init.expr);
+                        if let Some((_, diverge)) = &init.diverge {
+                            self.expr(module, diverge);
+                        }
+                    }
+                    let mut names = BTreeSet::new();
+                    pattern_names(&local.pat, &mut names);
+                    for name in names {
+                        self.bind(name);
                     }
                 }
-            }
-            Stmt::Expr(expr, _) => walk_expr(program, module, expr, out),
-            Stmt::Item(syn::Item::Static(item)) => {
-                walk_expr(program, module, &item.expr, out);
-            }
-            Stmt::Item(syn::Item::Const(item)) => {
-                walk_expr(program, module, &item.expr, out);
-            }
-            other => {
-                let _ = other;
+                Stmt::Expr(expr, _) => self.expr(module, expr),
+                Stmt::Item(syn::Item::Static(item)) => {
+                    self.expr(module, &item.expr)
+                }
+                Stmt::Item(syn::Item::Const(item)) => {
+                    self.expr(module, &item.expr)
+                }
+                _ => {}
             }
         }
+        self.pop();
+    }
+
+    fn arm(&mut self, module: &str, arm: &syn::Arm) {
+        self.push();
+        let mut names = BTreeSet::new();
+        pattern_names(&arm.pat, &mut names);
+        for name in names {
+            self.bind(name);
+        }
+        self.expr(module, &arm.body);
+        self.pop();
+    }
+
+    fn closure(&mut self, module: &str, closure: &syn::ExprClosure) {
+        self.push();
+        for input in &closure.inputs {
+            let pattern = match input {
+                Pat::Type(typed) => &*typed.pat,
+                other => other,
+            };
+            let mut names = BTreeSet::new();
+            pattern_names(pattern, &mut names);
+            for name in names {
+                self.bind(name);
+            }
+        }
+        self.expr(module, &closure.body);
+        self.pop();
+    }
+
+    /// Walks the expressions inside a supported macro, so a helper that only
+    /// appears in `vec![...]` or `format!(...)` is still discovered.
+    fn mac(&mut self, module: &str, item: &syn::ExprMacro) {
+        let Ok(group) =
+            syn::parse2::<Expr>(TokenStream::from(TokenTree::Group(
+                Group::new(Delimiter::Parenthesis, item.mac.tokens.clone()),
+            )))
+        else {
+            return;
+        };
+        self.expr(module, &group);
+    }
+
+    fn expr(&mut self, module: &str, expr: &Expr) {
+        match expr {
+            Expr::Array(item) => {
+                for element in &item.elems {
+                    self.expr(module, element);
+                }
+            }
+            Expr::Assign(item) => {
+                self.expr(module, &item.left);
+                self.expr(module, &item.right);
+            }
+            Expr::Binary(item) => {
+                self.expr(module, &item.left);
+                self.expr(module, &item.right);
+            }
+            Expr::Block(item) => self.block(module, &item.block),
+            Expr::Call(item) => {
+                self.expr(module, &item.func);
+                for argument in &item.args {
+                    self.expr(module, argument);
+                }
+                self.call(module, item);
+            }
+            Expr::Cast(item) => self.expr(module, &item.expr),
+            Expr::Closure(item) => self.closure(module, item),
+            Expr::Field(item) => self.expr(module, &item.base),
+            Expr::ForLoop(item) => {
+                self.expr(module, &item.expr);
+                self.push();
+                let mut names = BTreeSet::new();
+                pattern_names(&item.pat, &mut names);
+                for name in names {
+                    self.bind(name);
+                }
+                self.block(module, &item.body);
+                self.pop();
+            }
+            Expr::Group(item) => self.expr(module, &item.expr),
+            Expr::If(item) => {
+                self.expr(module, &item.cond);
+                self.block(module, &item.then_branch);
+                if let Some((_, branch)) = &item.else_branch {
+                    self.expr(module, branch);
+                }
+            }
+            Expr::Index(item) => {
+                self.expr(module, &item.expr);
+                self.expr(module, &item.index);
+            }
+            Expr::Let(item) => self.expr(module, &item.expr),
+            Expr::Loop(item) => self.block(module, &item.body),
+            Expr::Macro(item) => self.mac(module, item),
+            Expr::Match(item) => {
+                self.expr(module, &item.expr);
+                for arm in &item.arms {
+                    self.arm(module, arm);
+                }
+            }
+            Expr::MethodCall(item) => {
+                self.expr(module, &item.receiver);
+                for argument in &item.args {
+                    self.expr(module, argument);
+                }
+            }
+            Expr::Paren(item) => self.expr(module, &item.expr),
+            Expr::Path(item) => self.note(module, &item.path),
+            Expr::Range(item) => {
+                if let Some(start) = &item.start {
+                    self.expr(module, start);
+                }
+                if let Some(end) = &item.end {
+                    self.expr(module, end);
+                }
+            }
+            Expr::Reference(item) => self.expr(module, &item.expr),
+            Expr::Repeat(item) => {
+                self.expr(module, &item.expr);
+                self.expr(module, &item.len);
+            }
+            Expr::Return(item) => {
+                if let Some(value) = &item.expr {
+                    self.expr(module, value);
+                }
+            }
+            Expr::Struct(item) => {
+                for field in &item.fields {
+                    self.expr(module, &field.expr);
+                }
+                if let Some(rest) = &item.rest {
+                    self.expr(module, rest);
+                }
+            }
+            Expr::Try(item) => self.expr(module, &item.expr),
+            Expr::Tuple(item) => {
+                for element in &item.elems {
+                    self.expr(module, element);
+                }
+            }
+            Expr::Unary(item) => self.expr(module, &item.expr),
+            Expr::While(item) => {
+                self.expr(module, &item.cond);
+                self.block(module, &item.body);
+            }
+            _ => {}
+        }
+    }
+
+    fn call(&mut self, module: &str, call: &ExprCall) {
+        let Expr::Path(path) = &*call.func else {
+            return;
+        };
+        self.note(module, &path.path);
     }
 }
+
+/// Every reachable helper, discovered through a worklist so a helper reached
+/// only through another helper is still queued exactly once.
+type Discovered = (BTreeMap<String, Helper>, BTreeSet<String>);
 
 fn collect(
     block: &syn::Block,
     emitter: &Emitter<'_>,
-) -> BTreeMap<String, Helper> {
-    let mut helpers = BTreeMap::new();
-    walk_block(emitter.program, &emitter.module, block, &mut helpers);
+) -> Result<Discovered, Error> {
+    let mut discovery = Discovery::new(emitter.program);
+    discovery.block(&emitter.module, block);
+    let mut queue = discovery.helpers.keys().cloned().collect::<Vec<_>>();
+    let mut seen = queue.iter().cloned().collect::<BTreeSet<String>>();
     let mut index = 0;
-    loop {
-        let keys: Vec<String> = helpers.keys().cloned().collect();
-        let Some(key) = keys.get(index) else {
-            break;
+    while let Some(key) = queue.get(index).cloned() {
+        index = index.saturating_add(1);
+        let Some(helper) = discovery.helpers.get(&key).cloned() else {
+            continue;
         };
-        let Some(helper) = helpers.get(key).cloned() else {
-            break;
-        };
-        walk_block(
-            emitter.program,
-            &helper.module,
-            &helper.function.block,
-            &mut helpers,
-        );
-        index += 1;
+        if !emittable(&helper) {
+            continue;
+        }
+        discovery.block(&helper.module, &helper.function.block);
+        for key in discovery.helpers.keys().cloned().collect::<Vec<_>>() {
+            if seen.insert(key.clone()) {
+                queue.push(key);
+            }
+        }
     }
-    helpers
+    let helpers = discovery
+        .helpers
+        .into_iter()
+        .filter(|(_, helper)| emittable(helper))
+        .collect::<BTreeMap<_, _>>();
+    let mut null = BTreeSet::new();
+    for (key, helper) in &helpers {
+        let returns = return_kind(&helper.function)?;
+        if matches!(returns, Returns::Value(ty) if ty.base == Base::Value)
+            && returns_null(&helper.function.block)
+        {
+            null.insert(key.clone());
+        }
+    }
+    Ok((helpers, null))
 }
 
 fn context_name(helper: &Helper, fallback: &str) -> String {
@@ -265,10 +461,7 @@ impl<'a> Emitter<'a> {
         if !self.strict() {
             return Ok(());
         }
-        let helpers = collect(block, self)
-            .into_iter()
-            .filter(|(_, helper)| emittable(helper))
-            .collect::<BTreeMap<_, _>>();
+        let (helpers, null) = collect(block, self)?;
         if helpers.is_empty() {
             return Ok(());
         }
@@ -277,6 +470,7 @@ impl<'a> Emitter<'a> {
             .map(|key| (key.clone(), helper_name(key)))
             .collect::<BTreeMap<_, _>>();
         self.local_helpers = names.clone();
+        self.helper_null = null;
         let owned_strings = self.strings.clone();
         let owned_settings = self.settings.clone();
         let strings =
@@ -290,9 +484,9 @@ impl<'a> Emitter<'a> {
             let indent = " ".repeat(self.indent.saturating_mul(2));
             defs.push_str(&format!("{indent}local {name}\n"));
         }
-        for (key, helper) in helpers {
+        for (key, helper) in &helpers {
             let returns = return_kind(&helper.function)?;
-            let ctx = context_name(&helper, &self.ctx);
+            let ctx = context_name(helper, &self.ctx);
             let ident = syn::Ident::new(&ctx, proc_macro2::Span::call_site());
             let mut emitter = Emitter::new(
                 &ident,
@@ -309,15 +503,20 @@ impl<'a> Emitter<'a> {
                 self.has_host_callback,
             );
             emitter.local_helpers = names.clone();
+            emitter.helper_null = self.helper_null.clone();
             emitter.helper_result =
-                matches!(returns, Returns::Ops) || has_result_return(&helper);
+                matches!(returns, Returns::Ops) || has_result_return(helper);
             emitter.helper_pair =
-                has_result_return(&helper) && !matches!(returns, Returns::Ops);
+                has_result_return(helper) && !matches!(returns, Returns::Ops);
             emitter.value_helper = matches!(returns, Returns::Value(_));
-            let name = names.get(&key).ok_or_else(|| {
+            let name = names.get(key).ok_or_else(|| {
                 Error::at(helper.function.span(), "missing helper name")
             })?;
-            emitter.emit_helper_definition(&helper, name)?;
+            emitter.emit_helper_definition(helper, name)?;
+            self.uses_array_shape |= emitter.uses_array_shape;
+            self.uses_count_keys |= emitter.uses_count_keys;
+            self.uses_deep_clone |= emitter.uses_deep_clone;
+            self.uses_utf8_check |= emitter.uses_utf8_check;
             let body = emitter.clone().finish();
             self.merge_helper_body(&body);
             defs.push_str(&emitter.out);
@@ -336,6 +535,12 @@ impl<'a> Emitter<'a> {
         let args = (0..params.len())
             .map(|index| format!("__arg{index}"))
             .collect::<Vec<_>>();
+        self.push_scope();
+        for arg in &args {
+            if let Some(scope) = self.kw_scopes.last_mut() {
+                scope.insert(arg.clone(), arg.clone());
+            }
+        }
         self.line(&format!("{name} = function({})", args.join(", ")));
         self.indent = self.indent.saturating_add(1);
         self.push_scope();
@@ -400,6 +605,7 @@ impl<'a> Emitter<'a> {
         self.module = saved_module;
         self.local_statics.pop();
         self.pop_scope();
+        self.pop_scope();
         self.indent = self.indent.saturating_sub(1);
         result?;
         self.line("end");
@@ -419,6 +625,7 @@ impl<'a> Emitter<'a> {
         self.uses_unwrap |= body.uses_unwrap;
         self.uses_host_call |= body.uses_host_call;
         self.uses_query |= body.uses_query;
+        self.uses_timers |= body.uses_timers;
         self.uses_join |= body.uses_join;
         self.uses_bool_or |= body.uses_bool_or;
         self.uses_replace |= body.uses_replace;
@@ -429,6 +636,10 @@ impl<'a> Emitter<'a> {
         self.uses_translations_table |= body.uses_translations_table;
         self.uses_unpack |= body.uses_unpack;
         self.uses_pcall |= body.uses_pcall;
+        self.uses_run_handle |= body.uses_run_handle;
+        self.uses_http_handle |= body.uses_http_handle;
+        self.uses_stream_handle |= body.uses_stream_handle;
+        self.uses_watch_handle |= body.uses_watch_handle;
         self.uses_action_dispatch |= body.uses_action_dispatch;
         self.actions.extend(body.actions.iter().cloned());
         self.notify_actions
@@ -450,6 +661,7 @@ impl<'a> Emitter<'a> {
         }
         self.emitted |= !body.is_empty;
     }
+
     fn call_error_check(&mut self, error: &str) {
         if self.helper_result {
             self.line(&format!(
@@ -460,6 +672,56 @@ impl<'a> Emitter<'a> {
                 "if {error} ~= nil then error(tostring({error})) end"
             ));
         }
+    }
+
+    /// Calls a local helper, lowering each argument in source order before the
+    /// next one runs, so side effects keep their Rust order.
+    pub(super) fn local_invoke(
+        &mut self,
+        helper: &Helper,
+        call: &ExprCall,
+        mode: Inline,
+    ) -> Result<Inlined, Error> {
+        let key = helper_key(helper);
+        let Some(name) = self.local_helpers.get(&key).cloned() else {
+            return Ok(None);
+        };
+        let params = typed_args(&helper.function);
+        if params.len() != call.args.len() {
+            return Err(Error::at(
+                call.span(),
+                format!(
+                    "helper `{}` takes {} arguments but {} were passed",
+                    helper.name,
+                    params.len(),
+                    call.args.len()
+                ),
+            ));
+        }
+        let mut args = Vec::new();
+        for ((pattern, ty), argument) in params.iter().zip(call.args.iter()) {
+            let binding = self.binding(pattern, ty, argument)?;
+            match binding {
+                Binding::Context(_) | Binding::Ops(_) => {
+                    args.push("nil".to_owned());
+                }
+                Binding::Local { text, .. } => {
+                    let local = self.temp();
+                    self.line(&format!("local {local} = {text}"));
+                    args.push(local);
+                }
+                Binding::Mut { span, .. } => {
+                    return Err(Error::at(
+                        span,
+                        format!(
+                            "helper `{}` has a mutable parameter that strict local functions cannot preserve",
+                            helper.name
+                        ),
+                    ));
+                }
+            }
+        }
+        self.emit_local_call(helper, &name, &args, mode, call.span())
     }
 
     pub(super) fn local_call(
@@ -473,13 +735,11 @@ impl<'a> Emitter<'a> {
         let Some(name) = self.local_helpers.get(&key).cloned() else {
             return Ok(None);
         };
-
-        let returns = return_kind(&helper.function)?;
         let mut args = Vec::new();
         for binding in bindings {
             match binding {
                 Binding::Context(_) | Binding::Ops(_) => {
-                    args.push("nil".to_owned())
+                    args.push("nil".to_owned());
                 }
                 Binding::Local { text, .. } => {
                     let arg = self.temp();
@@ -497,7 +757,20 @@ impl<'a> Emitter<'a> {
                 }
             }
         }
+        self.emit_local_call(helper, &name, &args, mode, span)
+    }
+
+    fn emit_local_call(
+        &mut self,
+        helper: &Helper,
+        name: &str,
+        args: &[String],
+        mode: Inline,
+        span: proc_macro2::Span,
+    ) -> Result<Inlined, Error> {
+        let returns = return_kind(&helper.function)?;
         let call = format!("{name}({})", args.join(", "));
+        let key = helper_key(helper);
         match mode {
             Inline::Value => match returns {
                 Returns::Unit => Err(Error::at(
@@ -507,6 +780,10 @@ impl<'a> Emitter<'a> {
                 Returns::Value(mut ty) => {
                     if has_result_return(helper) {
                         ty.result = true;
+                    }
+                    if ty.base == Base::Value && self.helper_null.contains(&key)
+                    {
+                        ty.null = true;
                     }
                     Ok(Some((call, ty)))
                 }
@@ -550,6 +827,7 @@ impl<'a> Emitter<'a> {
             }
         }
     }
+
     pub(super) fn local_helper_name(&self, helper: &Helper) -> Option<String> {
         self.local_helpers.get(&helper_key(helper)).cloned()
     }
