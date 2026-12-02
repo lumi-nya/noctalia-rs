@@ -976,50 +976,62 @@ impl Program {
         if depth > 16 {
             return None;
         }
-        let mut index = 0;
-        let base = match path.first()?.as_str() {
-            "crate" => {
-                index = 1;
-                self.root.clone()
-            }
-            "self" => {
-                index = 1;
-                module.to_owned()
-            }
+        let (base, index) = match path.first()?.as_str() {
+            "crate" => (self.root.clone(), 1),
+            "self" => (module.to_owned(), 1),
             "super" => {
+                let mut index = 0;
                 let mut base = module.to_owned();
                 while path.get(index).is_some_and(|part| part == "super") {
                     base = self.parent(&base)?;
                     index = index.saturating_add(1);
                 }
-                base
+                (base, index)
             }
-            first => {
-                // A leading `use crate::x as alias` names the module alias.
-                let alias = self
-                    .units
-                    .get(module)
-                    .and_then(|unit| unit.imports.get(first));
-                let Some(target) = alias else {
-                    return Some(path.join("::"));
-                };
-                let base = self.module_key_in(
-                    module,
-                    target,
-                    depth.saturating_add(1),
-                )?;
-                let rest = &path[1..];
-                if rest.is_empty() {
-                    return Some(base);
-                }
-                return Some(self.child(&base, &rest.join("::")));
-            }
+            _ => (module.to_owned(), 0),
         };
-        let rest = &path[index..];
-        if rest.is_empty() {
-            return Some(base);
+        self.resolve_module(&base, &path[index..], depth)
+    }
+
+    /// Walks module path segments, resolving a module alias at any position.
+    ///
+    /// A segment is an alias when no module of that name exists but the
+    /// current module imports it (`use crate::x as alias`). An unresolvable
+    /// path yields `None` so callers fail closed.
+    fn resolve_module(
+        &self,
+        base: &str,
+        segments: &[String],
+        depth: usize,
+    ) -> Option<String> {
+        if depth > 16 {
+            return None;
         }
-        Some(self.child(&base, &rest.join("::")))
+        let Some((first, rest)) = segments.split_first() else {
+            return Some(base.to_owned());
+        };
+        let candidate = self.child(base, first);
+        if self.units.contains_key(&candidate) {
+            return self.resolve_module(
+                &candidate,
+                rest,
+                depth.saturating_add(1),
+            );
+        }
+        if let Some(target) = self
+            .units
+            .get(base)
+            .and_then(|unit| unit.imports.get(first))
+        {
+            let resolved =
+                self.module_key_in(base, target, depth.saturating_add(1))?;
+            return self.resolve_module(
+                &resolved,
+                rest,
+                depth.saturating_add(1),
+            );
+        }
+        None
     }
 
     /// Whether a type with this name is declared in the compiled crate.
