@@ -1031,6 +1031,30 @@ impl Program {
                 depth.saturating_add(1),
             );
         }
+        // A glob import can re-export the alias instead of naming it.
+        for glob in self.units.get(base).map(|unit| &unit.globs)? {
+            let Some(owner) =
+                self.module_key_in(base, glob, depth.saturating_add(1))
+            else {
+                continue;
+            };
+            let Some(target) = self
+                .units
+                .get(&owner)
+                .and_then(|unit| unit.imports.get(first))
+            else {
+                continue;
+            };
+            if let Some(resolved) =
+                self.module_key_in(&owner, target, depth.saturating_add(1))
+            {
+                return self.resolve_module(
+                    &resolved,
+                    rest,
+                    depth.saturating_add(1),
+                );
+            }
+        }
         None
     }
 

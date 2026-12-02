@@ -975,6 +975,40 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     );
 }
 
+/// A module alias re-exported through a glob resolves too.
+#[test]
+fn strict_rejects_a_glob_reexported_module_alias() {
+    let handler = r#"
+pub mod local {
+    pub struct Other;
+
+    impl Other {
+        pub fn new() -> i64 {
+            9
+        }
+    }
+}
+
+mod exports {
+    pub use crate::local as alias;
+}
+
+mod facade {
+    pub use crate::exports::*;
+}
+
+use crate::facade::alias::Other as Props;
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let value = Props::new();
+    Ok(vec![Op::log(value.to_string())])
+}
+"#;
+    let error = compile_strict(handler).expect_err("glob alias fails");
+
+    assert!(error.contains("cannot be called as Props::new"), "{error}");
+}
+
 /// A module alias re-exported by another module resolves too.
 #[test]
 fn strict_rejects_a_reexported_module_alias() {
