@@ -222,13 +222,17 @@ impl<'a> Emitter<'a> {
             Expr::Block(block) => {
                 self.push_scope();
                 self.local_statics.push(HashMap::new());
+                // Only this block's own value may supply a pending id, so an
+                // id from a nested block cannot survive into the parent.
+                self.pending_action_id = None;
                 let result = self.block_expr(&block.block);
-                // Resolve a trailing handle while its own bindings still exist.
-                if let Some(Stmt::Expr(expr, _)) = block.block.stmts.last()
-                    && let Some(id) = self.typed_action_id(expr)
-                {
-                    self.pending_action_id = Some(id);
-                }
+                // Resolve a trailing handle while its own bindings still
+                // exist. A nested block's id never describes this value.
+                self.pending_action_id =
+                    block.block.stmts.last().and_then(|stmt| match stmt {
+                        Stmt::Expr(expr, _) => self.typed_action_id(expr),
+                        _ => None,
+                    });
                 let chars = match &result {
                     Ok((text, _)) => self.is_chars(text),
                     Err(_) => false,

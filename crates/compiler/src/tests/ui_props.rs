@@ -883,6 +883,37 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     );
 }
 
+/// A nested block inside an outer block does not supply the outer binding.
+#[test]
+fn strict_rejects_a_nested_block_inside_an_outer_block() {
+    let handler = r#"
+use noctalia_rs::{Action, Props};
+
+struct Save;
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    if ctx.event == "action" {
+        return Ok(vec![Op::log("action")]);
+    }
+    let action = {
+        (
+            { Action::<Save>::named("ignored") },
+            Action::<Save>::named("save"),
+        )
+            .1
+    };
+    let tree = ui::button(Props::new().action("onClick", &action));
+    Ok(vec![Op::BarRender { tree }])
+}
+"#;
+    let error = compile_strict(handler).expect_err("nested id must fail");
+
+    assert!(
+        error.contains("a Props action needs a typed Action handle"),
+        "{error}"
+    );
+}
+
 /// A conditional whose branches are nested blocks has no single id.
 #[test]
 fn strict_rejects_a_conditional_of_nested_blocks() {
