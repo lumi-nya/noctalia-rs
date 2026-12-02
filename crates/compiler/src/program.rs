@@ -1018,41 +1018,39 @@ impl Program {
                 depth.saturating_add(1),
             );
         }
-        if let Some(target) = self
-            .units
-            .get(base)
-            .and_then(|unit| unit.imports.get(first))
-        {
-            let resolved =
-                self.module_key_in(base, target, depth.saturating_add(1))?;
-            return self.resolve_module(
-                &resolved,
-                rest,
-                depth.saturating_add(1),
-            );
+        let target =
+            self.find_module_alias(base, first, depth.saturating_add(1))?;
+        let resolved =
+            self.module_key_in(base, &target, depth.saturating_add(1))?;
+        self.resolve_module(&resolved, rest, depth.saturating_add(1))
+    }
+
+    /// The import target behind a module alias, following glob re-exports.
+    ///
+    /// The chain is depth-limited so a cycle of glob imports cannot loop.
+    fn find_module_alias(
+        &self,
+        module: &str,
+        name: &str,
+        depth: usize,
+    ) -> Option<Vec<String>> {
+        if depth > 16 {
+            return None;
         }
-        // A glob import can re-export the alias instead of naming it.
-        for glob in self.units.get(base).map(|unit| &unit.globs)? {
+        let unit = self.units.get(module)?;
+        if let Some(target) = unit.imports.get(name) {
+            return Some(target.clone());
+        }
+        for glob in &unit.globs {
             let Some(owner) =
-                self.module_key_in(base, glob, depth.saturating_add(1))
+                self.module_key_in(module, glob, depth.saturating_add(1))
             else {
                 continue;
             };
-            let Some(target) = self
-                .units
-                .get(&owner)
-                .and_then(|unit| unit.imports.get(first))
-            else {
-                continue;
-            };
-            if let Some(resolved) =
-                self.module_key_in(&owner, target, depth.saturating_add(1))
+            if let Some(target) =
+                self.find_module_alias(&owner, name, depth.saturating_add(1))
             {
-                return self.resolve_module(
-                    &resolved,
-                    rest,
-                    depth.saturating_add(1),
-                );
+                return Some(target);
             }
         }
         None
