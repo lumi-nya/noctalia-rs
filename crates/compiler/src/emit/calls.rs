@@ -512,11 +512,11 @@ impl<'a> Emitter<'a> {
             if let Some(kind) = ui_constructor(&name, self.strict()) {
                 return self.ui_node(call, kind);
             }
+            if self.is_library_props_new(&name) && args.is_empty() {
+                return self.props_new();
+            }
             if let Some(value) = self.associated_call(call, &args)? {
                 return Ok(value);
-            }
-            if is_library_props_new(&name) && args.is_empty() {
-                return self.props_new();
             }
             if let Some(op) = op_constructor(&name) {
                 self.op_call(call, &op)?;
@@ -902,8 +902,20 @@ pub(super) fn ui_constructor(name: &str, strict: bool) -> Option<&'static str> {
 }
 
 /// Whether a call path is the library `Props::new`.
-pub(super) fn is_library_props_new(name: &str) -> bool {
-    matches!(name, "Props::new" | "noctalia_rs::Props::new")
+impl Emitter<'_> {
+    /// Whether a call path is the library `Props::new` rather than a crate
+    /// type that happens to share the name.
+    ///
+    /// A path rooted at `noctalia_rs` is always the library. A bare
+    /// `Props::new` is the library only when this crate does not define its
+    /// own `Props`.
+    pub(super) fn is_library_props_new(&self, name: &str) -> bool {
+        match name {
+            "noctalia_rs::Props::new" => true,
+            "Props::new" => !self.program.has_type(&self.module, "Props"),
+            _ => false,
+        }
+    }
 }
 
 /// The marker key for `ui::call` and `ui::callback`.

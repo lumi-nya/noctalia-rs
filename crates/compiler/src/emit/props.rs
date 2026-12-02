@@ -274,7 +274,7 @@ impl<'a> Emitter<'a> {
     fn is_props_expr(&self, expr: &Expr) -> bool {
         match strip_reference(expr) {
             Expr::Call(call) => path_last_name(&call.func)
-                .is_some_and(|name| is_library_props_new(&name)),
+                .is_some_and(|name| self.is_library_props_new(&name)),
             Expr::MethodCall(call) => {
                 matches!(
                     call.method.to_string().as_str(),

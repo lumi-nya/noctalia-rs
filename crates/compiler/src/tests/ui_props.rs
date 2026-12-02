@@ -378,6 +378,57 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     assert!(!output.contains(".["), "{output}");
 }
 
+/// A crate `Props` type does not shadow the qualified library constructor.
+#[test]
+fn strict_keeps_the_qualified_library_props_constructor() {
+    let handler = r#"
+mod local {
+    pub struct Props;
+
+    impl Props {
+        pub fn new() -> i64 {
+            9
+        }
+    }
+}
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let crate_value = local::Props::new();
+    let props = noctalia_rs::Props::new().text("text", "x");
+    let tree = ui::label(props);
+    Ok(vec![Op::log(crate_value.to_string()), Op::BarRender { tree }])
+}
+"#;
+    let output = compile_strict(handler).expect("compile");
+
+    assert!(output.contains(".text = \"x\""), "{output}");
+    assert!(output.contains("= 9"), "{output}");
+    assert!(output.contains("ui.label("), "{output}");
+}
+
+/// A crate `Props` type with its own `new` keeps its constructor.
+#[test]
+fn strict_keeps_a_crate_props_new() {
+    let handler = r#"
+struct Props;
+
+impl Props {
+    fn new() -> i64 {
+        9
+    }
+}
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let value = Props::new();
+    Ok(vec![Op::log(value.to_string())])
+}
+"#;
+    let output = compile_strict(handler).expect("compile");
+
+    assert!(output.contains("= 9"), "{output}");
+    assert!(!output.contains("local value = {}"), "{output}");
+}
+
 /// A function-valued constructor is the host constructor, not a bridge table.
 #[test]
 fn strict_function_valued_constructors_use_the_host_constructor() {
