@@ -65,6 +65,9 @@ fn assert_strict_contract(source: &str) {
 fn strict_imported_ui_markers_use_action_globals() {
     let handler = r#"
 use noctalia_rs::ui::{call, callback};
+use noctalia_rs::{Action, Props};
+
+struct Refresh;
 
 fn handler(ctx: &Context) -> Result<Vec<Op>> {
     if ctx.event == "action" {
@@ -74,14 +77,23 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
         return Ok(vec![Op::log("callback")]);
     }
     let id = callback("on_click");
-    let tree = ui::row(json!({ "onClick": call("refresh") }), Vec::new());
+    let props = Props::new()
+        .action("onClick", &Action::<Refresh>::new())
+        .json("onRightClick", call("second"));
+    let tree = ui::row(props, Vec::new());
     let _ = id;
     Ok(vec![Op::BarRender { tree }])
 }
 "#;
     let source = strict_source(handler, EntryKind::Widget);
     assert_strict_contract(&source);
-    assert!(source.contains("__strict_action_refresh"), "{source}");
+    assert!(
+        source.contains(&format!(
+            "onClick = \"{}\"",
+            noctalia_rs_compiler::strict::action_global("Refresh")
+        )),
+        "{source}"
+    );
     assert!(source.contains("__strict_callback"), "{source}");
 }
 
@@ -164,9 +176,12 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 fn strict_action_uses_a_global_name() {
     let source = strict_source(
         r#"
+use noctalia_rs::{Action, Props};
+struct Go;
 fn handler(ctx: &Context) -> Result<Vec<Op>> {
     if ctx.event == "render" {
-        let tree = ui::button(json!({ "onClick": ui::call("go") }));
+        let props = Props::new().action("onClick", &Action::<Go>::new());
+        let tree = ui::button(props);
         return Ok(vec![Op::BarRender { tree }]);
     }
     if ctx.event == "action" {
@@ -179,11 +194,15 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
         EntryKind::Widget,
     );
     assert_strict_contract(&source);
+    let global = noctalia_rs_compiler::strict::action_global("Go");
     assert!(
-        source.contains("onClick = \"__strict_action_go_"),
+        source.contains(&format!("onClick = \"{global}\"")),
         "{source}"
     );
-    assert!(source.contains("function __strict_action_go_"), "{source}");
+    assert!(
+        source.contains(&format!("function {global}(...)")),
+        "{source}"
+    );
 }
 
 #[test]
@@ -271,19 +290,23 @@ fn strict_kind(kind: MemberKind) -> &'static str {
 }
 
 const CROSS: &str = r#"
+use noctalia_rs::{Action, Props};
+struct Hovered;
 fn handler(ctx: &Context) -> Result<Vec<Op>> {
     if ctx.event == "render" {
         let table = "shadow".to_owned();
         let id = "first".to_owned();
-        let first = ui::button(json!({ "onClick": ui::callback(&id) }));
+        let first = ui::button(
+            Props::new().json("onClick", ui::callback(&id)),
+        );
         let id = "second".to_owned();
-        let second = ui::button(json!({ "onClick": ui::callback(&id) }));
+        let second = ui::button(
+            Props::new().json("onClick", ui::callback(&id)),
+        );
         let focused = ctx.query_value("noctalia", &["focusedOutputName"], Vec::new());
         let _ = (table, focused);
-        let tree = ui::row(
-            json!({ "onHover": ui::call("hovered") }),
-            vec![first, second],
-        );
+        let props = Props::new().action("onHover", &Action::<Hovered>::new());
+        let tree = ui::row(props, vec![first, second]);
         return Ok(vec![Op::BarRender { tree }]);
     }
     if ctx.event == "action" {
@@ -1134,14 +1157,15 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 "#,
         r#"
+use noctalia_rs::{Action, Callback, Props};
 fn handler(ctx: &Context) -> Result<Vec<Op>> {
     if ctx.event == "render" {
         let name = ctx.payload_str("action").unwrap_or_default();
         let id = format!("row-{name}");
-        let tree = ui::row(json!({
-            "onHover": ui::call(&name),
-            "onClick": ui::callback(&id),
-        }), Vec::new());
+        let props = Props::new()
+            .json("onHover", ui::call(&name))
+            .json("onClick", ui::callback(&id));
+        let tree = ui::row(props, Vec::new());
         return Ok(vec![Op::BarRender { tree }]);
     }
     if ctx.event == "action" {
@@ -1346,13 +1370,14 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 "#;
 
 const CROSS_OPS_IF: &str = r#"
+use noctalia_rs::Props;
 fn handler(ctx: &Context) -> Result<Vec<Op>> {
     if ctx.event == "render" {
         let vertical = ctx.bar_vertical();
         let mut ops = vec![if vertical {
-            Op::BarRender { tree: ui::column(json!({}), Vec::new()) }
+            Op::BarRender { tree: ui::column(Props::new(), Vec::new()) }
         } else {
-            Op::BarRender { tree: ui::row(json!({}), Vec::new()) }
+            Op::BarRender { tree: ui::row(Props::new(), Vec::new()) }
         }];
         ops.push(Op::BarTooltip { value: json!("tip") });
         return Ok(ops);
@@ -1578,7 +1603,7 @@ fn strict_start_positions_emit_or_error_at_the_span() {
 fn strict_typed_handles_dispatch_without_a_helper_luau_file() {
     let source = strict_source(
         r#"
-use noctalia_rs::{Action, Callback};
+use noctalia_rs::{Action, Callback, Props};
 
 struct RowClicked;
 struct Refresh;
@@ -1586,7 +1611,8 @@ struct Refresh;
 fn handler(ctx: &Context) -> Result<Vec<Op>> {
     if ctx.event == "render" {
         let callback = Callback::<RowClicked>::new();
-        let tree = ui::button(json!({ "onClick": Action::<Refresh>::new() }));
+        let props = Props::new().action("onClick", &Action::<Refresh>::new());
+        let tree = ui::button(props);
         return Ok(vec![
             Op::http_callback(json!({"url": "x"}), &callback),
             Op::BarRender { tree },

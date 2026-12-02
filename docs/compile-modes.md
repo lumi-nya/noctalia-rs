@@ -139,6 +139,15 @@ compiles. A function whose signature cannot cross JSON, or a handler body that
 cannot be split, keeps the whole-entry bridge. In `strict`, those constructs
 fail the build with `file:line:column`.
 
+In `strict`, a `ui.*` node takes typed props. Build them with `Props`, for
+example `Props::new().text("text", "Hello").int("fontSize", 12)`, and pass the
+result to `ui::row` or `ui::label`. The compiler emits the API 57 constructor
+call with a plain props table. A generic `json!` prop map fails the build with
+`file:line:column`, because strict cannot check a generic map against the node's
+API 57 prop types. `Props::json("onClick", ui::call(name))` is still accepted,
+so a computed action name or callback id keeps working. `auto` and `off` keep
+the `json!` form.
+
 In `strict`, `Op::query` is resolved statically. A literal host root and path
 become a direct API 57 call, and the handler's response path receives the result
 envelope through `noctalia.writeFile`. A dynamic root, a dynamic path, or an

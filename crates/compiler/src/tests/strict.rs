@@ -901,14 +901,15 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 #[test]
 fn strict_dynamic_ui_values_become_closures() {
     let handler = r#"
+use noctalia_rs::Props;
 fn handler(ctx: &Context) -> Result<Vec<Op>> {
     if ctx.event == "render" {
         let name = ctx.payload_str("action").unwrap_or_default();
         let id = format!("row-{name}");
-        let tree = ui::row(json!({
-            "onHover": ui::call(&name),
-            "onClick": ui::callback(&id),
-        }), Vec::new());
+        let props = Props::new()
+            .json("onHover", ui::call(&name))
+            .json("onClick", ui::callback(&id));
+        let tree = ui::row(props, Vec::new());
         return Ok(vec![Op::BarRender { tree }]);
     }
     if ctx.event == "action" {
@@ -1043,7 +1044,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 #[test]
 fn strict_typed_action_emits_a_named_plugin_global() {
     let handler = r#"
-use noctalia_rs::Action;
+use noctalia_rs::{Action, Props};
 
 struct Refresh;
 
@@ -1052,7 +1053,8 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
         return Ok(vec![Op::log("action")]);
     }
     if ctx.event == "render" {
-        let tree = ui::button(json!({ "onClick": Action::<Refresh>::new() }));
+        let props = Props::new().action("onClick", &Action::<Refresh>::new());
+        let tree = ui::button(props);
         return Ok(vec![Op::BarRender { tree }]);
     }
     Ok(Vec::new())
@@ -1098,7 +1100,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 #[test]
 fn strict_named_handles_keep_their_kinds() {
     let handler = r#"
-use noctalia_rs::{Action, Callback};
+use noctalia_rs::{Action, Callback, Props};
 
 fn handler(ctx: &Context) -> Result<Vec<Op>> {
     if ctx.event == "host_callback" {
@@ -1109,7 +1111,8 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     }
     if ctx.event == "render" {
         let callback = Callback::named("row");
-        let tree = ui::button(json!({ "onClick": Action::named("reloadNow") }));
+        let props = Props::new().action("onClick", &Action::named("reloadNow"));
+        let tree = ui::button(props);
         return Ok(vec![
             Op::http_callback(json!({}), &callback),
             Op::BarRender { tree },

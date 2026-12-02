@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use crate::callback::{Action, action as typed_action};
+use crate::callback::{Action, Callback, action as typed_action};
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 use serde_json::{Value, json};
@@ -17,6 +17,7 @@ enum Prop {
     Boolean(bool),
     Call(Cow<'static, str>),
     Json(Value),
+    HostCallback(String),
 }
 
 impl Serialize for Prop {
@@ -31,7 +32,12 @@ impl Serialize for Prop {
             Self::Boolean(value) => serializer.serialize_bool(*value),
             Self::Call(name) => {
                 let mut map = serializer.serialize_map(Some(1))?;
-                map.serialize_entry("__call", name)?;
+                map.serialize_entry("__call", name.as_ref())?;
+                map.end()
+            }
+            Self::HostCallback(id) => {
+                let mut map = serializer.serialize_map(Some(1))?;
+                map.serialize_entry("__host_callback", id)?;
                 map.end()
             }
             Self::Json(value) => value.serialize(serializer),
@@ -121,6 +127,19 @@ impl Props {
     pub fn action<T>(mut self, key: &'static str, action: &Action<T>) -> Self {
         self.0
             .push((key, Prop::Call(Cow::Owned(action.name().to_owned()))));
+        self
+    }
+
+    /// Adds a typed host callback, derived from `T`.
+    #[inline]
+    #[must_use]
+    pub fn callback<T>(
+        mut self,
+        key: &'static str,
+        callback: &Callback<T>,
+    ) -> Self {
+        self.0
+            .push((key, Prop::HostCallback(callback.id().to_owned())));
         self
     }
 
@@ -319,6 +338,28 @@ mod tests {
     fn test_calls_encode_markers() {
         assert_eq!(call("save"), json!({ "__call": "save" }));
         assert_eq!(callback("done"), json!({ "__host_callback": "done" }));
+    }
+
+    struct Save;
+    struct Row;
+
+    #[test]
+    fn test_typed_handlers_match_the_marker_forms() {
+        let action_props =
+            Props::new().action("onClick", &Action::<Save>::new());
+        let callback_props =
+            Props::new().callback("onHover", &Callback::<Row>::new());
+
+        assert_eq!(
+            serde_json::to_value(action_props).expect("serialize action"),
+            serde_json::to_value(Props::new().json("onClick", call("Save")))
+                .expect("serialize marker")
+        );
+        assert_eq!(
+            serde_json::to_value(callback_props).expect("serialize callback"),
+            serde_json::to_value(Props::new().json("onHover", callback("Row")))
+                .expect("serialize marker")
+        );
     }
 
     #[test]
