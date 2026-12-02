@@ -365,11 +365,172 @@ fn strict_brackets_a_keyword_prop_key() {
 use noctalia_rs::Props;
 
 fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let tree = ui::label(Props::new().text("end", "x"));
+    let tree = ui::label(
+        Props::new().text("end", "x").text("data-id", "row"),
+    );
     Ok(vec![Op::BarRender { tree }])
 }
 "#;
     let output = compile_strict(handler).expect("compile");
 
     assert!(output.contains("[\"end\"] = \"x\""), "{output}");
+    assert!(output.contains("[\"data-id\"] = \"row\""), "{output}");
+    assert!(!output.contains(".["), "{output}");
+}
+
+/// A crate constructor that shares the `Props::new` shape is not the library
+/// builder.
+#[test]
+fn strict_keeps_a_crate_constructor_named_like_props_new() {
+    let handler = r#"
+struct OtherProps;
+
+impl OtherProps {
+    fn new() -> i64 {
+        7
+    }
+}
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let value = OtherProps::new();
+    Ok(vec![Op::log(value.to_string())])
+}
+"#;
+    let output = compile_strict(handler).expect("compile");
+
+    assert!(output.contains("= 7"), "{output}");
+    assert!(!output.contains("local value = {}"), "{output}");
+}
+
+/// The receiver is evaluated before the argument that could reassign it.
+#[test]
+fn strict_captures_the_props_receiver_before_its_argument() {
+    let handler = r#"
+use noctalia_rs::Props;
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let mut props = Props::new().text("text", "original");
+    let next = props.text("text", {
+        props = Props::new().text("text", "replacement");
+        "new".to_owned()
+    });
+    let tree = ui::label(next);
+    Ok(vec![Op::BarRender { tree }])
+}
+"#;
+    let output = compile_strict(handler).expect("compile");
+
+    assert!(
+        !output.contains("props.text = \"new\""),
+        "the write must target the captured table:\n{output}"
+    );
+    assert!(output.contains(".text = \"new\""), "{output}");
+}
+
+#[test]
+fn strict_rejects_an_integer_prop_above_the_exact_range() {
+    let handler = r#"
+use noctalia_rs::Props;
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let tree = ui::label(Props::new().int("fontSize", 9007199254740993_i64));
+    Ok(vec![Op::BarRender { tree }])
+}
+"#;
+    let error = compile_strict(handler).expect_err("inexact int must fail");
+
+    assert!(
+        error.contains("integer props above 2^53 have no exact Luau number"),
+        "{error}"
+    );
+    assert!(error.starts_with("widget.rs:8:"), "{error}");
+}
+
+#[test]
+fn strict_keeps_an_option_props_out_of_builder_dispatch() {
+    let handler = r#"
+use noctalia_rs::Props;
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let maybe = Some(Props::new().text("text", "x"));
+    let props = maybe.unwrap_or_else(|| Props::new());
+    let tree = ui::label(props);
+    Ok(vec![Op::BarRender { tree }])
+}
+"#;
+    let output = compile_strict(handler).expect("compile");
+
+    assert!(output.contains("ui.label("), "{output}");
+}
+
+/// A local closure named `call` is a plugin function, not the UI marker.
+#[test]
+fn strict_rejects_a_local_closure_in_place_of_the_marker() {
+    let handler = r#"
+use noctalia_rs::Props;
+
+fn call(_name: &str) -> serde_json::Value {
+    serde_json::Value::Bool(false)
+}
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let tree = ui::label(Props::new().json("onClick", call("save")));
+    Ok(vec![Op::BarRender { tree }])
+}
+"#;
+    let error = compile_strict(handler).expect_err("local closure must fail");
+
+    assert!(
+        error.contains("json values in props are not supported in strict mode"),
+        "{error}"
+    );
+}
+
+/// A callback handle held in a local still resolves its id.
+#[test]
+fn strict_resolves_a_callback_handle_from_a_local() {
+    let handler = r#"
+use noctalia_rs::{Callback, Props};
+
+struct Row;
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    if ctx.event == "host_callback" {
+        return Ok(vec![Op::log("callback")]);
+    }
+    let cb = Callback::<Row>::new();
+    let tree = ui::label(Props::new().callback("onHover", &cb));
+    Ok(vec![Op::BarRender { tree }])
+}
+"#;
+    let output = compile_strict(handler).expect("compile");
+
+    assert!(
+        output.contains("__strict_callback(__captured, ...)"),
+        "{output}"
+    );
+}
+
+/// Auto mode keeps its own constructor list, so a crate helper with a node
+/// name is not captured by the node table.
+#[test]
+fn auto_mode_keeps_a_crate_helper_that_shares_a_node_name() {
+    let handler = r#"
+mod ui {
+    pub fn image() -> String {
+        "helper".to_owned()
+    }
+}
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let value = ui::image();
+    Ok(vec![Op::log(value)])
+}
+"#;
+    let output =
+        compile(&source(handler), &options("handler", EntryKind::Widget))
+            .expect("compile")
+            .source;
+
+    assert!(!output.contains("kind = \"image\""), "{output}");
 }

@@ -903,9 +903,9 @@ impl<'a> Emitter<'a> {
                 _ => {}
             }
             if segments.first().is_some_and(|name| name == "ui")
-                && let Some(kind) = segments
-                    .last()
-                    .and_then(|name| ui_constructor(&format!("ui::{name}")))
+                && let Some(kind) = segments.last().and_then(|name| {
+                    ui_constructor(&format!("ui::{name}"), self.strict())
+                })
             {
                 return Ok((
                     format!(

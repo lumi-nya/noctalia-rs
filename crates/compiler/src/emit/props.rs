@@ -74,13 +74,15 @@ impl<'a> Emitter<'a> {
         };
         let value_expr = arg(&args, 1, call)?;
 
-        let (props, ty) = self.expr(&call.receiver)?;
+        let (receiver, ty) = self.expr(&call.receiver)?;
         if ty.base != Base::Props {
             return Err(Error::at(
                 call.receiver.span(),
                 "a Props method needs a Props receiver",
             ));
         }
+        let props = self.temp();
+        self.line(&format!("local {props} = {receiver}"));
 
         let value = match kind {
             PropKind::Text => self.prop_value(
@@ -88,15 +90,21 @@ impl<'a> Emitter<'a> {
                 &[Base::Str, Base::Path],
                 "a text prop",
             )?,
-            PropKind::Number => self.prop_value(
-                value_expr,
-                &[Base::Int, Base::Float],
-                "a numeric prop",
-            )?,
+            PropKind::Number => {
+                let value = self.prop_value(
+                    value_expr,
+                    &[Base::Int, Base::Float],
+                    "a numeric prop",
+                )?;
+                self.exact_int_prop(value_expr)?;
+                value
+            }
             PropKind::Bool => {
                 self.prop_value(value_expr, &[Base::Bool], "a boolean prop")?
             }
-            PropKind::Json if self.strict() && !is_prop_marker(value_expr) => {
+            PropKind::Json
+                if self.strict() && !self.is_prop_marker(value_expr) =>
+            {
                 return Err(Error::at(
                     value_expr.span(),
                     "json values in props are not supported in strict mode: use text, int, num, bool or a typed handler",
@@ -108,7 +116,7 @@ impl<'a> Emitter<'a> {
             }
         };
 
-        self.line(&format!("{props}.{} = {value}", props_key(&key)));
+        self.line(&format!("{} = {value}", lua_member(&props, &key)));
         Ok(Some((props, Ty::PROPS)))
     }
 
@@ -154,12 +162,14 @@ impl<'a> Emitter<'a> {
         expr: &Expr,
         span: proc_macro2::Span,
     ) -> Result<String, Error> {
-        let id = typed_handle_expr(
-            expr,
-            TypedHandle::Callback,
-            self.program,
-            &self.module,
-        )
+        let id = self.typed_callback_id(expr).or_else(|| {
+            typed_handle_expr(
+                expr,
+                TypedHandle::Callback,
+                self.program,
+                &self.module,
+            )
+        })
         .ok_or_else(|| {
             Error::at(
                 span,
@@ -249,7 +259,7 @@ impl<'a> Emitter<'a> {
     fn is_props_expr(&self, expr: &Expr) -> bool {
         match strip_reference(expr) {
             Expr::Call(call) => path_last_name(&call.func)
-                .is_some_and(|name| name.ends_with("Props::new")),
+                .is_some_and(|name| is_library_props_new(&name)),
             Expr::MethodCall(call) => {
                 matches!(
                     call.method.to_string().as_str(),
@@ -264,13 +274,73 @@ impl<'a> Emitter<'a> {
                         | "clone"
                 ) && self.is_props_expr(&call.receiver)
             }
-            Expr::Path(path) => path
+            Expr::Path(path) if !self.is_optional_props(path) => path
                 .path
                 .get_ident()
                 .and_then(|name| self.lookup(&name.to_string()))
                 .is_some_and(|ty| ty.base == Base::Props),
             _ => false,
         }
+    }
+
+    /// A prop value the strict emitter already turns into an action global or
+    /// a callback closure: `ui::call`, `ui::callback`, or their imported forms.
+    fn is_prop_marker(&self, expr: &Expr) -> bool {
+        if is_ui_marker_call(expr, "call")
+            || is_ui_marker_call(expr, "callback")
+        {
+            return true;
+        }
+        let Expr::Call(call) = strip_reference(expr) else {
+            return false;
+        };
+        let Some(name) = path_last_name(&call.func) else {
+            return false;
+        };
+        // An imported marker is a bare `call`/`callback`. A local or a crate
+        // function of that name is a plugin function, not a handler marker.
+        if name != "call" && name != "callback" {
+            return false;
+        }
+        self.lookup(&name).is_none()
+            && self
+                .program
+                .resolve(&self.module, std::slice::from_ref(&name))
+                .is_none()
+    }
+
+    /// A Luau number is a double, so an integer literal above 2^53 would be
+    /// rounded silently. Strict rejects that literal. A computed `int` keeps
+    /// the compiler's general integer handling, which the host reads as the
+    /// same number elsewhere in the API.
+    fn exact_int_prop(&self, expr: &Expr) -> Result<(), Error> {
+        if !self.strict() {
+            return Ok(());
+        }
+        let Expr::Lit(syn::ExprLit {
+            lit: syn::Lit::Int(value),
+            ..
+        }) = strip_reference(expr)
+        else {
+            return Ok(());
+        };
+        let parsed = value.base10_parse::<i128>()?;
+        if parsed.abs() > 9_007_199_254_740_992 {
+            return Err(Error::at(
+                expr.span(),
+                "integer props above 2^53 have no exact Luau number",
+            ));
+        }
+        Ok(())
+    }
+
+    /// An `Option<Props>` binding keeps the Props base and must not claim a
+    /// builder method, which would skip the option combinators.
+    fn is_optional_props(&self, path: &syn::ExprPath) -> bool {
+        path.path
+            .get_ident()
+            .and_then(|name| self.lookup(&name.to_string()))
+            .is_some_and(|ty| ty.base == Base::Props && ty.optional)
     }
 
     fn prop_value(
@@ -332,19 +402,6 @@ enum PropKind {
     Handler(HandlerCtor),
 }
 
-/// A prop value the strict emitter already turns into an action global or a
-/// callback closure: `ui::call`, `ui::callback`, or their imported forms.
-fn is_prop_marker(expr: &Expr) -> bool {
-    if is_ui_marker_call(expr, "call") || is_ui_marker_call(expr, "callback") {
-        return true;
-    }
-    let Expr::Call(call) = strip_reference(expr) else {
-        return false;
-    };
-    path_last_name(&call.func)
-        .is_some_and(|name| name == "call" || name == "callback")
-}
-
 /// Only these API 57 constructors take a child list, as `noctalia.d.luau`
 /// states: "Only column, row, scroll, dragSource and dropZone host children;
 /// the rest are leaves."
@@ -353,14 +410,4 @@ fn ui_children(kind: &str) -> bool {
         kind,
         "column" | "row" | "scroll" | "dragSource" | "dropZone"
     )
-}
-
-/// `lua_key` keeps any identifier, including Luau keywords such as `end`.
-/// Bracket those so generated prop tables still parse.
-fn props_key(key: &str) -> String {
-    if is_luau_keyword(key) {
-        format!("[{}]", quote(key))
-    } else {
-        lua_key(key)
-    }
 }

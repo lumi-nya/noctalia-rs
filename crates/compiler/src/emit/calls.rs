@@ -232,9 +232,6 @@ impl<'a> Emitter<'a> {
                 };
                 return Ok((text, ty));
             }
-            if name.ends_with("Props::new") && args.is_empty() {
-                return self.props_new();
-            }
             match name.as_str() {
                 name @ ("Some" | "Option::Some")
                     if name == "Some" || self.strict() =>
@@ -512,11 +509,14 @@ impl<'a> Emitter<'a> {
             if let Some(value) = self.std_constructor(call, &args)? {
                 return Ok(value);
             }
-            if let Some(kind) = ui_constructor(&name) {
+            if let Some(kind) = ui_constructor(&name, self.strict()) {
                 return self.ui_node(call, kind);
             }
             if let Some(value) = self.associated_call(call, &args)? {
                 return Ok(value);
+            }
+            if is_library_props_new(&name) && args.is_empty() {
+                return self.props_new();
             }
             if let Some(op) = op_constructor(&name) {
                 self.op_call(call, &op)?;
@@ -877,9 +877,28 @@ impl<'a> Emitter<'a> {
     }
 }
 
-pub(super) fn ui_constructor(name: &str) -> Option<&'static str> {
+pub(super) fn ui_constructor(name: &str, strict: bool) -> Option<&'static str> {
     let variant = qualified_variant(name, "ui")?;
-    strict::node_member(variant)
+    if strict {
+        return strict::node_member(variant);
+    }
+    // Auto and off keep the constructors the bridge already lowered, so a
+    // crate helper that shares a node name is not captured by this table.
+    match variant {
+        "column" => Some("column"),
+        "row" => Some("row"),
+        "scroll" => Some("scroll"),
+        "label" => Some("label"),
+        "button" => Some("button"),
+        "input" => Some("input"),
+        "progress" => Some("progress"),
+        _ => None,
+    }
+}
+
+/// Whether a call path is the library `Props::new`.
+pub(super) fn is_library_props_new(name: &str) -> bool {
+    matches!(name, "Props::new" | "noctalia_rs::Props::new")
 }
 
 /// The marker key for `ui::call` and `ui::callback`.
