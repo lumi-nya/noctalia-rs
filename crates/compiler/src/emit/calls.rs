@@ -515,6 +515,14 @@ impl<'a> Emitter<'a> {
             if self.is_library_props_new(&name) && args.is_empty() {
                 return self.props_new();
             }
+            if name == "Props::new"
+                && self.program.binds_renamed_type(&self.module, "Props")
+            {
+                return Err(Error::at(
+                    call.span(),
+                    "a crate type imported as `Props` cannot be called as Props::new; use its own name",
+                ));
+            }
             if let Some(value) = self.associated_call(call, &args)? {
                 return Ok(value);
             }

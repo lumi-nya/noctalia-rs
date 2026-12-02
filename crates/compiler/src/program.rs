@@ -949,6 +949,31 @@ impl Program {
         })
     }
 
+    /// Whether `name` is a crate import renamed from a different type.
+    ///
+    /// A renamed type cannot be resolved by its alias in the call path, so the
+    /// caller must reject it instead of guessing a constructor.
+    pub(crate) fn binds_renamed_type(&self, module: &str, name: &str) -> bool {
+        let Some(unit) = self.units.get(module) else {
+            return false;
+        };
+        let Some(target) = unit.imports.get(name) else {
+            return false;
+        };
+        let Some((tail, owner)) = target.split_last() else {
+            return false;
+        };
+        if tail == name {
+            return false;
+        }
+        let owner = if owner.is_empty() {
+            Some(module.to_owned())
+        } else {
+            self.module_key(module, owner)
+        };
+        owner.is_some_and(|owner| self.binds_crate_type_in(&owner, tail, 1))
+    }
+
     /// The key of a module path written inside `module`.
     ///
     /// `crate::` roots at the crate, `self::` at this module, and `super::`

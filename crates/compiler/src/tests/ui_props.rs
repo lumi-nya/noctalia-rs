@@ -944,6 +944,40 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     );
 }
 
+/// A renamed alias never reaches an unrelated `Props::new` constructor.
+#[test]
+fn strict_rejects_a_renamed_alias_next_to_an_unrelated_props() {
+    let handler = r#"
+mod other {
+    pub struct Props;
+
+    impl Props {
+        pub fn new() -> i64 {
+            7
+        }
+    }
+}
+
+struct LocalProps;
+
+impl LocalProps {
+    pub fn new() -> i64 {
+        9
+    }
+}
+
+use LocalProps as Props;
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let value = Props::new();
+    Ok(vec![Op::log(value.to_string())])
+}
+"#;
+    let error = compile_strict(handler).expect_err("alias must fail");
+
+    assert!(error.contains("cannot be called as Props::new"), "{error}");
+}
+
 /// A crate-root renamed crate `Props` is not the library builder.
 #[test]
 fn strict_rejects_a_renamed_root_crate_props() {
@@ -1093,8 +1127,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 "#;
     let error = compile_strict(handler).expect_err("renamed alias fails");
 
-    assert!(error.contains("call to `Props::new`"), "{error}");
-    assert!(!error.contains("value.to_string"), "{error}");
+    assert!(error.contains("cannot be called as Props::new"), "{error}");
 }
 
 /// A block that shadows the handle resolves the inner binding.
