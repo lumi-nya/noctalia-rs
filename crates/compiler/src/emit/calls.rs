@@ -912,7 +912,9 @@ impl Emitter<'_> {
     pub(super) fn is_library_props_new(&self, name: &str) -> bool {
         match name {
             "noctalia_rs::Props::new" => true,
-            "Props::new" => !self.program.has_type(&self.module, "Props"),
+            "Props::new" => {
+                !self.program.binds_crate_type(&self.module, "Props")
+            }
             _ => false,
         }
     }

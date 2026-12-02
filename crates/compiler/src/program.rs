@@ -890,6 +890,42 @@ impl Program {
         found
     }
 
+    /// Whether `name` binds to a crate type visible from `module`.
+    ///
+    /// A name binds when this module declares the type, when a `use` in this
+    /// module names it, or when a glob import covers it. A type declared in
+    /// another module does not bind here on its own.
+    pub(crate) fn binds_crate_type(&self, module: &str, name: &str) -> bool {
+        let Some(unit) = self.units.get(module) else {
+            return false;
+        };
+        let declared = |unit: &Unit| {
+            unit.structs.contains_key(name)
+                || unit.enums.contains_key(name)
+                || unit.newtypes.contains(name)
+                || unit.unit_structs.contains(name)
+                || unit.tuple_structs.contains_key(name)
+        };
+        if declared(unit) {
+            return true;
+        }
+        if let Some(target) = unit.imports.get(name) {
+            let (tail, owner) = match target.split_last() {
+                Some((tail, owner)) => (tail, owner),
+                None => return false,
+            };
+            if tail != name {
+                return false;
+            }
+            let owner = owner.join("::");
+            let owner = owner.strip_prefix("crate::").unwrap_or(&owner);
+            return self.units.get(owner).is_some_and(declared);
+        }
+        unit.globs
+            .iter()
+            .any(|glob| self.units.get(&glob.join("::")).is_some_and(declared))
+    }
+
     /// Whether a type with this name is declared in the compiled crate.
     pub(crate) fn has_type(&self, module: &str, name: &str) -> bool {
         let declared = |unit: &Unit| {

@@ -429,6 +429,60 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     assert!(!output.contains("local value = {}"), "{output}");
 }
 
+/// A crate type in another module does not shadow the imported library type.
+#[test]
+fn strict_resolves_the_visible_props_binding() {
+    let handler = r#"
+use noctalia_rs::Props;
+
+mod local {
+    pub struct Props;
+
+    impl Props {
+        pub fn new() -> i64 {
+            9
+        }
+    }
+}
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let props = Props::new().text("text", "x");
+    let tree = ui::label(props);
+    Ok(vec![Op::BarRender { tree }])
+}
+"#;
+    let output = compile_strict(handler).expect("compile");
+
+    assert!(output.contains(".text = \"x\""), "{output}");
+    assert!(!output.contains("= 9"), "{output}");
+}
+
+/// A `use` that brings a crate `Props` into scope keeps its constructor.
+#[test]
+fn strict_keeps_an_imported_crate_props() {
+    let handler = r#"
+mod local {
+    pub struct Props;
+
+    impl Props {
+        pub fn new() -> i64 {
+            9
+        }
+    }
+}
+
+use crate::local::Props;
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let value = Props::new();
+    Ok(vec![Op::log(value.to_string())])
+}
+"#;
+    let output = compile_strict(handler).expect("compile");
+
+    assert!(output.contains("= 9"), "{output}");
+}
+
 /// A function-valued constructor is the host constructor, not a bridge table.
 #[test]
 fn strict_function_valued_constructors_use_the_host_constructor() {
