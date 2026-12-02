@@ -2045,3 +2045,28 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
         .collect::<Vec<_>>();
     assert_eq!(messages.first().copied(), Some("4 after"), "{produced:?}");
 }
+
+#[test]
+fn strict_inline_frame_keeps_running_after_a_tail_helper_call() {
+    let handler = r#"
+fn one() -> i64 { 1 }
+
+fn wrapper(n: &mut i64) -> i64 {
+    *n += 5;
+    one()
+}
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut n = 0;
+    let value = wrapper(&mut n);
+    Ok(vec![Op::log(format!("{n} {value}"))])
+}
+"#;
+    let source = strict_source(handler, EntryKind::Widget);
+    let produced = ops(&source, "render", json!({}));
+    let messages = produced
+        .iter()
+        .filter_map(|op| op.get("message").and_then(serde_json::Value::as_str))
+        .collect::<Vec<_>>();
+    assert_eq!(messages.first().copied(), Some("5 1"), "{produced:?}");
+}
