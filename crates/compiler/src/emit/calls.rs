@@ -107,7 +107,7 @@ impl<'a> Emitter<'a> {
             ));
         }
         if let Some(name) = local {
-            let mut ty = match return_kind(&helper.function)? {
+            let ty = match return_kind(&helper.function)? {
                 Returns::Value(ty) => ty,
                 Returns::VecOps | Returns::Ops | Returns::Unit => Ty::VALUE,
             };
@@ -116,7 +116,10 @@ impl<'a> Emitter<'a> {
                     .helper_null
                     .contains(&format!("{}::{}", helper.module, helper.name))
             {
-                ty.null = true;
+                return Err(Error::at(
+                    expr.span(),
+                    "a helper that can return json null cannot be passed to an `Option` callback: the value would become `nil` and read as `None`; guard the value with `is_null()` before the callback",
+                ));
             }
             return Ok(Some((format!("{name}({})", values.join(", ")), ty)));
         }

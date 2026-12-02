@@ -2465,3 +2465,18 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     assert!(error.contains("widget.rs:"), "{error}");
     assert!(error.contains("used as a value"), "{error}");
 }
+
+#[test]
+fn strict_rejects_a_null_helper_as_an_option_callback() {
+    let handler = r#"
+fn to_null(_value: i64) -> Value { Value::Null }
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let value = Some(4).map(to_null).unwrap_or_else(|| json!("fallback"));
+    Ok(vec![Op::log(serde_json::to_string(&value)?)])
+}
+"#;
+    let error = compile_strict(handler, &[]).expect_err("null callback");
+    assert!(error.contains("widget.rs:"), "{error}");
+    assert!(error.contains("json null"), "{error}");
+}
