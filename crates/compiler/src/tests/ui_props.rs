@@ -457,6 +457,58 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     assert!(!output.contains("= 9"), "{output}");
 }
 
+/// A glob import binding a crate `Props` keeps its constructor.
+#[test]
+fn strict_keeps_a_glob_imported_crate_props() {
+    let handler = r#"
+mod local {
+    pub struct Props;
+
+    impl Props {
+        pub fn new() -> i64 {
+            9
+        }
+    }
+}
+
+use crate::local::*;
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let value = Props::new();
+    Ok(vec![Op::log(value.to_string())])
+}
+"#;
+    let output = compile_strict(handler).expect("compile");
+
+    assert!(output.contains("= 9"), "{output}");
+}
+
+/// A relative `use` binding a crate `Props` keeps its constructor.
+#[test]
+fn strict_keeps_a_relative_imported_crate_props() {
+    let handler = r#"
+mod local {
+    pub struct Props;
+
+    impl Props {
+        pub fn new() -> i64 {
+            9
+        }
+    }
+}
+
+use self::local::Props;
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let value = Props::new();
+    Ok(vec![Op::log(value.to_string())])
+}
+"#;
+    let output = compile_strict(handler).expect("compile");
+
+    assert!(output.contains("= 9"), "{output}");
+}
+
 /// A `use` that brings a crate `Props` into scope keeps its constructor.
 #[test]
 fn strict_keeps_an_imported_crate_props() {
@@ -708,6 +760,61 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     assert!(
         output.contains("__strict_callback(__captured, ...)"),
         "{output}"
+    );
+}
+
+/// An action handle held in a local still resolves its id.
+#[test]
+fn strict_resolves_an_action_handle_from_a_local() {
+    let handler = r#"
+use noctalia_rs::{Action, Props};
+
+struct Refresh;
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    if ctx.event == "action" {
+        return Ok(vec![Op::log("action")]);
+    }
+    let action = Action::<Refresh>::new();
+    let tree = ui::button(Props::new().action("onClick", &action));
+    Ok(vec![Op::BarRender { tree }])
+}
+"#;
+    let output = compile_strict(handler).expect("compile");
+
+    assert!(
+        output.contains(&format!(
+            "onClick = \"{}\"",
+            crate::strict::action_global("Refresh")
+        )),
+        "{output}"
+    );
+}
+
+/// A reassigned action binding has no provable id.
+#[test]
+fn strict_rejects_a_reassigned_action_handle() {
+    let handler = r#"
+use noctalia_rs::{Action, Props};
+
+struct First;
+struct Second;
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    if ctx.event == "action" {
+        return Ok(vec![Op::log("action")]);
+    }
+    let mut action = Action::<First>::new();
+    action = Action::<Second>::new();
+    let tree = ui::button(Props::new().action("onClick", &action));
+    Ok(vec![Op::BarRender { tree }])
+}
+"#;
+    let error = compile_strict(handler).expect_err("reassigned handle fails");
+
+    assert!(
+        error.contains("a Props action needs a typed Action handle"),
+        "{error}"
     );
 }
 

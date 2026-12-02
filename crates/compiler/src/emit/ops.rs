@@ -577,6 +577,88 @@ impl<'a> Emitter<'a> {
         }
     }
 
+    /// The stable id of a typed action handle, at the call site or in a local.
+    pub(super) fn typed_action_id(&self, expr: &Expr) -> Option<String> {
+        let expr = strip_reference(expr);
+        if let Some(id) = typed_handle_expr(
+            expr,
+            TypedHandle::Action,
+            self.program,
+            &self.module,
+        ) {
+            return Some(id);
+        }
+        match expr {
+            Expr::Path(path) => {
+                let name = path.path.get_ident()?.to_string();
+                self.action_ids
+                    .iter()
+                    .rev()
+                    .find_map(|scope| scope.get(&name).cloned())
+            }
+            Expr::Block(block) => {
+                block
+                    .block
+                    .stmts
+                    .last()
+                    .and_then(|statement| match statement {
+                        Stmt::Expr(expr, _) => self.typed_action_id(expr),
+                        _ => None,
+                    })
+            }
+            Expr::If(item) => {
+                let then =
+                    item.then_branch.stmts.last().and_then(|statement| {
+                        match statement {
+                            Stmt::Expr(expr, _) => self.typed_action_id(expr),
+                            _ => None,
+                        }
+                    });
+                let otherwise =
+                    item.else_branch.as_ref().and_then(|(_, branch)| {
+                        match &**branch {
+                            Expr::Block(block) => {
+                                block.block.stmts.last().and_then(|statement| {
+                                    match statement {
+                                        Stmt::Expr(expr, _) => {
+                                            self.typed_action_id(expr)
+                                        }
+                                        _ => None,
+                                    }
+                                })
+                            }
+                            other => self.typed_action_id(other),
+                        }
+                    });
+                match (then, otherwise) {
+                    (Some(left), Some(right)) if left == right => Some(left),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Updates the scope that owns an action binding.
+    pub(super) fn set_action_id(&mut self, name: &str, id: Option<String>) {
+        for scope in self.action_ids.iter_mut().rev() {
+            if scope.contains_key(name) {
+                match id {
+                    Some(id) => {
+                        scope.insert(name.to_owned(), id);
+                    }
+                    None => {
+                        scope.remove(name);
+                    }
+                }
+                return;
+            }
+        }
+        if let (Some(id), Some(scope)) = (id, self.action_ids.last_mut()) {
+            scope.insert(name.to_owned(), id);
+        }
+    }
+
     /// Updates the scope that owns a callback binding.
     ///
     /// A reassignment cannot keep a compile-time id, because a later branch

@@ -430,6 +430,11 @@ impl<'a> Emitter<'a> {
         {
             scope.insert(name.clone(), id);
         }
+        if let Some(id) = self.typed_action_id(&init.expr)
+            && let Some(scope) = self.action_ids.last_mut()
+        {
+            scope.insert(name.clone(), id);
+        }
         if ty.result
             && let Some(hint) = hint
         {
@@ -2434,6 +2439,16 @@ impl<'a> Emitter<'a> {
                 other => other,
             };
             self.set_callback_id(&name, id);
+            let owned_action = self
+                .action_ids
+                .iter()
+                .rev()
+                .any(|scope| scope.contains_key(&name));
+            let action_id = match self.typed_action_id(right) {
+                Some(_) if owned_action => None,
+                other => other,
+            };
+            self.set_action_id(&name, action_id);
         }
         if is_local && let Some(name) = path_ident(strip_reference(left)) {
             self.tuple_types.remove(&name);

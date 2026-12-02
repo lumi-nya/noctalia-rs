@@ -917,13 +917,33 @@ impl Program {
             if tail != name {
                 return false;
             }
-            let owner = owner.join("::");
-            let owner = owner.strip_prefix("crate::").unwrap_or(&owner);
-            return self.units.get(owner).is_some_and(declared);
+            return self.module_key(module, owner).is_some_and(|owner| {
+                self.units.get(&owner).is_some_and(declared)
+            });
         }
-        unit.globs
-            .iter()
-            .any(|glob| self.units.get(&glob.join("::")).is_some_and(declared))
+        unit.globs.iter().any(|glob| {
+            self.module_key(module, glob).is_some_and(|owner| {
+                self.units.get(&owner).is_some_and(declared)
+            })
+        })
+    }
+
+    /// The key of a module path written inside `module`.
+    ///
+    /// `crate::` roots at the crate, `self::` at this module, and `super::`
+    /// climbs one level. Every other path is already a module key.
+    fn module_key(&self, module: &str, path: &[String]) -> Option<String> {
+        let (first, rest) = path.split_first()?;
+        let base = match first.as_str() {
+            "crate" => self.root.clone(),
+            "self" => module.to_owned(),
+            "super" => self.parent(module)?,
+            _ => return Some(path.join("::")),
+        };
+        if rest.is_empty() {
+            return Some(base);
+        }
+        Some(self.child(&base, &rest.join("::")))
     }
 
     /// Whether a type with this name is declared in the compiled crate.

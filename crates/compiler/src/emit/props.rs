@@ -130,13 +130,7 @@ impl<'a> Emitter<'a> {
         expr: &Expr,
         span: proc_macro2::Span,
     ) -> Result<String, Error> {
-        let name = typed_handle_expr(
-            expr,
-            TypedHandle::Action,
-            self.program,
-            &self.module,
-        )
-        .ok_or_else(|| {
+        let name = self.typed_action_id(expr).ok_or_else(|| {
             Error::at(
                 span,
                 "a Props action needs a typed Action handle such as Action::<T>::new()",
