@@ -2532,3 +2532,23 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     assert!(error.contains("widget.rs:"), "{error}");
     assert!(error.contains("used as a value"), "{error}");
 }
+
+#[test]
+fn strict_rejects_a_return_inside_a_value_helper_match() {
+    let handler = r#"
+fn choose(flag: bool) -> i64 {
+    1 + (match flag {
+        true => return 7,
+        false => 0,
+    })
+}
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    Ok(vec![Op::log(choose(true).to_string())])
+}
+"#;
+    let error =
+        compile_strict(handler, &[]).expect_err("return in value match");
+    assert!(error.contains("widget.rs:"), "{error}");
+    assert!(error.contains("used as a value"), "{error}");
+}

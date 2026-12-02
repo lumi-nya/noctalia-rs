@@ -257,7 +257,7 @@ impl<'a> Emitter<'a> {
             }
             Expr::Closure(item) => self.closure(item),
             Expr::Match(item) => {
-                if self.helper_result || self.helper_pair {
+                if self.helper_result || self.helper_pair || self.value_helper {
                     let mut escape = Escape::default();
                     escape.match_value(item);
                     if let Some(span) = escape.span {
