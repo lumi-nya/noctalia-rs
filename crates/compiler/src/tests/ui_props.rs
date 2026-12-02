@@ -378,6 +378,64 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     assert!(!output.contains(".["), "{output}");
 }
 
+/// A function-valued constructor is the host constructor, not a bridge table.
+#[test]
+fn strict_function_valued_constructors_use_the_host_constructor() {
+    let handler = r#"
+use noctalia_rs::Props;
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let make_label = ui::label;
+    let tree = make_label(Props::new().text("text", "x"));
+    Ok(vec![Op::BarRender { tree }])
+}
+"#;
+    let output = compile_strict(handler).expect("compile");
+
+    assert!(output.contains("local make_label = ui.label"), "{output}");
+    assert!(!output.contains("kind = "), "{output}");
+}
+
+#[test]
+fn auto_keeps_the_bridge_wrapper_for_a_constructor_reference() {
+    let handler = r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let make_label = ui::label;
+    let tree = make_label(json!({ "text": "x" }));
+    Ok(vec![Op::BarRender { tree }])
+}
+"#;
+    let output =
+        compile(&source(handler), &options("handler", EntryKind::Widget))
+            .expect("compile")
+            .source;
+
+    assert!(output.contains("kind = \"label\""), "{output}");
+}
+
+/// A container holds its props table before a child can replace the binding.
+#[test]
+fn strict_holds_container_props_before_its_children() {
+    let handler = r#"
+use noctalia_rs::Props;
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let mut props = Props::new().text("gap", "4");
+    let tree = ui::row(props, {
+        props = Props::new().text("gap", "8");
+        Vec::new()
+    });
+    Ok(vec![Op::PanelRender { tree }])
+}
+"#;
+    let output = compile_strict(handler).expect("compile");
+
+    let held = output.find("local __t").expect("held table");
+    let replaced = output.find("\"8\"").expect("replacement");
+    assert!(held < replaced, "{output}");
+    assert!(output.contains("ui.row(__t"), "{output}");
+}
+
 /// A crate constructor that shares the `Props::new` shape is not the library
 /// builder.
 #[test]

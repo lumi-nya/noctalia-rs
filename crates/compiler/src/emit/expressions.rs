@@ -653,6 +653,11 @@ impl<'a> Emitter<'a> {
                 Some(props) => self.expr(props)?,
                 None => ("{}".to_owned(), Ty::TABLE),
             };
+            let props = if self.strict() {
+                self.hold_props(props)
+            } else {
+                props
+            };
             let children = match args.get(2) {
                 Some(children) => {
                     let children = strip_reference(children);
@@ -907,6 +912,11 @@ impl<'a> Emitter<'a> {
                     ui_constructor(&format!("ui::{name}"), self.strict())
                 })
             {
+                if self.strict() {
+                    // The host constructor builds the node. The bridge-shaped
+                    // wrapper would bypass the API 57 node table.
+                    return Ok((format!("ui.{kind}"), Ty::VALUE));
+                }
                 return Ok((
                     format!(
                         "(function(__props, __children) return {{ kind = {}, props = __props, children = __children or {{}} }} end)",

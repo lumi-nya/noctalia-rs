@@ -855,6 +855,11 @@ impl<'a> Emitter<'a> {
             Some(expr) => self.expr(expr)?,
             None => ("{}".to_owned(), Ty::TABLE),
         };
+        let props = if self.strict() {
+            self.hold_props(props)
+        } else {
+            props
+        };
         let children = match args.get(1) {
             Some(expr) => {
                 let expr = strip_reference(expr);

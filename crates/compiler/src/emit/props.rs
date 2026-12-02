@@ -182,6 +182,21 @@ impl<'a> Emitter<'a> {
         Ok(format!("{{ __host_callback = {} }}", quote(&id)))
     }
 
+    /// Holds a props table in a fresh local when the text is a plain binding.
+    ///
+    /// Rust evaluates the props argument before the children. Without this a
+    /// child that reinitializes the binding would hand the constructor the
+    /// replacement table.
+    pub(super) fn hold_props(&mut self, props: (String, Ty)) -> (String, Ty) {
+        let (text, ty) = props;
+        if ty.base != Base::Props || !crate::is_identifier(&text) {
+            return (text, ty);
+        }
+        let held = self.temp();
+        self.line(&format!("local {held} = {text}"));
+        (held, ty)
+    }
+
     /// Emits one node. Strict calls the API 57 constructor directly with the
     /// typed prop table; other modes keep the internal `{ kind, props, ... }`
     /// table the bridge and runtime converter already read.

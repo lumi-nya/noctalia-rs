@@ -2736,6 +2736,11 @@ impl<'a> Emitter<'a> {
                 let kind_expr = arg(args, 0, call)?;
                 let kind = self.expr(kind_expr)?.0;
                 let props = self.expr(arg(args, 1, call)?)?;
+                let props = if self.strict() {
+                    self.hold_props(props)
+                } else {
+                    props
+                };
                 let children = self.expr(arg(args, 2, call)?)?.0;
                 let node = self.dynamic_ui_node(
                     kind_expr,
