@@ -434,10 +434,11 @@ impl<'a> Emitter<'a> {
         {
             scope.insert(name.clone(), id);
         }
-        // Only a block or conditional binds its own value here. An id left by
-        // a nested expression belongs to that expression, not to this binding.
+        // Only a block binds its own value here. An id left by a nested
+        // expression, or by a branch of a conditional, belongs to that
+        // expression, not to this binding.
         let pending = match strip_reference(&init.expr) {
-            Expr::Block(_) | Expr::If(_) => self.pending_action_id.take(),
+            Expr::Block(_) => self.pending_action_id.take(),
             _ => {
                 self.pending_action_id = None;
                 None
@@ -450,9 +451,11 @@ impl<'a> Emitter<'a> {
             .rev()
             .any(|scope| scope.contains_key(&name));
         // A declaration shadows an outer binding, so it writes to the current
-        // scope rather than updating the nearest owner.
+        // scope. An unknown id on a binding that mentions a handle still marks
+        // it unresolved, so a later assignment cannot establish a fresh id.
         let declared = action_id.or_else(|| {
-            tracked.then(|| super::ops::UNRESOLVED_ACTION_ID.to_owned())
+            (tracked || mentions_action_handle(&init.expr))
+                .then(|| super::ops::UNRESOLVED_ACTION_ID.to_owned())
         });
         if let (Some(id), Some(scope)) = (declared, self.action_ids.last_mut())
         {
@@ -2924,4 +2927,61 @@ fn asset_at_boundary(text: &str, asset: &str) -> bool {
         let after_ok = after.is_none_or(|byte| *byte == b'"' || *byte == b'/');
         before_ok && after_ok
     })
+}
+
+/// Whether an expression mentions a typed action handle constructor.
+///
+/// A binding whose id cannot be resolved records an unresolved marker only when
+/// the initializer could carry a handle, so ordinary locals stay untracked.
+fn mentions_action_handle(expr: &Expr) -> bool {
+    let expr = strip_reference(expr);
+    if let Expr::Call(call) = expr
+        && let Some(name) = path_last_name(&call.func)
+        && name.contains("Action")
+    {
+        return true;
+    }
+    match expr {
+        Expr::Block(block) => child_exprs(&block.block).is_some_and(|exprs| {
+            exprs.iter().any(|expr| mentions_action_handle(expr))
+        }),
+        Expr::If(item) => {
+            item.then_branch.stmts.iter().any(stmt_mentions_action)
+                || item
+                    .else_branch
+                    .as_ref()
+                    .is_some_and(|(_, branch)| mentions_action_handle(branch))
+        }
+        Expr::Tuple(tuple) => tuple.elems.iter().any(mentions_action_handle),
+        Expr::Paren(paren) => mentions_action_handle(&paren.expr),
+        Expr::Group(group) => mentions_action_handle(&group.expr),
+        _ => false,
+    }
+}
+
+fn stmt_mentions_action(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Expr(expr, _) => mentions_action_handle(expr),
+        Stmt::Local(local) => local
+            .init
+            .as_ref()
+            .is_some_and(|init| mentions_action_handle(&init.expr)),
+        _ => false,
+    }
+}
+
+fn child_exprs(block: &syn::Block) -> Option<Vec<&Expr>> {
+    let mut exprs = Vec::new();
+    for stmt in &block.stmts {
+        match stmt {
+            Stmt::Expr(expr, _) => exprs.push(expr),
+            Stmt::Local(local) => {
+                if let Some(init) = &local.init {
+                    exprs.push(&init.expr);
+                }
+            }
+            _ => {}
+        }
+    }
+    (!exprs.is_empty()).then_some(exprs)
 }

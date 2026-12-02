@@ -883,6 +883,91 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     );
 }
 
+/// A conditional whose branches are nested blocks has no single id.
+#[test]
+fn strict_rejects_a_conditional_of_nested_blocks() {
+    let handler = r#"
+use noctalia_rs::{Action, Props};
+
+struct Save;
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    if ctx.event == "action" {
+        return Ok(vec![Op::log("action")]);
+    }
+    let action = if ctx.bar_vertical() {
+        { Action::<Save>::named("left") }
+    } else {
+        { Action::<Save>::named("right") }
+    };
+    let tree = ui::button(Props::new().action("onClick", &action));
+    Ok(vec![Op::BarRender { tree }])
+}
+"#;
+    let error = compile_strict(handler).expect_err("branch ids must fail");
+
+    assert!(
+        error.contains("must resolve to one name at compile time"),
+        "{error}"
+    );
+}
+
+/// A first declaration with an unresolved handle still blocks a later id.
+#[test]
+fn strict_keeps_a_first_declaration_unresolved() {
+    let handler = r#"
+use noctalia_rs::{Action, Props};
+
+struct Save;
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    if ctx.event == "action" {
+        return Ok(vec![Op::log("action")]);
+    }
+    let mut action = if ctx.bar_vertical() {
+        Action::<Save>::named("left")
+    } else {
+        Action::<Save>::named("right")
+    };
+    if ctx.bar_vertical() {
+        action = Action::<Save>::named("later");
+    }
+    let tree = ui::button(Props::new().action("onClick", &action));
+    Ok(vec![Op::BarRender { tree }])
+}
+"#;
+    let error = compile_strict(handler).expect_err("later id must fail");
+
+    assert!(
+        error.contains("must resolve to one name at compile time"),
+        "{error}"
+    );
+}
+
+/// A crate-root renamed crate `Props` is not the library builder.
+#[test]
+fn strict_rejects_a_renamed_root_crate_props() {
+    let handler = r#"
+struct LocalProps;
+
+impl LocalProps {
+    pub fn new() -> i64 {
+        9
+    }
+}
+
+use LocalProps as Props;
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let value = Props::new();
+    Ok(vec![Op::log(value.to_string())])
+}
+"#;
+    let error = compile_strict(handler).expect_err("root alias fails");
+
+    assert!(error.contains("Props::new"), "{error}");
+}
+
 /// A nested block inside a larger initializer does not supply the id.
 #[test]
 fn strict_ignores_a_nested_block_id_in_a_larger_initializer() {

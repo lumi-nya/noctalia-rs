@@ -926,7 +926,12 @@ impl Program {
                 Some((tail, owner)) => (tail, owner),
                 None => return false,
             };
-            let Some(owner) = self.module_key(module, owner) else {
+            // A single-segment target resolves against the current module.
+            let Some(owner) = (if owner.is_empty() {
+                Some(module.to_owned())
+            } else {
+                self.module_key(module, owner)
+            }) else {
                 return false;
             };
             // The owner may re-export the type instead of declaring it, and a
