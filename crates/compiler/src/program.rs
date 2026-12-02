@@ -899,6 +899,30 @@ impl Program {
         self.resolve_bound_type(module, name, 0).is_some()
     }
 
+    /// Whether `module` names the library type `crate_name::name`.
+    ///
+    /// True for an explicit `use crate_name::name;` and for a glob import of
+    /// the crate (`use crate_name::*;`).
+    pub(crate) fn imports_library_type(
+        &self,
+        module: &str,
+        crate_name: &str,
+        name: &str,
+    ) -> bool {
+        let Some(unit) = self.units.get(module) else {
+            return false;
+        };
+        if let Some(target) = unit.imports.get(name) {
+            return target.len() == 2
+                && target.first().is_some_and(|part| part == crate_name)
+                && target.get(1).is_some_and(|part| part == name);
+        }
+        unit.globs.iter().any(|glob| {
+            glob.len() == 1
+                && glob.first().is_some_and(|part| part == crate_name)
+        })
+    }
+
     /// Whether `name` is a crate import renamed from a different type.
     ///
     /// A renamed type cannot be resolved by its alias in the call path, so the

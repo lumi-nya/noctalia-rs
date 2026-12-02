@@ -526,6 +526,12 @@ impl<'a> Emitter<'a> {
             if let Some(value) = self.associated_call(call, &args)? {
                 return Ok(value);
             }
+            if name == "Props::new" {
+                return Err(Error::at(
+                    call.span(),
+                    "Props::new needs `use noctalia_rs::Props` or a crate `Props` in scope; the binding could not be resolved",
+                ));
+            }
             if let Some(op) = op_constructor(&name) {
                 self.op_call(call, &op)?;
                 return Ok((String::new(), Ty::VOID));
@@ -922,6 +928,11 @@ impl Emitter<'_> {
             "noctalia_rs::Props::new" => true,
             "Props::new" => {
                 !self.program.binds_crate_type(&self.module, "Props")
+                    && self.program.imports_library_type(
+                        &self.module,
+                        "noctalia_rs",
+                        "Props",
+                    )
             }
             _ => false,
         }

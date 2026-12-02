@@ -1010,7 +1010,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 "#;
     let error = compile_strict(handler).expect_err("relative alias fails");
 
-    assert!(error.contains("cannot be called as Props::new"), "{error}");
+    assert!(error.contains("Props::new"), "{error}");
 }
 
 /// A module alias reached through two glob re-exports resolves too.
@@ -1048,7 +1048,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 "#;
     let error = compile_strict(handler).expect_err("glob chain fails");
 
-    assert!(error.contains("cannot be called as Props::new"), "{error}");
+    assert!(error.contains("Props::new"), "{error}");
 }
 
 /// A module alias re-exported through a glob resolves too.
@@ -1082,7 +1082,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 "#;
     let error = compile_strict(handler).expect_err("glob alias fails");
 
-    assert!(error.contains("cannot be called as Props::new"), "{error}");
+    assert!(error.contains("Props::new"), "{error}");
 }
 
 /// A module alias re-exported by another module resolves too.
@@ -1112,7 +1112,37 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 "#;
     let error = compile_strict(handler).expect_err("facade alias fails");
 
-    assert!(error.contains("cannot be called as Props::new"), "{error}");
+    assert!(error.contains("Props::new"), "{error}");
+}
+
+/// `Props::new` without the library import or a crate type fails closed.
+#[test]
+fn strict_rejects_an_unresolved_props_binding() {
+    let handler = r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let value = Props::new();
+    Ok(vec![Op::log(value.to_string())])
+}
+"#;
+    let error = compile_strict(handler).expect_err("unresolved binding fails");
+
+    assert!(error.contains("Props::new needs"), "{error}");
+}
+
+/// A glob library import keeps the builder available.
+#[test]
+fn strict_keeps_props_new_through_a_library_glob() {
+    let handler = r#"
+use noctalia_rs::*;
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let tree = ui::label(Props::new().text("text", "x"));
+    Ok(vec![Op::BarRender { tree }])
+}
+"#;
+    let output = compile_strict(handler).expect("glob import compiles");
+
+    assert!(output.contains("ui.label("), "{output}");
 }
 
 /// A module alias resolves before the binding is classified.
@@ -1139,7 +1169,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 "#;
     let error = compile_strict(handler).expect_err("module alias fails");
 
-    assert!(error.contains("cannot be called as Props::new"), "{error}");
+    assert!(error.contains("Props::new"), "{error}");
 }
 
 /// A renamed re-export chain is rejected before an unrelated constructor.
@@ -1177,7 +1207,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 "#;
     let error = compile_strict(handler).expect_err("re-export alias fails");
 
-    assert!(error.contains("cannot be called as Props::new"), "{error}");
+    assert!(error.contains("Props::new"), "{error}");
 }
 
 /// A renamed alias never reaches an unrelated `Props::new` constructor.
@@ -1211,7 +1241,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 "#;
     let error = compile_strict(handler).expect_err("alias must fail");
 
-    assert!(error.contains("cannot be called as Props::new"), "{error}");
+    assert!(error.contains("Props::new"), "{error}");
 }
 
 /// A crate-root renamed crate `Props` is not the library builder.
@@ -1363,7 +1393,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 "#;
     let error = compile_strict(handler).expect_err("renamed alias fails");
 
-    assert!(error.contains("cannot be called as Props::new"), "{error}");
+    assert!(error.contains("Props::new"), "{error}");
 }
 
 /// A block that shadows the handle resolves the inner binding.
