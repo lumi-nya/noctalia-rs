@@ -975,6 +975,44 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     );
 }
 
+/// A renamed re-export chain is rejected before an unrelated constructor.
+#[test]
+fn strict_rejects_a_renamed_reexport_chain() {
+    let handler = r#"
+mod local {
+    pub struct LocalProps;
+
+    impl LocalProps {
+        pub fn new() -> i64 {
+            9
+        }
+    }
+
+    pub use self::LocalProps as Props;
+}
+
+mod other {
+    pub struct Props;
+
+    impl Props {
+        pub fn new() -> i64 {
+            7
+        }
+    }
+}
+
+use local::Props;
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let value = Props::new();
+    Ok(vec![Op::log(value.to_string())])
+}
+"#;
+    let error = compile_strict(handler).expect_err("re-export alias fails");
+
+    assert!(error.contains("cannot be called as Props::new"), "{error}");
+}
+
 /// A renamed alias never reaches an unrelated `Props::new` constructor.
 #[test]
 fn strict_rejects_a_renamed_alias_next_to_an_unrelated_props() {

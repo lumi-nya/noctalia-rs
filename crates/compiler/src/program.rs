@@ -896,57 +896,7 @@ impl Program {
     /// module names it, or when a glob import covers it. A type declared in
     /// another module does not bind here on its own.
     pub(crate) fn binds_crate_type(&self, module: &str, name: &str) -> bool {
-        self.binds_crate_type_in(module, name, 0)
-    }
-
-    fn binds_crate_type_in(
-        &self,
-        module: &str,
-        name: &str,
-        depth: usize,
-    ) -> bool {
-        if depth > 16 {
-            return false;
-        }
-        let Some(unit) = self.units.get(module) else {
-            return false;
-        };
-        let declared = |unit: &Unit| {
-            unit.structs.contains_key(name)
-                || unit.enums.contains_key(name)
-                || unit.newtypes.contains(name)
-                || unit.unit_structs.contains(name)
-                || unit.tuple_structs.contains_key(name)
-        };
-        if declared(unit) {
-            return true;
-        }
-        if let Some(target) = unit.imports.get(name) {
-            let (tail, owner) = match target.split_last() {
-                Some((tail, owner)) => (tail, owner),
-                None => return false,
-            };
-            // A single-segment target resolves against the current module.
-            let Some(owner) = (if owner.is_empty() {
-                Some(module.to_owned())
-            } else {
-                self.module_key(module, owner)
-            }) else {
-                return false;
-            };
-            // The owner may re-export the type instead of declaring it, and a
-            // renamed import binds the alias to the original terminal name.
-            return self.binds_crate_type_in(
-                &owner,
-                tail,
-                depth.saturating_add(1),
-            );
-        }
-        unit.globs.iter().any(|glob| {
-            self.module_key(module, glob).is_some_and(|owner| {
-                self.binds_crate_type_in(&owner, name, depth.saturating_add(1))
-            })
-        })
+        self.resolve_bound_type(module, name, 0).is_some()
     }
 
     /// Whether `name` is a crate import renamed from a different type.
@@ -954,24 +904,59 @@ impl Program {
     /// A renamed type cannot be resolved by its alias in the call path, so the
     /// caller must reject it instead of guessing a constructor.
     pub(crate) fn binds_renamed_type(&self, module: &str, name: &str) -> bool {
-        let Some(unit) = self.units.get(module) else {
-            return false;
-        };
-        let Some(target) = unit.imports.get(name) else {
-            return false;
-        };
-        let Some((tail, owner)) = target.split_last() else {
-            return false;
-        };
-        if tail == name {
-            return false;
+        self.resolve_bound_type(module, name, 0)
+            .is_some_and(|declared| declared != name)
+    }
+
+    /// The declared name a visible type binding resolves to.
+    ///
+    /// The chain follows `use` targets, renamed re-exports, and glob imports,
+    /// so an alias, a re-export, and a direct declaration all report the type
+    /// that is finally declared.
+    fn resolve_bound_type(
+        &self,
+        module: &str,
+        name: &str,
+        depth: usize,
+    ) -> Option<String> {
+        if depth > 16 {
+            return None;
         }
-        let owner = if owner.is_empty() {
-            Some(module.to_owned())
-        } else {
-            self.module_key(module, owner)
+        let unit = self.units.get(module)?;
+        let declares = |unit: &Unit, name: &str| {
+            unit.structs.contains_key(name)
+                || unit.enums.contains_key(name)
+                || unit.newtypes.contains(name)
+                || unit.unit_structs.contains(name)
+                || unit.tuple_structs.contains_key(name)
         };
-        owner.is_some_and(|owner| self.binds_crate_type_in(&owner, tail, 1))
+        if declares(unit, name) {
+            return Some(name.to_owned());
+        }
+        if let Some(target) = unit.imports.get(name) {
+            let (tail, owner) = target.split_last()?;
+            let owner = if owner.is_empty() {
+                module.to_owned()
+            } else {
+                self.module_key(module, owner)?
+            };
+            return self.resolve_bound_type(
+                &owner,
+                tail,
+                depth.saturating_add(1),
+            );
+        }
+        for glob in &unit.globs {
+            let Some(owner) = self.module_key(module, glob) else {
+                continue;
+            };
+            if let Some(declared) =
+                self.resolve_bound_type(&owner, name, depth.saturating_add(1))
+            {
+                return Some(declared);
+            }
+        }
+        None
     }
 
     /// The key of a module path written inside `module`.
