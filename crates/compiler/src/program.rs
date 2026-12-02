@@ -964,6 +964,18 @@ impl Program {
     /// `crate::` roots at the crate, `self::` at this module, and `super::`
     /// climbs one level. Every other path is already a module key.
     fn module_key(&self, module: &str, path: &[String]) -> Option<String> {
+        self.module_key_in(module, path, 0)
+    }
+
+    fn module_key_in(
+        &self,
+        module: &str,
+        path: &[String],
+        depth: usize,
+    ) -> Option<String> {
+        if depth > 16 {
+            return None;
+        }
         let mut index = 0;
         let base = match path.first()?.as_str() {
             "crate" => {
@@ -982,7 +994,26 @@ impl Program {
                 }
                 base
             }
-            _ => return Some(path.join("::")),
+            first => {
+                // A leading `use crate::x as alias` names the module alias.
+                let alias = self
+                    .units
+                    .get(module)
+                    .and_then(|unit| unit.imports.get(first));
+                let Some(target) = alias else {
+                    return Some(path.join("::"));
+                };
+                let base = self.module_key_in(
+                    module,
+                    target,
+                    depth.saturating_add(1),
+                )?;
+                let rest = &path[1..];
+                if rest.is_empty() {
+                    return Some(base);
+                }
+                return Some(self.child(&base, &rest.join("::")));
+            }
         };
         let rest = &path[index..];
         if rest.is_empty() {

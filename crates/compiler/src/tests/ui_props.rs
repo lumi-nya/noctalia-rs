@@ -975,6 +975,33 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     );
 }
 
+/// A module alias resolves before the binding is classified.
+#[test]
+fn strict_rejects_a_module_alias_renamed_to_props() {
+    let handler = r#"
+mod local {
+    pub struct Other;
+
+    impl Other {
+        pub fn new() -> i64 {
+            9
+        }
+    }
+}
+
+use crate::local as alias;
+use alias::Other as Props;
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let value = Props::new();
+    Ok(vec![Op::log(value.to_string())])
+}
+"#;
+    let error = compile_strict(handler).expect_err("module alias fails");
+
+    assert!(error.contains("cannot be called as Props::new"), "{error}");
+}
+
 /// A renamed re-export chain is rejected before an unrelated constructor.
 #[test]
 fn strict_rejects_a_renamed_reexport_chain() {
