@@ -738,6 +738,29 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     );
 }
 
+/// A local closure named `call` is not the UI marker.
+#[test]
+fn strict_rejects_a_local_closure_binding_in_place_of_the_marker() {
+    let handler = r#"
+use noctalia_rs::Props;
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let call = |name: &str| {
+        let _ = name;
+        false
+    };
+    let tree = ui::label(Props::new().json("onClick", call("save")));
+    Ok(vec![Op::BarRender { tree }])
+}
+"#;
+    let error = compile_strict(handler).expect_err("local closure must fail");
+
+    assert!(
+        error.contains("json values in props are not supported in strict mode"),
+        "{error}"
+    );
+}
+
 /// A callback handle held in a local still resolves its id.
 #[test]
 fn strict_resolves_a_callback_handle_from_a_local() {
