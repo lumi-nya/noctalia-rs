@@ -2006,3 +2006,42 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
         .collect::<Vec<_>>();
     assert_eq!(messages.first().copied(), Some("5"), "{produced:?}");
 }
+
+#[test]
+fn strict_helper_argument_temporaries_do_not_shadow_source_bindings() {
+    let handler = r#"
+fn pair(left: i64, right: i64) -> String { format!("{left} {right}") }
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let __t1 = 9;
+    Ok(vec![Op::log(pair(1, __t1))])
+}
+"#;
+    let source = strict_source(handler, EntryKind::Widget);
+    let produced = ops(&source, "render", json!({}));
+    let messages = produced
+        .iter()
+        .filter_map(|op| op.get("message").and_then(serde_json::Value::as_str))
+        .collect::<Vec<_>>();
+    assert_eq!(messages.first().copied(), Some("1 9"), "{produced:?}");
+}
+
+#[test]
+fn strict_inlined_result_helper_keeps_running_after_its_call() {
+    let handler = r#"
+fn value(n: &mut i64) -> Result<i64> { return Ok(*n); }
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut input = 4;
+    let n = value(&mut input)?;
+    Ok(vec![Op::log(format!("{n} after"))])
+}
+"#;
+    let source = strict_source(handler, EntryKind::Widget);
+    let produced = ops(&source, "render", json!({}));
+    let messages = produced
+        .iter()
+        .filter_map(|op| op.get("message").and_then(serde_json::Value::as_str))
+        .collect::<Vec<_>>();
+    assert_eq!(messages.first().copied(), Some("4 after"), "{produced:?}");
+}

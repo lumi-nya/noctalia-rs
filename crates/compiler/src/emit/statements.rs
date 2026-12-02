@@ -328,6 +328,12 @@ impl<'a> Emitter<'a> {
         self.value_needed = saved_value;
         let lua = self.bind_name(&name);
         let (text, mut ty) = result?;
+        if ty.result && matches!(ty.base, Base::Ops) {
+            return Err(Error::at(
+                init.expr.span(),
+                "a `Result<Vec<Op>>` helper keeps its error in a second value, which a binding cannot hold; call it with `?` instead",
+            ));
+        }
         if self.strict()
             && hint.is_some_and(|hint| type_hint(hint).optional)
             && !ty.absent
@@ -518,10 +524,17 @@ impl<'a> Emitter<'a> {
             Expr::Match(item) => self.match_stmt(item, false),
             Expr::ForLoop(item) => self.for_stmt(item),
             Expr::While(item) => {
+                let staged = self.staged();
                 let condition = match strip_reference(&item.cond) {
                     Expr::Let(condition) => self.let_condition(condition)?,
                     other => self.expr(other)?.0,
                 };
+                if self.staged() != staged {
+                    return Err(Error::at(
+                        item.cond.span(),
+                        "a helper call in a loop condition would be evaluated once for the whole loop; bind its arguments to locals before the loop",
+                    ));
+                }
                 self.line(&format!("while {condition} do"));
                 self.indent = self.indent.saturating_add(1);
                 self.statement_block(&item.body)?;
@@ -709,9 +722,7 @@ impl<'a> Emitter<'a> {
         }
         if self.value_helper || self.helper_pair {
             let (text, ty) = self.expr(value)?;
-            if emit_return {
-                self.line(&self.pair_return(&text, ty));
-            } else if let Some(target) = self.tail_target.clone() {
+            if let Some(target) = self.tail_target.clone() {
                 self.line(&format!("{target} = {text}"));
             } else {
                 self.line(&self.pair_return(&text, ty));

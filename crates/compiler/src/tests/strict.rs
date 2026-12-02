@@ -2339,3 +2339,86 @@ fn pair(first: i64, second: i64) -> i64 { first + second }
         .expect("count call");
     assert!(tag < count, "{body}");
 }
+
+#[test]
+fn strict_discovers_a_helper_called_only_in_a_match_guard() {
+    let handler = r#"
+fn count(n: i64) -> i64 {
+    if n <= 0 { 0 } else { count(n - 1) + 1 }
+}
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let value = match 4 {
+        n if count(n) == 4 => "yes",
+        _ => "no",
+    };
+    Ok(vec![Op::log(value)])
+}
+"#;
+    let output = compile_strict(handler, &[]).expect("guard helper compiles");
+    assert!(
+        output.contains("__noctalia_helper_main__count_"),
+        "{output}"
+    );
+    assert!(!output.contains("recursive helper"), "{output}");
+}
+
+#[test]
+fn strict_discovers_a_recursive_helper_reached_through_an_inline_wrapper() {
+    let handler = r#"
+fn count(n: i64) -> i64 {
+    if n <= 0 { 0 } else { count(n - 1) + 1 }
+}
+
+fn wrapper(n: &mut i64) { *n = count(*n); }
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut n = 3;
+    wrapper(&mut n);
+    Ok(vec![Op::log(n.to_string())])
+}
+"#;
+    let output = compile_strict(handler, &[]).expect("wrapper helper compiles");
+    assert!(
+        output.contains("__noctalia_helper_main__count_"),
+        "{output}"
+    );
+    assert!(!output.contains("recursive helper"), "{output}");
+}
+
+#[test]
+fn strict_rejects_a_helper_call_in_a_loop_condition() {
+    let handler = r#"
+fn below(n: i64) -> bool { n < 2 }
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut n = 0;
+    while below(n) {
+        n += 1;
+    }
+    Ok(vec![Op::log(n.to_string())])
+}
+"#;
+    let error =
+        compile_strict(handler, &[]).expect_err("loop condition helper");
+    assert!(error.contains("widget.rs:"), "{error}");
+    assert!(error.contains("loop condition"), "{error}");
+}
+
+#[test]
+fn strict_rejects_storing_a_result_ops_helper_without_question_mark() {
+    let handler = r#"
+fn build(_ctx: &Context) -> Result<Vec<Op>> {
+    Ok(vec![Op::log("built")])
+}
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let pending = build(ctx);
+    let _ops = pending?;
+    Ok(vec![Op::log("done")])
+}
+"#;
+    let error = compile_strict(handler, &[]).expect_err("stored ops pair");
+    assert!(error.contains("widget.rs:"), "{error}");
+    assert!(error.contains("`?`"), "{error}");
+}

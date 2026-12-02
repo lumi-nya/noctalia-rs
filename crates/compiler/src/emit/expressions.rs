@@ -258,11 +258,11 @@ impl<'a> Emitter<'a> {
             Expr::Closure(item) => self.closure(item),
             Expr::Match(item) => {
                 if self.helper_result || self.helper_pair {
-                    let mut scan = Scan::default();
+                    let mut escape = Escape::default();
                     for arm in &item.arms {
-                        scan.expr(&arm.body);
+                        escape.expr(&arm.body);
                     }
-                    if let Some(span) = scan.try_span.or(scan.return_span) {
+                    if let Some(span) = escape.span {
                         return Err(Error::at(
                             span,
                             "a `?` or `return` inside a match used as a value cannot leave the generated Luau function; bind the match to a local statement instead",
@@ -2148,5 +2148,105 @@ fn pattern_binding_names(pattern: &Pat, names: &mut Vec<String>) {
             }
         }
         _ => {}
+    }
+}
+
+/// Finds a `?` or `return` that would leave the enclosing helper. A return
+/// inside a nested closure belongs to that closure, so the walk stops there.
+#[derive(Default)]
+struct Escape {
+    span: Option<proc_macro2::Span>,
+}
+
+impl Escape {
+    fn expr(&mut self, expr: &Expr) {
+        if self.span.is_some() {
+            return;
+        }
+        match expr {
+            Expr::Try(item) => {
+                self.span = Some(item.span());
+            }
+            Expr::Return(item) => {
+                self.span = Some(item.span());
+            }
+            Expr::Closure(_) => {}
+            Expr::Block(item) => self.block(&item.block),
+            Expr::If(item) => {
+                self.expr(&item.cond);
+                self.block(&item.then_branch);
+                if let Some((_, branch)) = &item.else_branch {
+                    self.expr(branch);
+                }
+            }
+            Expr::Match(item) => {
+                self.expr(&item.expr);
+                for arm in &item.arms {
+                    if let Pat::Guard(guard) = &arm.pat {
+                        self.expr(&guard.guard);
+                    }
+                    self.expr(&arm.body);
+                }
+            }
+            Expr::ForLoop(item) => {
+                self.block(&item.body);
+            }
+            Expr::While(item) => {
+                self.expr(&item.cond);
+                self.block(&item.body);
+            }
+            Expr::Loop(item) => self.block(&item.body),
+            Expr::Paren(item) => self.expr(&item.expr),
+            Expr::Group(item) => self.expr(&item.expr),
+            Expr::Binary(item) => {
+                self.expr(&item.left);
+                self.expr(&item.right);
+            }
+            Expr::Unary(item) => self.expr(&item.expr),
+            Expr::Call(item) => {
+                for argument in &item.args {
+                    self.expr(argument);
+                }
+            }
+            Expr::MethodCall(item) => {
+                for argument in &item.args {
+                    self.expr(argument);
+                }
+            }
+            Expr::Assign(item) => {
+                self.expr(&item.right);
+            }
+            Expr::Let(item) => self.expr(&item.expr),
+            Expr::Struct(item) => {
+                for field in &item.fields {
+                    self.expr(&field.expr);
+                }
+            }
+            Expr::Tuple(item) => {
+                for element in &item.elems {
+                    self.expr(element);
+                }
+            }
+            Expr::Array(item) => {
+                for element in &item.elems {
+                    self.expr(element);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn block(&mut self, block: &syn::Block) {
+        for statement in &block.stmts {
+            match statement {
+                Stmt::Expr(expr, _) => self.expr(expr),
+                Stmt::Local(local) => {
+                    if let Some(init) = &local.init {
+                        self.expr(&init.expr);
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 }

@@ -107,13 +107,18 @@ impl<'a> Emitter<'a> {
             ));
         }
         if let Some(name) = local {
-            return Ok(Some((
-                format!("{name}({})", values.join(", ")),
-                match return_kind(&helper.function)? {
-                    Returns::Value(ty) => ty,
-                    Returns::VecOps | Returns::Ops | Returns::Unit => Ty::VALUE,
-                },
-            )));
+            let mut ty = match return_kind(&helper.function)? {
+                Returns::Value(ty) => ty,
+                Returns::VecOps | Returns::Ops | Returns::Unit => Ty::VALUE,
+            };
+            if ty.base == Base::Value
+                && self
+                    .helper_null
+                    .contains(&format!("{}::{}", helper.module, helper.name))
+            {
+                ty.null = true;
+            }
+            return Ok(Some((format!("{name}({})", values.join(", ")), ty)));
         }
         let mut bindings = Vec::new();
         for ((pattern, _), value) in params.iter().zip(values) {

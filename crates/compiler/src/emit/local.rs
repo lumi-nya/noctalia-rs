@@ -142,6 +142,7 @@ fn pattern_names(pattern: &Pat, out: &mut BTreeSet<String>) {
                 pattern_names(case, out);
             }
         }
+        Pat::Guard(guard) => pattern_names(&guard.pat, out),
         _ => {}
     }
 }
@@ -242,6 +243,9 @@ impl<'a> Discovery<'a> {
         pattern_names(&arm.pat, &mut names);
         for name in names {
             self.bind(name);
+        }
+        if let Pat::Guard(guard) = &arm.pat {
+            self.expr(module, &guard.guard);
         }
         self.expr(module, &arm.body);
         self.pop();
@@ -410,9 +414,6 @@ fn collect(
         let Some(helper) = discovery.helpers.get(&key).cloned() else {
             continue;
         };
-        if !emittable(&helper) {
-            continue;
-        }
         discovery.block(&helper.module, &helper.function.block);
         for key in discovery.helpers.keys().cloned().collect::<Vec<_>>() {
             if seen.insert(key.clone()) {
@@ -708,6 +709,7 @@ impl<'a> Emitter<'a> {
                 Binding::Local { text, .. } => {
                     let local = self.temp();
                     self.line(&format!("local {local} = {text}"));
+                    self.staged_args = self.staged_args.saturating_add(1);
                     args.push(local);
                 }
                 Binding::Mut { span, .. } => {
@@ -744,6 +746,7 @@ impl<'a> Emitter<'a> {
                 Binding::Local { text, .. } => {
                     let arg = self.temp();
                     self.line(&format!("local {arg} = {text}"));
+                    self.staged_args = self.staged_args.saturating_add(1);
                     args.push(arg);
                 }
                 Binding::Mut { span, .. } => {
@@ -791,12 +794,16 @@ impl<'a> Emitter<'a> {
                 Returns::Ops => Ok(Some((call, Ty::result(Base::Ops)))),
             },
             Inline::Tail => {
+                let target = self.tail_target.clone();
                 match returns {
                     Returns::Ops => {
                         let value = self.temp();
                         let error = self.temp();
                         self.line(&format!("local {value}, {error} = {call}"));
                         self.call_error_check(&error);
+                        if let Some(target) = target {
+                            self.line(&format!("{target} = {value}"));
+                        }
                         self.line("return");
                     }
                     Returns::Value(ty) if ty.result => {
@@ -804,12 +811,24 @@ impl<'a> Emitter<'a> {
                         let error = self.temp();
                         self.line(&format!("local {value}, {error} = {call}"));
                         self.call_error_check(&error);
-                        self.line(&format!("return {value}"));
+                        if let Some(target) = target {
+                            self.line(&format!("{target} = {value}"));
+                        } else {
+                            self.line(&format!("return {value}"));
+                        }
                     }
-                    Returns::Value(_) => self.line(&format!("return {call}")),
+                    Returns::Value(_) => {
+                        if let Some(target) = target {
+                            self.line(&format!("{target} = {call}"));
+                        } else {
+                            self.line(&format!("return {call}"));
+                        }
+                    }
                     Returns::VecOps | Returns::Unit => {
                         self.line(&call);
-                        self.line("return");
+                        if target.is_none() {
+                            self.line("return");
+                        }
                     }
                 }
                 Ok(Some((String::new(), Ty::VOID)))

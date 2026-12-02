@@ -141,6 +141,7 @@ impl<'a> Emitter<'a> {
             uses_native: false,
             uses_native_context: false,
             deferred: 0,
+            staged_args: 0,
             strict,
             values: HashMap::new(),
             actions: BTreeSet::new(),
@@ -445,8 +446,28 @@ impl<'a> Emitter<'a> {
     }
 
     pub(super) fn temp(&mut self) -> String {
-        self.temp = self.temp.saturating_add(1);
-        format!("__t{}", self.temp)
+        loop {
+            self.temp = self.temp.saturating_add(1);
+            let candidate = format!("__t{}", self.temp);
+            if !self.declared(&candidate) {
+                return candidate;
+            }
+        }
+    }
+
+    /// Whether a source binding already owns this name in an open scope.
+    fn declared(&self, name: &str) -> bool {
+        self.scopes.iter().any(|scope| scope.contains_key(name))
+            || self
+                .kw_scopes
+                .iter()
+                .any(|scope| scope.values().any(|value| value == name))
+    }
+
+    /// Number of helper arguments materialized so far, so a loop condition can
+    /// tell that staging would hoist an evaluation out of the loop.
+    pub(super) fn staged(&self) -> usize {
+        self.staged_args
     }
 }
 
@@ -631,6 +652,7 @@ pub(crate) struct Emitter<'a> {
     uses_native: bool,
     uses_native_context: bool,
     deferred: usize,
+    staged_args: usize,
     strict: Option<StrictOptions<'a>>,
     values: HashMap<String, String>,
     actions: BTreeSet<String>,
