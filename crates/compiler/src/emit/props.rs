@@ -130,12 +130,19 @@ impl<'a> Emitter<'a> {
         expr: &Expr,
         span: proc_macro2::Span,
     ) -> Result<String, Error> {
+        reject_effectful_handle(expr)?;
         let name = self.typed_action_id(expr).ok_or_else(|| {
             Error::at(
                 span,
                 "a Props action needs a typed Action handle such as Action::<T>::new()",
             )
         })?;
+        if name == UNRESOLVED_ACTION_ID {
+            return Err(Error::at(
+                span,
+                "an action handle must resolve to one name at compile time",
+            ));
+        }
         if self.strict() {
             if !self.has_action {
                 return Err(Error::at(
@@ -156,6 +163,7 @@ impl<'a> Emitter<'a> {
         expr: &Expr,
         span: proc_macro2::Span,
     ) -> Result<String, Error> {
+        reject_effectful_handle(expr)?;
         let id = self.typed_callback_id(expr).or_else(|| {
             typed_handle_expr(
                 expr,
@@ -415,6 +423,19 @@ enum PropKind {
     Bool,
     Json,
     Handler(HandlerCtor),
+}
+
+/// A block or conditional argument is lowered for its side effects, so its
+/// handle id cannot be proven without changing what runs. Reject it here.
+fn reject_effectful_handle(expr: &Expr) -> Result<(), Error> {
+    let expr = strip_reference(expr);
+    if matches!(expr, Expr::Block(_) | Expr::If(_) | Expr::Match(_)) {
+        return Err(Error::at(
+            expr.span(),
+            "a typed handle argument cannot be a block or conditional; bind it to a local first",
+        ));
+    }
+    Ok(())
 }
 
 /// Only these API 57 constructors take a child list, as `noctalia.d.luau`

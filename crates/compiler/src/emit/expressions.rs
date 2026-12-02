@@ -223,6 +223,12 @@ impl<'a> Emitter<'a> {
                 self.push_scope();
                 self.local_statics.push(HashMap::new());
                 let result = self.block_expr(&block.block);
+                // Resolve a trailing handle while its own bindings still exist.
+                if let Some(Stmt::Expr(expr, _)) = block.block.stmts.last()
+                    && let Some(id) = self.typed_action_id(expr)
+                {
+                    self.pending_action_id = Some(id);
+                }
                 let chars = match &result {
                     Ok((text, _)) => self.is_chars(text),
                     Err(_) => false,

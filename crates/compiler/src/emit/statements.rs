@@ -430,10 +430,20 @@ impl<'a> Emitter<'a> {
         {
             scope.insert(name.clone(), id);
         }
-        if let Some(id) = self.typed_action_id(&init.expr)
-            && let Some(scope) = self.action_ids.last_mut()
-        {
-            scope.insert(name.clone(), id);
+        let pending = self.pending_action_id.take();
+        let action_id = pending.or_else(|| self.typed_action_id(&init.expr));
+        let tracked = self
+            .action_ids
+            .iter()
+            .rev()
+            .any(|scope| scope.contains_key(&name));
+        match action_id {
+            Some(id) => self.set_action_id(&name, Some(id)),
+            None if tracked => self.set_action_id(
+                &name,
+                Some(super::ops::UNRESOLVED_ACTION_ID.to_owned()),
+            ),
+            None => {}
         }
         if ty.result
             && let Some(hint) = hint
@@ -2445,7 +2455,9 @@ impl<'a> Emitter<'a> {
                 .rev()
                 .any(|scope| scope.contains_key(&name));
             let action_id = match self.typed_action_id(right) {
-                Some(_) if owned_action => None,
+                Some(_) if owned_action => {
+                    Some(super::ops::UNRESOLVED_ACTION_ID.to_owned())
+                }
                 other => other,
             };
             self.set_action_id(&name, action_id);

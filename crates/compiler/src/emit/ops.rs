@@ -2,6 +2,9 @@ use super::*;
 
 /// Marker for a typed callback whose id differs by branch or was overwritten.
 pub(super) const UNRESOLVED_CALLBACK_ID: &str = "__unresolved_callback_id";
+
+/// Marks an action binding whose id a reassignment or a branch left unknown.
+pub(super) const UNRESOLVED_ACTION_ID: &str = "__unresolved_action_id";
 impl<'a> Emitter<'a> {
     pub(super) fn record_pattern_events(&mut self, expr: &Expr, pattern: &Pat) {
         if let Some(method) = self.typed_event_method(expr) {
@@ -578,6 +581,9 @@ impl<'a> Emitter<'a> {
     }
 
     /// The stable id of a typed action handle, at the call site or in a local.
+    ///
+    /// The unresolved marker comes back as-is; a caller that emits a handler
+    /// must reject it.
     pub(super) fn typed_action_id(&self, expr: &Expr) -> Option<String> {
         let expr = strip_reference(expr);
         if let Some(id) = typed_handle_expr(

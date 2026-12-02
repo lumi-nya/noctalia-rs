@@ -896,6 +896,18 @@ impl Program {
     /// module names it, or when a glob import covers it. A type declared in
     /// another module does not bind here on its own.
     pub(crate) fn binds_crate_type(&self, module: &str, name: &str) -> bool {
+        self.binds_crate_type_in(module, name, 0)
+    }
+
+    fn binds_crate_type_in(
+        &self,
+        module: &str,
+        name: &str,
+        depth: usize,
+    ) -> bool {
+        if depth > 16 {
+            return false;
+        }
         let Some(unit) = self.units.get(module) else {
             return false;
         };
@@ -917,13 +929,19 @@ impl Program {
             if tail != name {
                 return false;
             }
-            return self.module_key(module, owner).is_some_and(|owner| {
-                self.units.get(&owner).is_some_and(declared)
-            });
+            let Some(owner) = self.module_key(module, owner) else {
+                return false;
+            };
+            // The owner may re-export the type instead of declaring it.
+            return self.binds_crate_type_in(
+                &owner,
+                name,
+                depth.saturating_add(1),
+            );
         }
         unit.globs.iter().any(|glob| {
             self.module_key(module, glob).is_some_and(|owner| {
-                self.units.get(&owner).is_some_and(declared)
+                self.binds_crate_type_in(&owner, name, depth.saturating_add(1))
             })
         })
     }

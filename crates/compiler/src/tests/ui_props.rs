@@ -848,6 +848,160 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     );
 }
 
+/// A block that shadows the handle resolves the inner binding.
+#[test]
+fn strict_resolves_a_block_scoped_action_handle() {
+    let handler = r#"
+use noctalia_rs::{Action, Props};
+
+struct Save;
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    if ctx.event == "action" {
+        return Ok(vec![Op::log("action")]);
+    }
+    let a = Action::<Save>::named("outer");
+    let b = {
+        let a = Action::<Save>::named("inner");
+        a
+    };
+    let tree = ui::button(Props::new().action("onClick", &b));
+    Ok(vec![Op::BarRender { tree }])
+}
+"#;
+    let output = compile_strict(handler).expect("compile");
+
+    assert!(
+        output.contains(&format!(
+            "onClick = \"{}\"",
+            crate::strict::action_global("inner")
+        )),
+        "{output}"
+    );
+}
+
+/// A block or conditional handle argument is rejected rather than lowered
+/// for its side effects and then ignored.
+#[test]
+fn strict_rejects_an_effectful_handle_argument() {
+    let handler = r#"
+use noctalia_rs::{Action, Props};
+
+struct Save;
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    if ctx.event == "action" {
+        return Ok(vec![Op::log("action")]);
+    }
+    let mut seen = 0;
+    let tree = ui::button(Props::new().action(
+        "onClick",
+        &{
+            seen = 1;
+            Action::<Save>::new()
+        },
+    ));
+    Ok(vec![Op::BarRender { tree }])
+}
+"#;
+    let error = compile_strict(handler).expect_err("block handle must fail");
+
+    assert!(
+        error.contains("a typed handle argument cannot be a block"),
+        "{error}"
+    );
+}
+
+/// A shadowed action binding is not reused for the new value.
+#[test]
+fn strict_clears_a_shadowed_action_binding() {
+    let handler = r#"
+use noctalia_rs::{Action, Props};
+
+struct Save;
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    if ctx.event == "action" {
+        return Ok(vec![Op::log("action")]);
+    }
+    let action = Action::<Save>::named("outer");
+    let action = if ctx.bar_vertical() {
+        Action::<Save>::named("left")
+    } else {
+        Action::<Save>::named("right")
+    };
+    let tree = ui::button(Props::new().action("onClick", &action));
+    Ok(vec![Op::BarRender { tree }])
+}
+"#;
+    let error = compile_strict(handler).expect_err("branching handle fails");
+
+    assert!(
+        error.contains("must resolve to one name at compile time"),
+        "{error}"
+    );
+}
+
+/// A conditional reassignment keeps the binding unresolved.
+#[test]
+fn strict_keeps_a_conditionally_reassigned_action_unresolved() {
+    let handler = r#"
+use noctalia_rs::{Action, Props};
+
+struct Save;
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    if ctx.event == "action" {
+        return Ok(vec![Op::log("action")]);
+    }
+    let mut action = Action::<Save>::named("outer");
+    if ctx.bar_vertical() {
+        action = Action::<Save>::named("left");
+    } else {
+        action = Action::<Save>::named("right");
+    }
+    let tree = ui::button(Props::new().action("onClick", &action));
+    Ok(vec![Op::BarRender { tree }])
+}
+"#;
+    let error = compile_strict(handler).expect_err("branch reassignment fails");
+
+    assert!(
+        error.contains("must resolve to one name at compile time"),
+        "{error}"
+    );
+}
+
+/// A re-exported crate `Props` keeps its constructor.
+#[test]
+fn strict_follows_a_reexported_crate_props() {
+    let handler = r#"
+mod local {
+    pub struct Props;
+
+    impl Props {
+        pub fn new() -> i64 {
+            9
+        }
+    }
+}
+
+mod prelude {
+    pub use crate::local::Props;
+}
+
+use crate::prelude::Props;
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let value = Props::new();
+    Ok(vec![Op::log(value.to_string())])
+}
+"#;
+    let output = compile_strict(handler).expect("compile");
+
+    assert!(output.contains("= 9"), "{output}");
+}
+
 /// A reassigned action binding has no provable id.
 #[test]
 fn strict_rejects_a_reassigned_action_handle() {
@@ -870,7 +1024,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     let error = compile_strict(handler).expect_err("reassigned handle fails");
 
     assert!(
-        error.contains("a Props action needs a typed Action handle"),
+        error.contains("must resolve to one name at compile time"),
         "{error}"
     );
 }
