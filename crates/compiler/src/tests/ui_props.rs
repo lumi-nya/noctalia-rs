@@ -848,6 +848,41 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     );
 }
 
+/// An assignment whose id cannot be resolved keeps the binding unresolved, so
+/// a later branch cannot establish one.
+#[test]
+fn strict_keeps_a_branch_assignment_without_an_id_unresolved() {
+    let handler = r#"
+use noctalia_rs::{Action, Props};
+
+struct Save;
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    if ctx.event == "action" {
+        return Ok(vec![Op::log("action")]);
+    }
+    let mut action = Action::<Save>::named("outer");
+    if ctx.bar_vertical() {
+        action = if ctx.bar_vertical() {
+            Action::<Save>::named("left")
+        } else {
+            Action::<Save>::named("right")
+        };
+    } else {
+        action = Action::<Save>::named("right");
+    }
+    let tree = ui::button(Props::new().action("onClick", &action));
+    Ok(vec![Op::BarRender { tree }])
+}
+"#;
+    let error = compile_strict(handler).expect_err("branch id must fail");
+
+    assert!(
+        error.contains("must resolve to one name at compile time"),
+        "{error}"
+    );
+}
+
 /// A pending id from a tuple initializer does not leak into the next binding.
 #[test]
 fn strict_keeps_a_pending_action_id_with_its_initializer() {

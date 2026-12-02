@@ -2459,11 +2459,12 @@ impl<'a> Emitter<'a> {
                 .iter()
                 .rev()
                 .any(|scope| scope.contains_key(&name));
-            let action_id = match self.typed_action_id(right) {
-                Some(_) if owned_action => {
-                    Some(super::ops::UNRESOLVED_ACTION_ID.to_owned())
-                }
-                other => other,
+            // An assignment to a known binding keeps it unresolved even when
+            // this branch has no id, so a later branch cannot establish one.
+            let action_id = if owned_action {
+                Some(super::ops::UNRESOLVED_ACTION_ID.to_owned())
+            } else {
+                self.typed_action_id(right)
             };
             self.set_action_id(&name, action_id);
         }
