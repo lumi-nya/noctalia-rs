@@ -58,6 +58,7 @@ struct Unit {
     associated: HashMap<String, HashMap<String, Expr>>,
     imports: HashMap<String, Vec<String>>,
     globs: Vec<Vec<String>>,
+    type_aliases: HashMap<String, syn::Type>,
 }
 
 impl Unit {
@@ -75,6 +76,7 @@ impl Unit {
             constants: HashMap::new(),
             associated: HashMap::new(),
             imports: HashMap::new(),
+            type_aliases: HashMap::new(),
             globs: Vec::new(),
         }
     }
@@ -553,6 +555,12 @@ fn collect(
             Item::Use(item_use) => {
                 collect_use(&mut unit, &item_use.tree, &mut Vec::new());
             }
+            Item::Type(item_type) => {
+                unit.type_aliases.insert(
+                    item_type.ident.to_string(),
+                    (*item_type.ty).clone(),
+                );
+            }
             Item::Mod(item_mod) => {
                 if let Some((_, inner)) = &item_mod.content {
                     let name = item_mod.ident.to_string();
@@ -953,6 +961,7 @@ impl Program {
                 || unit.newtypes.contains(name)
                 || unit.unit_structs.contains(name)
                 || unit.tuple_structs.contains_key(name)
+                || unit.type_aliases.contains_key(name)
         };
         if declares(unit, name) {
             return Some(name.to_owned());

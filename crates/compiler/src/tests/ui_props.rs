@@ -1115,6 +1115,32 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     assert!(error.contains("Props::new"), "{error}");
 }
 
+/// A crate type alias named `Props` shadows a library glob import.
+#[test]
+fn strict_rejects_a_type_alias_named_props() {
+    let handler = r#"
+use noctalia_rs::*;
+
+struct LocalProps;
+
+impl LocalProps {
+    fn new() -> i64 {
+        9
+    }
+}
+
+type Props = LocalProps;
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let value = Props::new();
+    Ok(vec![Op::log(value.to_string())])
+}
+"#;
+    let error = compile_strict(handler).expect_err("alias must fail closed");
+
+    assert!(error.contains("Props::new needs"), "{error}");
+}
+
 /// `Props::new` without the library import or a crate type fails closed.
 #[test]
 fn strict_rejects_an_unresolved_props_binding() {
