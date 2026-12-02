@@ -926,16 +926,14 @@ impl Program {
                 Some((tail, owner)) => (tail, owner),
                 None => return false,
             };
-            if tail != name {
-                return false;
-            }
             let Some(owner) = self.module_key(module, owner) else {
                 return false;
             };
-            // The owner may re-export the type instead of declaring it.
+            // The owner may re-export the type instead of declaring it, and a
+            // renamed import binds the alias to the original terminal name.
             return self.binds_crate_type_in(
                 &owner,
-                name,
+                tail,
                 depth.saturating_add(1),
             );
         }

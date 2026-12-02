@@ -120,6 +120,9 @@ impl<'a> Emitter<'a> {
     }
 
     pub(super) fn local(&mut self, local: &syn::Local) -> Result<(), Error> {
+        // A pending id belongs to the initializer that produced it, never to
+        // the next declaration.
+        self.pending_action_id = None;
         let (pattern, hint) = match &local.pat {
             Pat::Type(typed) => (&*typed.pat, Some(&*typed.ty)),
             other => (other, None),
@@ -184,6 +187,7 @@ impl<'a> Emitter<'a> {
             {
                 shapes = types.to_vec();
             }
+            self.pending_action_id = None;
             if shapes.is_empty()
                 && let Some(types) = self.tuple_expr_shapes.get(&text)
             {
@@ -437,13 +441,14 @@ impl<'a> Emitter<'a> {
             .iter()
             .rev()
             .any(|scope| scope.contains_key(&name));
-        match action_id {
-            Some(id) => self.set_action_id(&name, Some(id)),
-            None if tracked => self.set_action_id(
-                &name,
-                Some(super::ops::UNRESOLVED_ACTION_ID.to_owned()),
-            ),
-            None => {}
+        // A declaration shadows an outer binding, so it writes to the current
+        // scope rather than updating the nearest owner.
+        let declared = action_id.or_else(|| {
+            tracked.then(|| super::ops::UNRESOLVED_ACTION_ID.to_owned())
+        });
+        if let (Some(id), Some(scope)) = (declared, self.action_ids.last_mut())
+        {
+            scope.insert(name.clone(), id);
         }
         if ty.result
             && let Some(hint) = hint

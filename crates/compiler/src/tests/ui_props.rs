@@ -848,6 +848,106 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     );
 }
 
+/// A pending id from a tuple initializer does not leak into the next binding.
+#[test]
+fn strict_keeps_a_pending_action_id_with_its_initializer() {
+    let handler = r#"
+use noctalia_rs::{Action, Props};
+
+struct Save;
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    if ctx.event == "action" {
+        return Ok(vec![Op::log("action")]);
+    }
+    let (_, _) = ({ Action::<Save>::named("ignored") }, 0);
+    let action = Action::<Save>::named("save");
+    let tree = ui::button(Props::new().action("onClick", &action));
+    Ok(vec![Op::BarRender { tree }])
+}
+"#;
+    let output = compile_strict(handler).expect("compile");
+
+    assert!(
+        output.contains(&format!(
+            "onClick = \"{}\"",
+            crate::strict::action_global("save")
+        )),
+        "{output}"
+    );
+}
+
+/// A nested shadow does not rewrite the outer binding's id.
+#[test]
+fn strict_keeps_the_outer_action_after_a_nested_shadow() {
+    let handler = r#"
+use noctalia_rs::{Action, Props};
+
+struct Save;
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    if ctx.event == "action" {
+        return Ok(vec![Op::log("action")]);
+    }
+    let a = Action::<Save>::named("outer");
+    let b = {
+        let a = Action::<Save>::named("inner");
+        a
+    };
+    let tree = ui::row(
+        Props::new().action("onClick", &a),
+        vec![ui::button(Props::new().action("onClick", &b))],
+    );
+    Ok(vec![Op::PanelRender { tree }])
+}
+"#;
+    let output = compile_strict(handler).expect("compile");
+
+    assert!(
+        output.contains(&format!(
+            "onClick = \"{}\"",
+            crate::strict::action_global("outer")
+        )),
+        "{output}"
+    );
+    assert!(
+        output.contains(&format!(
+            "onClick = \"{}\"",
+            crate::strict::action_global("inner")
+        )),
+        "{output}"
+    );
+}
+
+/// A renamed crate import under `Props` is never mistaken for the library
+/// builder. The alias is not resolved to its constructor, so the call fails
+/// closed instead of building an empty table.
+#[test]
+fn strict_rejects_a_renamed_crate_props() {
+    let handler = r#"
+mod local {
+    pub struct Other;
+
+    impl Other {
+        pub fn new() -> i64 {
+            9
+        }
+    }
+}
+
+use crate::local::Other as Props;
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let value = Props::new();
+    Ok(vec![Op::log(value.to_string())])
+}
+"#;
+    let error = compile_strict(handler).expect_err("renamed alias fails");
+
+    assert!(error.contains("call to `Props::new`"), "{error}");
+    assert!(!error.contains("value.to_string"), "{error}");
+}
+
 /// A block that shadows the handle resolves the inner binding.
 #[test]
 fn strict_resolves_a_block_scoped_action_handle() {
