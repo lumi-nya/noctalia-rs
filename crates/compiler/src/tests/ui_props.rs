@@ -1142,6 +1142,35 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     assert!(!error.contains("value.to_string"), "{error}");
 }
 
+/// A qualified type alias target still shadows a library glob.
+#[test]
+fn strict_rejects_a_qualified_type_alias_named_props() {
+    let handler = r#"
+use noctalia_rs::*;
+
+mod local {
+    pub struct LocalProps;
+
+    impl LocalProps {
+        pub fn new() -> i64 {
+            9
+        }
+    }
+}
+
+type Props = local::LocalProps;
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let value = Props::new();
+    Ok(vec![Op::log(value.to_string())])
+}
+"#;
+    let error = compile_strict(handler).expect_err("qualified alias fails");
+
+    assert!(error.contains("Props::new"), "{error}");
+    assert!(!error.contains("value.to_string"), "{error}");
+}
+
 /// A type alias named `Props` never reaches an unrelated constructor.
 #[test]
 fn strict_rejects_a_type_alias_beside_an_unrelated_props() {

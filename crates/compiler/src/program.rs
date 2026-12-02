@@ -964,16 +964,40 @@ impl Program {
                 || unit.type_aliases.contains_key(name)
         };
         // An alias stands for its target, so the declared name is the target's.
+        // The target may be qualified, and an alias always binds the name.
         if let Some(target) = unit.type_aliases.get(name) {
             let syn::Type::Path(path) = target else {
                 return Some(name.to_owned());
             };
-            let ident = path.path.segments.last()?.ident.to_string();
-            return self.resolve_bound_type(
-                module,
-                &ident,
-                depth.saturating_add(1),
-            );
+            let segments = path
+                .path
+                .segments
+                .iter()
+                .map(|segment| segment.ident.to_string())
+                .collect::<Vec<_>>();
+            let Some((tail, owner)) = segments.split_last() else {
+                return Some(name.to_owned());
+            };
+            if owner.is_empty() {
+                return Some(
+                    self.resolve_bound_type(
+                        module,
+                        tail,
+                        depth.saturating_add(1),
+                    )
+                    .unwrap_or_else(|| tail.clone()),
+                );
+            }
+            let resolved = self
+                .module_key_in(module, owner, depth.saturating_add(1))
+                .and_then(|owner| {
+                    self.resolve_bound_type(
+                        &owner,
+                        tail,
+                        depth.saturating_add(1),
+                    )
+                });
+            return Some(resolved.unwrap_or_else(|| tail.clone()));
         }
         if declares(unit, name) {
             return Some(name.to_owned());
