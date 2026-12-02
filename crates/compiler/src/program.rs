@@ -1018,10 +1018,8 @@ impl Program {
                 depth.saturating_add(1),
             );
         }
-        let target =
-            self.find_module_alias(base, first, depth.saturating_add(1))?;
         let resolved =
-            self.module_key_in(base, &target, depth.saturating_add(1))?;
+            self.find_module_alias(base, first, depth.saturating_add(1))?;
         self.resolve_module(&resolved, rest, depth.saturating_add(1))
     }
 
@@ -1033,13 +1031,14 @@ impl Program {
         module: &str,
         name: &str,
         depth: usize,
-    ) -> Option<Vec<String>> {
+    ) -> Option<String> {
         if depth > 16 {
             return None;
         }
         let unit = self.units.get(module)?;
         if let Some(target) = unit.imports.get(name) {
-            return Some(target.clone());
+            // The target is relative to the module that declares the alias.
+            return self.module_key_in(module, target, depth.saturating_add(1));
         }
         for glob in &unit.globs {
             let Some(owner) =
