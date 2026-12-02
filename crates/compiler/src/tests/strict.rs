@@ -2422,3 +2422,46 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     assert!(error.contains("widget.rs:"), "{error}");
     assert!(error.contains("`?`"), "{error}");
 }
+
+#[test]
+fn strict_rejects_a_question_mark_in_a_value_match_scrutinee() {
+    let handler = r#"
+fn read(_ctx: &Context) -> Result<i64> { return Ok(1); }
+
+fn value(ctx: &Context) -> Result<i64> {
+    let n = match read(ctx)? {
+        _ => 7,
+    };
+    Ok(n)
+}
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let value = value(ctx)?;
+    Ok(vec![Op::log(value.to_string())])
+}
+"#;
+    let error = compile_strict(handler, &[]).expect_err("scrutinee escape");
+    assert!(error.contains("widget.rs:"), "{error}");
+    assert!(error.contains("used as a value"), "{error}");
+}
+
+#[test]
+fn strict_rejects_a_question_mark_in_a_value_match_receiver() {
+    let handler = r#"
+fn value(ctx: &Context) -> Result<String> {
+    let text = match true {
+        true => ctx.read_file("missing")?.trim().to_owned(),
+        false => String::new(),
+    };
+    Ok(text)
+}
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let value = value(ctx)?;
+    Ok(vec![Op::log(value)])
+}
+"#;
+    let error = compile_strict(handler, &[]).expect_err("receiver escape");
+    assert!(error.contains("widget.rs:"), "{error}");
+    assert!(error.contains("used as a value"), "{error}");
+}

@@ -259,9 +259,7 @@ impl<'a> Emitter<'a> {
             Expr::Match(item) => {
                 if self.helper_result || self.helper_pair {
                     let mut escape = Escape::default();
-                    for arm in &item.arms {
-                        escape.expr(&arm.body);
-                    }
+                    escape.match_value(item);
                     if let Some(span) = escape.span {
                         return Err(Error::at(
                             span,
@@ -2159,6 +2157,19 @@ struct Escape {
 }
 
 impl Escape {
+    /// A value-position match lowers to a function, so any `?` in the
+    /// scrutinee, a guard, or an arm would leave that function instead of the
+    /// helper.
+    fn match_value(&mut self, item: &syn::ExprMatch) {
+        self.expr(&item.expr);
+        for arm in &item.arms {
+            if let Pat::Guard(guard) = &arm.pat {
+                self.expr(&guard.guard);
+            }
+            self.expr(&arm.body);
+        }
+    }
+
     fn expr(&mut self, expr: &Expr) {
         if self.span.is_some() {
             return;
@@ -2204,22 +2215,47 @@ impl Escape {
             }
             Expr::Unary(item) => self.expr(&item.expr),
             Expr::Call(item) => {
+                self.expr(&item.func);
                 for argument in &item.args {
                     self.expr(argument);
                 }
             }
             Expr::MethodCall(item) => {
+                self.expr(&item.receiver);
                 for argument in &item.args {
                     self.expr(argument);
                 }
             }
+            Expr::Field(item) => self.expr(&item.base),
+            Expr::Index(item) => {
+                self.expr(&item.expr);
+                self.expr(&item.index);
+            }
+            Expr::Reference(item) => self.expr(&item.expr),
+            Expr::Cast(item) => self.expr(&item.expr),
+            Expr::Range(item) => {
+                if let Some(start) = &item.start {
+                    self.expr(start);
+                }
+                if let Some(end) = &item.end {
+                    self.expr(end);
+                }
+            }
+            Expr::Repeat(item) => {
+                self.expr(&item.expr);
+                self.expr(&item.len);
+            }
             Expr::Assign(item) => {
+                self.expr(&item.left);
                 self.expr(&item.right);
             }
             Expr::Let(item) => self.expr(&item.expr),
             Expr::Struct(item) => {
                 for field in &item.fields {
                     self.expr(&field.expr);
+                }
+                if let Some(rest) = &item.rest {
+                    self.expr(rest);
                 }
             }
             Expr::Tuple(item) => {
