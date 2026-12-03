@@ -12,6 +12,7 @@ mod macros;
 mod methods;
 mod native;
 mod ops;
+mod report;
 mod state;
 mod statements;
 mod strict;
