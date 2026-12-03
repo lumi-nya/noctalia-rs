@@ -205,9 +205,6 @@ fn classify_method(name: &str) -> Option<&'static str> {
         "set_op_sink" | "take_pending_ops" => {
             Some("the helper op sink has no API 57 member")
         }
-        "sleep" | "park" | "yield_now" => {
-            Some("thread scheduling has no API 57 member")
-        }
         _ => None,
     }
 }
@@ -226,15 +223,19 @@ fn classify_macro(name: &str) -> Option<&'static str> {
     }
 }
 
+/// A bound name and the source position where the binding appears.
+type Bindings = Vec<(String, (usize, usize))>;
+
 struct Scanner<'p, 'm> {
     program: &'p Program,
     module: &'m str,
     findings: Vec<Finding>,
     callees: Vec<(String, &'p ItemFn)>,
-    /// Names bound by parameters or `let` in the scanned function. A call to
-    /// one of these names is a local value, never the crate function of the
-    /// same name.
-    bound: BTreeSet<String>,
+    /// Values bound by parameters or `let`, with their source position. A call
+    /// to a bare name that is already bound is a local value, never the crate
+    /// function of the same name. A qualified path such as `work::tick` is a
+    /// module path even when `work` is also a local value.
+    bound: Bindings,
 }
 
 impl<'p, 'm> Scanner<'p, 'm> {
@@ -260,9 +261,13 @@ impl<'p, 'm> Scanner<'p, 'm> {
 
     fn call(&mut self, call: &syn::ExprCall) {
         if let Some(segments) = Self::call_path(&call.func) {
-            let locally_bound = segments
-                .first()
-                .is_some_and(|name| self.bound.contains(name));
+            let start = call.span().start();
+            let locally_bound = segments.len() == 1
+                && segments.first().is_some_and(|name| {
+                    self.bound.iter().any(|(bound, position)| {
+                        bound == name && position < &(start.line, start.column)
+                    })
+                });
             if !locally_bound
                 && let Some(resolved) =
                     self.program.resolve(self.module, &segments)
@@ -553,11 +558,14 @@ fn has_raw_pointer(ty: &Type) -> bool {
     }
 }
 
-fn local_bindings(function: &ItemFn) -> BTreeSet<String> {
-    fn pattern(pat: &syn::Pat, out: &mut BTreeSet<String>) {
+fn local_bindings(function: &ItemFn) -> Bindings {
+    use syn::spanned::Spanned as _;
+
+    fn pattern(pat: &syn::Pat, out: &mut Bindings) {
         match pat {
             syn::Pat::Ident(ident) => {
-                let _ = out.insert(ident.ident.to_string());
+                let start = ident.span().start();
+                out.push((ident.ident.to_string(), (start.line, start.column)));
             }
             syn::Pat::Tuple(tuple) => {
                 for element in &tuple.elems {
@@ -590,7 +598,7 @@ fn local_bindings(function: &ItemFn) -> BTreeSet<String> {
         }
     }
 
-    fn block(block: &syn::Block, out: &mut BTreeSet<String>) {
+    fn block(block: &syn::Block, out: &mut Bindings) {
         for statement in &block.stmts {
             match statement {
                 syn::Stmt::Local(local) => {
@@ -605,7 +613,7 @@ fn local_bindings(function: &ItemFn) -> BTreeSet<String> {
         }
     }
 
-    fn block_of(expr: &syn::Expr, out: &mut BTreeSet<String>) {
+    fn block_of(expr: &syn::Expr, out: &mut Bindings) {
         match expr {
             syn::Expr::Block(inner) => block(&inner.block, out),
             syn::Expr::If(item) => {
@@ -635,7 +643,7 @@ fn local_bindings(function: &ItemFn) -> BTreeSet<String> {
         }
     }
 
-    let mut out = BTreeSet::new();
+    let mut out = Vec::new();
     for input in &function.sig.inputs {
         if let syn::FnArg::Typed(typed) = input {
             pattern(&typed.pat, &mut out);

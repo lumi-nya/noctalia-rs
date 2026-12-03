@@ -338,3 +338,63 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     assert_eq!(compiled.native.len(), 1, "{:?}", compiled.native);
     assert_eq!(compiled.native[0].function, "pause");
 }
+
+#[test]
+fn a_user_method_named_sleep_is_not_thread_scheduling() {
+    let handler = r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let text = ctx.config_str("message").unwrap_or_default().into_owned();
+    let _ = text.sleep();
+    Ok(Vec::new())
+}
+"#;
+    let error = strict_compile(handler).expect_err("sleep is not supported");
+    assert!(
+        !error.contains("thread scheduling"),
+        "a user method was mistaken for thread scheduling: {error}"
+    );
+}
+
+#[test]
+fn a_value_binding_does_not_hide_a_module_path() {
+    let handler = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let work = 0;
+    work::tick();
+    Ok(vec![Op::log(work.to_string())])
+}
+"#;
+    let modules = [Module {
+        path: "work",
+        source: "pub(crate) fn tick() { std::thread::sleep(std::time::Duration::from_millis(1)); }\n",
+    }];
+    let error = compile(
+        &source(handler),
+        &module_options("handler", EntryKind::Widget, &modules),
+    )
+    .expect_err("module path keeps its effect");
+    assert!(
+        error.message.contains("effect `std::thread::sleep`"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_binding_after_a_call_does_not_hide_the_crate_function() {
+    let handler = r#"
+fn tick() -> String {
+    std::thread::sleep(std::time::Duration::from_millis(1));
+    "crate".to_owned()
+}
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let text = tick();
+    let tick = || "local".to_owned();
+    let _ = tick();
+    Ok(vec![Op::log(text)])
+}
+"#;
+    let error =
+        strict_compile(handler).expect_err("earlier call keeps its effect");
+    assert!(error.contains("effect `std::thread::sleep`"), "{error}");
+}
