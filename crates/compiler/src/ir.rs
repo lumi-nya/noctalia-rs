@@ -1874,9 +1874,7 @@ fn host_path(path: &str) -> Option<(&'static str, strict::MemberKind)> {
         "std::time::SystemTime::now" | "SystemTime::now" => {
             Some(("noctalia.nowMs", Handler))
         }
-        "serde_json::from_str" | "serde_json::from_value" => {
-            Some(("noctalia.json.decode", Handler))
-        }
+        "serde_json::from_str" => Some(("noctalia.json.decode", Handler)),
         "serde_json::to_string" => Some(("noctalia.json.encode", Handler)),
         _ => None,
     };

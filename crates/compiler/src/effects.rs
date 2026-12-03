@@ -68,7 +68,7 @@ pub(crate) fn classify_call(segments: &[String]) -> Effect {
         "std::time::SystemTime::now" => {
             return Effect::Api57("noctalia", "nowMs");
         }
-        "serde_json::from_str" | "serde_json::from_value" => {
+        "serde_json::from_str" => {
             return Effect::Api57("noctalia.json", "decode");
         }
         "serde_json::to_string" => {
@@ -167,6 +167,16 @@ pub(crate) fn classify_call(segments: &[String]) -> Effect {
             Some("ptr") => {
                 return Effect::Native("raw pointers have no Luau value");
             }
+            Some("fs") => {
+                return Effect::Native(
+                    "the host exposes readFile, writeFile, mkdirAll, removeFile, renameFile, fileExists, fileInfo and listDir",
+                );
+            }
+            Some("env") => {
+                return Effect::Native(
+                    "the host exposes getenv and the plugin directory members",
+                );
+            }
             _ => {}
         },
         "tokio" | "async_std" => {
@@ -198,7 +208,6 @@ fn classify_method(name: &str) -> Option<&'static str> {
         "sleep" | "park" | "yield_now" => {
             Some("thread scheduling has no API 57 member")
         }
-        "parts" => Some("Context::Parts has no API 57 value"),
         _ => None,
     }
 }
@@ -222,6 +231,10 @@ struct Scanner<'p, 'm> {
     module: &'m str,
     findings: Vec<Finding>,
     callees: Vec<(String, &'p ItemFn)>,
+    /// Names bound by parameters or `let` in the scanned function. A call to
+    /// one of these names is a local value, never the crate function of the
+    /// same name.
+    bound: BTreeSet<String>,
 }
 
 impl<'p, 'm> Scanner<'p, 'm> {
@@ -247,42 +260,37 @@ impl<'p, 'm> Scanner<'p, 'm> {
 
     fn call(&mut self, call: &syn::ExprCall) {
         if let Some(segments) = Self::call_path(&call.func) {
-            match classify_call(&segments) {
-                Effect::Native(reason) => {
-                    if let Some(resolved) =
-                        self.program.resolve(self.module, &segments)
-                    {
-                        self.callees
-                            .push((resolved.module.clone(), resolved.function));
-                    } else {
-                        self.findings.push(Finding {
-                            span: call.span(),
-                            reason: format!(
-                                "effect `{}` has no API 57 mapping: {reason}",
-                                segments.join("::")
-                            ),
-                        });
+            let locally_bound = segments
+                .first()
+                .is_some_and(|name| self.bound.contains(name));
+            if !locally_bound
+                && let Some(resolved) =
+                    self.program.resolve(self.module, &segments)
+            {
+                self.callees
+                    .push((resolved.module.clone(), resolved.function));
+            } else if !locally_bound {
+                match classify_call(&segments) {
+                    Effect::Native(reason) => self.findings.push(Finding {
+                        span: call.span(),
+                        reason: format!(
+                            "effect `{}` has no API 57 mapping: {reason}",
+                            segments.join("::")
+                        ),
+                    }),
+                    Effect::Api57(root, member) => {
+                        let path = [member.to_owned()];
+                        if strict::member(root, &path).is_none() {
+                            self.findings.push(Finding {
+                                span: call.span(),
+                                reason: format!(
+                                    "effect `{}` maps to missing API 57 member `{root}.{member}`",
+                                    segments.join("::")
+                                ),
+                            });
+                        }
                     }
-                }
-                Effect::Api57(root, member) => {
-                    let path = [member.to_owned()];
-                    if strict::member(root, &path).is_none() {
-                        self.findings.push(Finding {
-                            span: call.span(),
-                            reason: format!(
-                                "effect `{}` maps to missing API 57 member `{root}.{member}`",
-                                segments.join("::")
-                            ),
-                        });
-                    }
-                }
-                Effect::Pure => {
-                    if let Some(resolved) =
-                        self.program.resolve(self.module, &segments)
-                    {
-                        self.callees
-                            .push((resolved.module.clone(), resolved.function));
-                    }
+                    Effect::Pure => {}
                 }
             }
         }
@@ -545,6 +553,98 @@ fn has_raw_pointer(ty: &Type) -> bool {
     }
 }
 
+fn local_bindings(function: &ItemFn) -> BTreeSet<String> {
+    fn pattern(pat: &syn::Pat, out: &mut BTreeSet<String>) {
+        match pat {
+            syn::Pat::Ident(ident) => {
+                let _ = out.insert(ident.ident.to_string());
+            }
+            syn::Pat::Tuple(tuple) => {
+                for element in &tuple.elems {
+                    pattern(element, out);
+                }
+            }
+            syn::Pat::TupleStruct(tuple) => {
+                for element in &tuple.elems {
+                    pattern(element, out);
+                }
+            }
+            syn::Pat::Struct(item) => {
+                for field in &item.fields {
+                    pattern(&field.pat, out);
+                }
+            }
+            syn::Pat::Reference(reference) => pattern(&reference.pat, out),
+            syn::Pat::Slice(slice) => {
+                for element in &slice.elems {
+                    pattern(element, out);
+                }
+            }
+            syn::Pat::Type(typed) => pattern(&typed.pat, out),
+            syn::Pat::Or(item) => {
+                for case in &item.cases {
+                    pattern(case, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn block(block: &syn::Block, out: &mut BTreeSet<String>) {
+        for statement in &block.stmts {
+            match statement {
+                syn::Stmt::Local(local) => {
+                    pattern(&local.pat, out);
+                    if let Some(init) = &local.init {
+                        block_of(&init.expr, out);
+                    }
+                }
+                syn::Stmt::Expr(expr, _) => block_of(expr, out),
+                _ => {}
+            }
+        }
+    }
+
+    fn block_of(expr: &syn::Expr, out: &mut BTreeSet<String>) {
+        match expr {
+            syn::Expr::Block(inner) => block(&inner.block, out),
+            syn::Expr::If(item) => {
+                block(&item.then_branch, out);
+                if let Some((_, other)) = &item.else_branch {
+                    block_of(other, out);
+                }
+            }
+            syn::Expr::Match(item) => {
+                for arm in &item.arms {
+                    block_of(&arm.body, out);
+                }
+            }
+            syn::Expr::ForLoop(item) => {
+                pattern(&item.pat, out);
+                block(&item.body, out);
+            }
+            syn::Expr::While(item) => block(&item.body, out),
+            syn::Expr::Loop(item) => block(&item.body, out),
+            syn::Expr::Closure(closure) => {
+                for input in &closure.inputs {
+                    pattern(input, out);
+                }
+                block_of(&closure.body, out);
+            }
+            _ => {}
+        }
+    }
+
+    let mut out = BTreeSet::new();
+    for input in &function.sig.inputs {
+        if let syn::FnArg::Typed(typed) = input {
+            pattern(&typed.pat, &mut out);
+        }
+    }
+    block(&function.block, &mut out);
+    out
+}
+
 struct Analysis<'a> {
     findings: Vec<Finding>,
     callees: Vec<(String, &'a ItemFn)>,
@@ -560,6 +660,7 @@ fn analyze<'p>(
         module,
         findings: Vec::new(),
         callees: Vec::new(),
+        bound: local_bindings(function),
     };
     scanner.signature(function);
     scanner.block(&function.block);
@@ -567,6 +668,15 @@ fn analyze<'p>(
         findings: scanner.findings,
         callees: scanner.callees,
     }
+}
+
+/// Whether the function already crosses into the helper because the author
+/// marked it `#[native]`.
+fn forced_native_function(function: &ItemFn) -> bool {
+    function
+        .attrs
+        .iter()
+        .any(|attr| attr.path().is_ident("native"))
 }
 
 /// Walks the functions reachable from the handler.
@@ -612,6 +722,9 @@ pub(crate) fn classify_program<'a>(
             continue;
         }
         first = false;
+        if forced_native_function(function) {
+            continue;
+        }
         work.extend(analysis.callees);
     }
     (findings, boundaries)

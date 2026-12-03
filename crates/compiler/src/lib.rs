@@ -387,7 +387,7 @@ pub fn compile(source: &str, options: &Options<'_>) -> Result<Compiled, Error> {
     );
     if let Some((module, finding)) = findings.first() {
         let mut error = Error::at(finding.span, finding.reason.clone());
-        if module != &handler.module {
+        if module != options.module {
             error = error.with_file(module);
         }
         return Err(error);

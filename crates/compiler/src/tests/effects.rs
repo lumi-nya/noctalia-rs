@@ -258,3 +258,83 @@ fn strict_emit_and_typed_ir_agree_on_mapped_and_native_effects() {
         "IR rejects read_link"
     );
 }
+
+#[test]
+fn an_unmapped_file_operation_is_named_by_the_effect_pass() {
+    let handler = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let _ = std::fs::read_link("x");
+    Ok(Vec::new())
+}
+"#;
+    let error = strict_compile(handler).expect_err("unmapped file effect");
+    assert!(
+        error.contains("effect `std::fs::read_link` has no API 57 mapping"),
+        "{error}"
+    );
+    assert!(error.contains("readFile"), "{error}");
+}
+
+#[test]
+fn a_local_binding_is_not_followed_as_a_crate_function() {
+    let handler = r#"
+fn tick() -> String {
+    std::thread::sleep(std::time::Duration::from_millis(1));
+    "crate".to_owned()
+}
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let tick = || "local".to_owned();
+    let text = tick();
+    Ok(vec![Op::log(text)])
+}
+"#;
+    strict_compile(handler)
+        .expect("the local closure shadows the crate function");
+}
+
+#[test]
+fn a_user_method_named_parts_is_not_the_context_parts_type() {
+    let handler = r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let text = ctx.config_str("message").unwrap_or_default().into_owned();
+    let _ = text.parts();
+    Ok(Vec::new())
+}
+"#;
+    let error = strict_compile(handler).expect_err("parts is not supported");
+    assert!(
+        !error.contains("Context::Parts"),
+        "a user method was mistaken for Context::Parts: {error}"
+    );
+}
+
+#[test]
+fn an_explicit_native_helper_does_not_pull_in_its_callees() {
+    let handler = r#"
+#[native]
+fn pause() {
+    inner();
+}
+
+fn inner() {
+    std::thread::sleep(std::time::Duration::from_millis(1));
+}
+
+fn tick() {
+    pause();
+}
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    tick();
+    Ok(vec![Op::log("ok")])
+}
+"#;
+    let compiled = compile(
+        &source(handler),
+        &native_options("handler", EntryKind::Widget),
+    )
+    .expect("auto compiles");
+    assert_eq!(compiled.native.len(), 1, "{:?}", compiled.native);
+    assert_eq!(compiled.native[0].function, "pause");
+}
