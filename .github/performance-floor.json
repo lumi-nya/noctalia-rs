@@ -243,16 +243,16 @@
       "updatedAt": "2026-11-23T21:12:02.373Z"
     },
     "service_update_luau": {
-      "sha": "b5560588e78b7ca74038e79dc0537cda8158bda7",
+      "sha": "d3b84ef0da2767dfd012472b5c1399aad9f9c6a4",
       "method": 1,
-      "medianMs": 0.0103675,
-      "worstMedianMs": 0.01064,
-      "p95Ms": 0.012682,
-      "worstP95Ms": 0.014357,
-      "p99Ms": 0.021164,
-      "worstP99Ms": 0.022889,
+      "medianMs": 0.008553,
+      "worstMedianMs": 0.008943000000000001,
+      "p95Ms": 0.011807999999999999,
+      "worstP95Ms": 0.01331,
+      "p99Ms": 0.023264999999999997,
+      "worstP99Ms": 0.029724,
       "budgetMs": 10,
-      "updatedAt": "2026-12-03T00:06:32.619Z"
+      "updatedAt": "2026-12-03T04:51:18.056Z"
     },
     "service_update_rust": {
       "sha": "87b385b19cc8710e126ad523623298d63778b80e",
@@ -315,16 +315,16 @@
       "updatedAt": "2026-11-26T22:35:24.495Z"
     },
     "plugin_vietnamese_lunar_calendar_luau": {
-      "sha": "35639bbaf977de75cf0b59b9f238ea3eba195dd1",
+      "sha": "d3b84ef0da2767dfd012472b5c1399aad9f9c6a4",
       "method": 1,
-      "medianMs": 6.7214545,
-      "worstMedianMs": 6.7364745,
-      "p95Ms": 6.832580000000001,
-      "worstP95Ms": 6.962913,
-      "p99Ms": 6.985286,
-      "worstP99Ms": 8.119793000000001,
+      "medianMs": 6.7273755,
+      "worstMedianMs": 6.751765,
+      "p95Ms": 6.8077179999999995,
+      "worstP95Ms": 6.830392,
+      "p99Ms": 6.839785,
+      "worstP99Ms": 7.326652,
       "budgetMs": 60,
-      "updatedAt": "2026-12-03T02:08:42.952Z"
+      "updatedAt": "2026-12-03T04:51:18.056Z"
     },
     "plugin_vietnamese_lunar_calendar_rust": {
       "sha": "35639bbaf977de75cf0b59b9f238ea3eba195dd1",
@@ -339,16 +339,16 @@
       "updatedAt": "2026-12-03T02:08:42.952Z"
     },
     "plugin_als_brightness_luau": {
-      "sha": "2c9675037cf690ebe8019d10a226b3f3b5115e97",
+      "sha": "d3b84ef0da2767dfd012472b5c1399aad9f9c6a4",
       "method": 1,
-      "medianMs": 0.160889,
-      "worstMedianMs": 0.1631275,
-      "p95Ms": 0.167319,
-      "worstP95Ms": 0.17959799999999998,
-      "p99Ms": 0.17346899999999998,
-      "worstP99Ms": 0.19756400000000002,
+      "medianMs": 0.1865655,
+      "worstMedianMs": 0.1900155,
+      "p95Ms": 0.198298,
+      "worstP95Ms": 0.212119,
+      "p99Ms": 0.204598,
+      "worstP99Ms": 0.250167,
       "budgetMs": 2,
-      "updatedAt": "2026-12-01T16:50:50.355Z"
+      "updatedAt": "2026-12-03T04:51:18.056Z"
     },
     "plugin_als_brightness_rust": {
       "sha": "61a3f6fc400b9670dd647a41f2e895e19d7e52ff",
