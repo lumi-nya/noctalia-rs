@@ -4,6 +4,7 @@ mod emit;
 mod error;
 mod events;
 pub mod frontend;
+pub mod ir;
 mod program;
 pub mod strict;
 
