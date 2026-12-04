@@ -633,6 +633,7 @@ impl<'a> Emitter<'a> {
         self.uses_source |= body.uses_source;
         self.uses_native |= body.uses_native;
         self.uses_native_context |= body.uses_native_context;
+        self.native_calls = self.native_calls.saturating_add(body.native_calls);
         self.uses_config_table |= body.uses_config_table;
         self.uses_translations_table |= body.uses_translations_table;
         self.uses_unpack |= body.uses_unpack;

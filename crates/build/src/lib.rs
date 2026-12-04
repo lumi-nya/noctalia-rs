@@ -1097,7 +1097,11 @@ fn entry_expression(
         let _ = write!(expression, ".with_luau({constant})");
     } else {
         if context.write_report {
-            context.report.push_uncompiled(id, context.source, script)?;
+            context.report.push_uncompiled(
+                id,
+                context.source,
+                script.unwrap_or(id),
+            )?;
         }
     }
     Ok(expression)
@@ -2283,6 +2287,27 @@ mod tests {
             .and_then(|entries| entries.first())
             .expect("one entry")
     }
+    #[test]
+    fn boundary_report_measures_an_entry_without_an_override()
+    -> Result<(), BoxError> {
+        let manifest = "id = \"me/test\"\nname = \"Test\"\ncompile = \"off\"\n\n[[widget]]\nid = \"widget\"\n";
+        let (manifest, dir) = compile_fixture(
+            "report-default-script",
+            manifest,
+            COMPILED_HANDLER,
+        )?;
+        fs::write(dir.join("widget.luau"), "return {}\n")?;
+        generate_with_report(&manifest, &dir, None, true)?;
+        let report = boundary_report(&dir)?;
+        fs::remove_dir_all(&dir)?;
+
+        assert_eq!(
+            first_entry(&report).get("generated_bytes"),
+            Some(&serde_json::json!(10))
+        );
+        Ok(())
+    }
+
     #[test]
     fn generate_without_report_opt_in_skips_the_file() -> Result<(), BoxError> {
         let (manifest, dir) = compile_fixture(

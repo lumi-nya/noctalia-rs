@@ -97,3 +97,51 @@ fn report_tracks_the_final_script_after_native_discovery() {
         compiled.report.helper_calls_per_event
     );
 }
+
+#[test]
+fn report_counts_definitions_not_their_text() {
+    let handler = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    Ok(vec![Op::log("local function fake()")])
+}
+"#;
+    let compiled =
+        compile(&source(handler), &options("handler", EntryKind::Service))
+            .expect("compiles");
+
+    let bodies = compiled.source.matches("local function body_").count();
+    assert_eq!(
+        compiled.report.compiled_functions, bodies,
+        "{:?}",
+        compiled.report
+    );
+}
+
+#[test]
+fn strict_report_measures_the_optimized_script() {
+    let handler = r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let doubled = 1 + 1;
+    Ok(vec![Op::log(format!("{doubled} {}", ctx.config_str("message").unwrap_or_default()))])
+}
+"#;
+    let compiled = compile(
+        &source(handler),
+        &strict_options(
+            "handler",
+            EntryKind::Service,
+            crate::StrictOptions {
+                config: "local CONFIG = {}\n",
+                translations: "local LANGUAGES = {}\nlocal TRANSLATIONS = {}\n",
+                assets: &[],
+            },
+        ),
+    )
+    .expect("strict compiles");
+
+    assert_eq!(
+        compiled.report.generated_bytes,
+        compiled.source.len(),
+        "report must measure the script that ships"
+    );
+}

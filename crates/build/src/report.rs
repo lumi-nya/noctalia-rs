@@ -43,15 +43,15 @@ impl BuildReport {
     }
 
     /// Records an entry that runs a hand-written Luau script or stays native
-    /// because the compile mode is `off`.
+    /// because the compile mode is `off`. `script` is the script name the build
+    /// resolved, so an entry without an `entry` override measures its own file.
     pub(crate) fn push_uncompiled(
         &mut self,
         id: &str,
         source: &Path,
-        script: Option<&str>,
+        script: &str,
     ) -> Result<(), BoxError> {
-        let bytes = script
-            .and_then(|name| fs::read(source.join(format!("{name}.luau"))).ok())
+        let bytes = fs::read(source.join(format!("{script}.luau")))
             .map_or(0, |data| data.len());
         self.entries.push(json!({
             "id": id,

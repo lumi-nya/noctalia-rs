@@ -1202,22 +1202,23 @@ fn compile_once(
     let compiled_functions: usize = bodies
         .iter()
         .filter(|slot| !slot.body.is_empty)
-        .map(|slot| 1 + slot.body.source.matches("local function ").count())
+        .map(|slot| 1 + report::function_definitions(&slot.body.source))
         .sum();
+    let source = if options.strict.is_some() {
+        optimize_strict_source(&out)
+    } else {
+        out
+    };
     let boundary = report::BoundaryReport::new(
         compiled_functions,
         natives.len(),
         helper_calls_per_event,
-        out.len(),
+        source.len(),
     );
 
     Ok((
         Compiled {
-            source: if options.strict.is_some() {
-                optimize_strict_source(&out)
-            } else {
-                out
-            },
+            source,
             events: positive,
             report: boundary,
             native: natives.values().cloned().collect(),

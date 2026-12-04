@@ -37,3 +37,17 @@ impl BoundaryReport {
         }
     }
 }
+
+/// Counts Luau function definitions in emitted body source.
+///
+/// A definition owns its line, so text that merely mentions one stays out of
+/// the count.
+pub(crate) fn function_definitions(source: &str) -> usize {
+    source
+        .lines()
+        .filter(|line| {
+            line.trim_start().starts_with("local function ")
+                && line.trim_end().ends_with(')')
+        })
+        .count()
+}

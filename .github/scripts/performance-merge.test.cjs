@@ -209,6 +209,8 @@ test('boundary metrics survive the shard merge into the PR report', () => {
     assert.equal(merge(root, out), 4)
     const merged = JSON.parse(fs.readFileSync(path.join(out, `${HEAD}.json`), 'utf8'))
     assert.deepEqual(merged.boundary, boundary)
+    const base = JSON.parse(fs.readFileSync(path.join(out, `${BASE}.json`), 'utf8'))
+    assert.equal(base.boundary, undefined)
     perf.report({ dir: out, floor: path.join(out, 'floor.json'), out: path.join(out, 'comment.md'), result: path.join(out, 'result.txt') })
     assert.match(fs.readFileSync(path.join(out, 'comment.md'), 'utf8'), /### Boundary metrics/)
   } finally {

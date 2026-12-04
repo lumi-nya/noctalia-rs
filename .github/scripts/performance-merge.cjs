@@ -100,7 +100,9 @@ function merge(input, output) {
       os: baseline.os,
       cpu: baseline.cpu,
       results: [...results.values()].sort((left, right) => left.name.localeCompare(right.name)),
-      boundary: baseline.boundary ?? [],
+      ...(sha === meta.headSha && baseline.boundary
+        ? { boundary: baseline.boundary }
+        : {}),
     }
     validateReport(merged, sha)
     fs.writeFileSync(path.join(output, `${sha}.json`), JSON.stringify(merged))
