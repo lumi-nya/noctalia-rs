@@ -45,8 +45,8 @@ impl BuildReport {
     }
 
     /// Records an entry that runs a hand-written Luau script or stays native
-    /// because the compile mode is `off`. `script` is the script name the build
-    /// resolved and already validated, so an entry without an `entry` override
+    /// because the compile mode is `off`. `script` is the file name staging
+    /// copies, already validated, so an entry without an `entry` override
     /// measures its own file. Only the length is read, never the contents.
     pub(crate) fn push_uncompiled(
         &mut self,
@@ -57,7 +57,7 @@ impl BuildReport {
         let bytes = if script.is_empty() {
             0
         } else {
-            fs::metadata(source.join(format!("{script}.luau")))
+            fs::metadata(source.join(script))
                 .map_or(0, |meta| usize::try_from(meta.len()).unwrap_or(0))
         };
         self.entries.push(json!({

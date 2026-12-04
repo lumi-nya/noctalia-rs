@@ -125,6 +125,15 @@ fn watch_tree(dir: &Path) -> Result<(), BoxError> {
     Ok(())
 }
 
+/// The file staging copies for an entry script, with one `.luau` suffix.
+fn script_file(name: &str) -> String {
+    if name.to_ascii_lowercase().ends_with(".luau") {
+        name.to_owned()
+    } else {
+        format!("{name}.luau")
+    }
+}
+
 fn write_if_changed(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if fs::read(path).is_ok_and(|existing| existing.as_slice() == bytes) {
         return Ok(());
@@ -1101,7 +1110,8 @@ fn entry_expression(
         if context.write_report {
             // The staging copy rejects a path outside the plugin tree, so the
             // report measures only a script the build would stage.
-            let measured = safe_relative_path(script.unwrap_or(id), "entry")
+            let file = script_file(script.unwrap_or(id));
+            let measured = safe_relative_path(&file, "entry")
                 .map(|path| path.to_string_lossy().into_owned())
                 .unwrap_or_default();
             context
@@ -1869,11 +1879,7 @@ fn declared_luau_sources(root: &toml::Table) -> Result<Vec<String>, BoxError> {
                 .map(|value| text(value, "entry"))
                 .transpose()?
                 .unwrap_or(id);
-            let name = if name.to_ascii_lowercase().ends_with(".luau") {
-                name.to_owned()
-            } else {
-                format!("{name}.luau")
-            };
+            let name = script_file(name);
             if !sources.contains(&name) {
                 sources.push(name);
             }
@@ -2292,6 +2298,24 @@ mod tests {
             .and_then(|entries| entries.first())
             .expect("one entry")
     }
+    #[test]
+    fn boundary_report_measures_the_file_staging_copies() -> Result<(), BoxError>
+    {
+        let manifest = "id = \"me/test\"\nname = \"Test\"\ncompile = \"off\"\n\n[[widget]]\nid = \"widget.luau\"\n";
+        let (manifest, dir) =
+            compile_fixture("report-slash-script", manifest, COMPILED_HANDLER)?;
+        fs::write(dir.join("widget.luau"), "return {}\n")?;
+        generate_with_report(&manifest, &dir, None, true)?;
+        let report = boundary_report(&dir)?;
+        fs::remove_dir_all(&dir)?;
+
+        assert_eq!(
+            first_entry(&report).get("generated_bytes"),
+            Some(&serde_json::json!(10))
+        );
+        Ok(())
+    }
+
     #[test]
     fn a_build_without_reporting_removes_the_previous_report()
     -> Result<(), BoxError> {
