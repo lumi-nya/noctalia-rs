@@ -145,3 +145,40 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
         "report must measure the script that ships"
     );
 }
+
+#[test]
+fn strict_report_counts_helper_definitions() {
+    let handler = r#"
+fn double(value: i64) -> i64 {
+    value * 2
+}
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    Ok(vec![Op::log(format!("{}", double(2)))])
+}
+"#;
+    let compiled = compile(
+        &source(handler),
+        &strict_options(
+            "handler",
+            EntryKind::Service,
+            crate::StrictOptions {
+                config: "local CONFIG = {}\n",
+                translations: "local LANGUAGES = {}\nlocal TRANSLATIONS = {}\n",
+                assets: &[],
+            },
+        ),
+    )
+    .expect("strict compiles");
+
+    let bodies = compiled.source.matches("local function body_").count();
+    let helpers = compiled.source.matches(" = function(").count();
+    assert_eq!(
+        compiled.report.compiled_functions,
+        bodies + helpers,
+        "{:?}\n{}",
+        compiled.report,
+        compiled.source
+    );
+    assert!(helpers > 0, "{}", compiled.source);
+}
