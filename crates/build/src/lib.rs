@@ -65,6 +65,7 @@ struct FileContext<'a> {
     out_dir: &'a Path,
     root: &'a toml::Table,
     mode: CompileMode,
+    compiled_scripts: &'a std::collections::BTreeSet<String>,
 }
 
 struct CompileContext<'a> {
@@ -79,6 +80,7 @@ struct CompileContext<'a> {
     warnings: &'a mut Vec<String>,
     report: &'a mut report::BuildReport,
     write_report: bool,
+    compiled_scripts: &'a mut std::collections::BTreeSet<String>,
     natives: &'a mut std::collections::BTreeMap<String, compiler::NativeFn>,
 }
 
@@ -249,6 +251,7 @@ fn generate_with_report(
     let plugin_settings = setting_keys(root.get("setting"));
     let mut constants = String::new();
     let mut natives = std::collections::BTreeMap::new();
+    let mut compiled_scripts = std::collections::BTreeSet::new();
     write_entries(
         &mut generated.body,
         root,
@@ -265,6 +268,7 @@ fn generate_with_report(
             natives: &mut natives,
             report: &mut boundary,
             write_report,
+            compiled_scripts: &mut compiled_scripts,
         },
     )
     .map_err(|error| format!("entries: {error}"))?;
@@ -287,6 +291,7 @@ fn generate_with_report(
             out_dir,
             root,
             mode,
+            compiled_scripts: &compiled_scripts,
         };
         write_files(&mut context).map_err(|error| format!("files: {error}"))?;
     }
@@ -1626,6 +1631,7 @@ fn compile_entry(
         fs::create_dir_all(parent)?;
     }
     write_if_changed(&target, compiled.source.as_bytes())?;
+    context.compiled_scripts.insert(name.clone());
 
     if context.write_report {
         context.report.push_compiled(id, &compiled.report);
@@ -1956,6 +1962,12 @@ fn write_luau_sources(
     for name in names {
         let relative = safe_relative_path(name, "luau source")?;
         let key = relative.to_string_lossy().replace('\\', "/");
+        if context.compiled_scripts.contains(&key) {
+            return Err(format!(
+                "luau_sources lists `{key}`, which a compiled entry writes; drop it or the handler"
+            )
+            .into());
+        }
         keys.push(key.clone());
         let target = context.out_dir.join("luau").join(Path::new(&key));
         if let Some(parent) = target.parent() {
@@ -2298,6 +2310,31 @@ mod tests {
             .and_then(|entries| entries.first())
             .expect("one entry")
     }
+    #[test]
+    fn a_staged_source_cannot_replace_a_compiled_script() -> Result<(), BoxError>
+    {
+        let manifest = "id = \"me/test\"\nname = \"Test\"\nluau_sources = [\"widget.luau\"]\n\n[[widget]]\nid = \"widget\"\nentry = \"widget.luau\"\nhandler = \"handler\"\n";
+        let (manifest, dir) = compile_fixture(
+            "staged-over-compiled",
+            manifest,
+            COMPILED_HANDLER,
+        )?;
+        fs::write(dir.join("widget.luau"), "return {}\n")?;
+        let result = generate_with(&manifest, &dir, None);
+        let generated = fs::read_to_string(dir.join("luau/widget.luau")).ok();
+        fs::remove_dir_all(&dir)?;
+
+        let message = result.expect_err("overlap").to_string();
+        assert!(
+            message.contains("luau_sources lists `widget.luau`"),
+            "{message}"
+        );
+        assert!(
+            generated.is_some_and(|text| text.contains("barWidget.setText"))
+        );
+        Ok(())
+    }
+
     #[test]
     fn boundary_report_measures_the_file_staging_copies() -> Result<(), BoxError>
     {
