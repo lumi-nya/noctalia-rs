@@ -12,6 +12,8 @@ use serde_json::{Map, Value, json};
 
 type BoxError = Box<dyn Error>;
 
+pub(crate) const REPORT_FILE: &str = "noctalia-boundary-report.json";
+
 /// Collects one record per declared entry.
 pub(crate) struct BuildReport {
     mode: &'static str,
@@ -44,15 +46,20 @@ impl BuildReport {
 
     /// Records an entry that runs a hand-written Luau script or stays native
     /// because the compile mode is `off`. `script` is the script name the build
-    /// resolved, so an entry without an `entry` override measures its own file.
+    /// resolved and already validated, so an entry without an `entry` override
+    /// measures its own file. Only the length is read, never the contents.
     pub(crate) fn push_uncompiled(
         &mut self,
         id: &str,
         source: &Path,
         script: &str,
     ) -> Result<(), BoxError> {
-        let bytes = fs::read(source.join(format!("{script}.luau")))
-            .map_or(0, |data| data.len());
+        let bytes = if script.is_empty() {
+            0
+        } else {
+            fs::metadata(source.join(format!("{script}.luau")))
+                .map_or(0, |meta| usize::try_from(meta.len()).unwrap_or(0))
+        };
         self.entries.push(json!({
             "id": id,
             "compiled": false,
@@ -70,11 +77,22 @@ impl BuildReport {
             "mode": self.mode,
             "entries": self.entries,
         });
-        let target = out_dir.join("noctalia-boundary-report.json");
+        let target = out_dir.join(REPORT_FILE);
+        let staging = out_dir.join(format!("{REPORT_FILE}.partial"));
         fs::write(
-            target,
+            &staging,
             format!("{}\n", serde_json::to_string_pretty(&report)?),
         )?;
+        fs::rename(staging, target)?;
+        Ok(())
+    }
+
+    /// Removes a report left behind by an earlier build with reporting on.
+    pub(crate) fn clear(out_dir: &Path) -> Result<(), BoxError> {
+        let target = out_dir.join(REPORT_FILE);
+        if target.exists() {
+            fs::remove_file(target)?;
+        }
         Ok(())
     }
 }

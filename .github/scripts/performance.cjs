@@ -353,10 +353,12 @@ function markdown({ rows, boundary = [], failed }) {
     : 'No ceiling is recorded yet, so workloads without one are compared with main.'
   const boundaryRows = boundary.map((entry) => {
     const calls = Object.entries(entry.helper_calls_per_event)
-      .map(([event, count]) => `${event}:${count}`)
+      .map(([event, count]) => `\`${escapeText(event)}\`: ${count}`)
       .join(', ') || 'none'
-    const parse = entry.parse.ok ? 'ok' : `fail: ${escapeText(entry.parse.error)}`
-    return `| \`${entry.workload}\` | ${entry.compiled_functions} | ${entry.native_functions} | ${calls} | ${entry.compiled_bytes} | ${parse} |`
+    const parse = entry.parse.ok
+      ? 'ok'
+      : `fail: \`${escapeText(entry.parse.error)}\``
+    return `| \`${escapeText(entry.workload)}\` | ${entry.compiled_functions} | ${entry.native_functions} | ${calls} | ${entry.compiled_bytes} | ${parse} |`
   })
   const boundarySection = boundary.length
     ? `

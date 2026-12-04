@@ -330,6 +330,8 @@ fn generate_with_report(
     write_if_changed(&target, out.as_bytes())?;
     if write_report {
         boundary.write(out_dir)?;
+    } else {
+        report::BuildReport::clear(out_dir)?;
     }
     Ok(warnings)
 }
@@ -1097,11 +1099,14 @@ fn entry_expression(
         let _ = write!(expression, ".with_luau({constant})");
     } else {
         if context.write_report {
-            context.report.push_uncompiled(
-                id,
-                context.source,
-                script.unwrap_or(id),
-            )?;
+            // The staging copy rejects a path outside the plugin tree, so the
+            // report measures only a script the build would stage.
+            let measured = safe_relative_path(script.unwrap_or(id), "entry")
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            context
+                .report
+                .push_uncompiled(id, context.source, &measured)?;
         }
     }
     Ok(expression)
@@ -2287,6 +2292,25 @@ mod tests {
             .and_then(|entries| entries.first())
             .expect("one entry")
     }
+    #[test]
+    fn a_build_without_reporting_removes_the_previous_report()
+    -> Result<(), BoxError> {
+        let (manifest, dir) = compile_fixture(
+            "report-cleared",
+            DISCOVERED_MANIFEST,
+            COMPILED_HANDLER,
+        )?;
+        generate_with_report(&manifest, &dir, None, true)?;
+        let written = dir.join("noctalia-boundary-report.json").exists();
+        generate_with(&manifest, &dir, None)?;
+        let cleared = dir.join("noctalia-boundary-report.json").exists();
+        fs::remove_dir_all(&dir)?;
+
+        assert!(written);
+        assert!(!cleared);
+        Ok(())
+    }
+
     #[test]
     fn boundary_report_measures_an_entry_without_an_override()
     -> Result<(), BoxError> {
