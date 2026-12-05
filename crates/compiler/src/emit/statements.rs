@@ -2564,15 +2564,83 @@ impl<'a> Emitter<'a> {
     /// `*guard = value` and `guard.field = value` write the static instead of
     /// the guard copy. Only a static is proven storage, and only the wrappers
     /// whose Luau mapping returns it are stripped.
-    fn guard_place<'e>(&self, expr: &'e Expr) -> Option<&'e Expr> {
-        let mut current = strip_reference(expr);
-        if let Expr::MethodCall(call) = current
-            && matches!(
-                call.method.to_string().as_str(),
-                "unwrap" | "expect" | "unwrap_or_else"
-            )
+    /// A lock static is storage a guard can alias, and only a std lock is
+    /// proven. A crate type that happens to be named `Mutex` is not.
+    fn guard_storage(&self, ty: &Type) -> bool {
+        match static_kind(ty) {
+            StaticKind::Mutex | StaticKind::RwLock => self.lock_type(ty),
+            // A lazy or once static stores its inner value, so accept it only
+            // when that value is a lock.
+            StaticKind::Lazy | StaticKind::OnceLock => {
+                let Type::Path(path) = ty else {
+                    return false;
+                };
+                let Some(segment) = path.path.segments.last() else {
+                    return false;
+                };
+                let syn::PathArguments::AngleBracketed(arguments) =
+                    &segment.arguments
+                else {
+                    return false;
+                };
+                arguments.args.iter().any(|argument| match argument {
+                    syn::GenericArgument::Type(inner) => {
+                        self.guard_storage(inner)
+                    }
+                    _ => false,
+                })
+            }
+            _ => false,
+        }
+    }
+
+    fn lock_type(&self, ty: &Type) -> bool {
+        let Type::Path(path) = ty else {
+            return false;
+        };
+        let Some(last) = path.path.segments.last() else {
+            return false;
+        };
+        let name = last.ident.to_string();
+        match path
+            .path
+            .segments
+            .first()
+            .map(|segment| segment.ident.to_string())
+            .as_deref()
         {
-            current = strip_reference(&call.receiver);
+            Some("std") | Some("core") | Some("alloc") => true,
+            _ => {
+                path.path.segments.len() == 1
+                    && !self.program.has_type(&self.module, &name)
+            }
+        }
+    }
+
+    fn guard_place<'e>(&mut self, expr: &'e Expr) -> Option<&'e Expr> {
+        let mut current = strip_reference(expr);
+        if let Expr::MethodCall(call) = current {
+            match call.method.to_string().as_str() {
+                "unwrap" => {
+                    current = strip_reference(&call.receiver);
+                }
+                "expect" => {
+                    // The message is evaluated even when the lock succeeds.
+                    let argument = call.args.first()?;
+                    self.expr(argument).ok()?;
+                    current = strip_reference(&call.receiver);
+                }
+                "unwrap_or_else" => {
+                    // Poison recovery runs only on the poisoned path, which
+                    // Luau does not have, so accept only a pure recovery.
+                    let argument = call.args.first()?;
+                    if !poison_recovery(argument) {
+                        return None;
+                    }
+                    current = strip_reference(&call.receiver);
+                }
+                _ => {}
+            }
         }
         let mut locked = false;
         while let Expr::MethodCall(call) = current {
@@ -2604,13 +2672,13 @@ impl<'a> Emitter<'a> {
             return self
                 .program
                 .resolve_static(&self.module, std::slice::from_ref(&name))
-                .is_some_and(|(_, item)| guard_storage(&item.ty))
+                .is_some_and(|(_, item)| self.guard_storage(&item.ty))
                 .then_some(current);
         }
         let segments = path_segments(&path.path)?;
         self.program
             .resolve_static(&self.module, &segments)
-            .is_some_and(|(_, item)| guard_storage(&item.ty))
+            .is_some_and(|(_, item)| self.guard_storage(&item.ty))
             .then_some(current)
     }
 
@@ -2758,33 +2826,22 @@ fn pattern_is_none(pattern: &Pat) -> bool {
     }
 }
 
-/// Only a lock-backed static is storage a guard can alias. A user struct with
-/// a method named `borrow_mut` is not.
-fn guard_storage(ty: &Type) -> bool {
-    match static_kind(ty) {
-        StaticKind::Mutex | StaticKind::RwLock => true,
-        // A lazy or once static stores its inner value, so accept it only when
-        // that value is a lock.
-        StaticKind::Lazy | StaticKind::OnceLock => {
-            let Type::Path(path) = ty else {
-                return false;
-            };
-            let Some(segment) = path.path.segments.last() else {
-                return false;
-            };
-            let syn::PathArguments::AngleBracketed(arguments) =
-                &segment.arguments
-            else {
-                return false;
-            };
-            arguments.args.iter().any(|argument| match argument {
-                syn::GenericArgument::Type(inner) => matches!(
-                    static_kind(inner),
-                    StaticKind::Mutex | StaticKind::RwLock
-                ),
-                _ => false,
-            })
-        }
+/// A closure or path that only recovers the guarded value from a poisoned
+/// lock. Anything with another effect cannot be dropped.
+fn poison_recovery(expr: &Expr) -> bool {
+    match strip_reference(expr) {
+        Expr::Closure(closure) => match &*closure.body {
+            Expr::MethodCall(call) => {
+                call.method == "into_inner"
+                    && matches!(strip_reference(&call.receiver), Expr::Path(_))
+            }
+            _ => false,
+        },
+        Expr::Path(path) => path
+            .path
+            .segments
+            .last()
+            .is_some_and(|segment| segment.ident == "into_inner"),
         _ => false,
     }
 }

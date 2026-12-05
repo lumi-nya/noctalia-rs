@@ -633,10 +633,10 @@ intended strict-first contract.
 
 The auto control at `bf14331` was 1,067 / 1,067 entries with 327 / 327 scripts
 parsing. At the landed head it is 1,067 / 1,067 entries with 270 / 270 scripts
-parsing. The 59-entry difference is entries whose assignment place the emitter
-cannot name: they keep the whole-entry bridge instead of emitting a script that
-writes a temporary. `off` is 1,067 / 1,067 entries and no compiler scripts in
-both runs.
+parsing. The difference is 57 scripts and 57 entries, one each: those entries
+have an assignment place the emitter cannot name, so they keep the whole-entry
+bridge instead of emitting a script that writes a temporary. `off` is
+1,067 / 1,067 entries and no compiler scripts in both runs.
 
 The 366-plugin crate scan at `bf14331`: auto builds 357 / 366, off builds
 357 / 366, and whole-plugin strict builds 9 / 366. Eight failures are the

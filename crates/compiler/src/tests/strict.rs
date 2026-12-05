@@ -3046,6 +3046,51 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     );
 }
 
+/// `expect` evaluates its message even when the lock succeeds, so the write
+/// keeps that effect.
+#[test]
+fn strict_keeps_an_expect_message_side_effect() {
+    let handler = r#"
+use std::sync::Mutex;
+static LOCK: Mutex<i64> = Mutex::new(0);
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut n = 0;
+    *LOCK.lock().expect({ n += 1; "poisoned" }) = 5;
+    Ok(vec![Op::log(n.to_string())])
+}
+"#;
+    let output = compile_strict(handler, &[]).expect("compile");
+    let effect = output
+        .lines()
+        .position(|line| line.contains("+= 1"))
+        .expect("message effect");
+    let write = output
+        .lines()
+        .position(|line| line.contains("__static_main__LOCK = 5"))
+        .expect("static write");
+    assert!(effect < write, "{output}");
+}
+
+/// A crate type named `Mutex` is not std lock storage.
+#[test]
+fn strict_rejects_a_crate_defined_mutex_guard() {
+    let handler = r#"
+struct Mutex<T> { value: T }
+impl<T> Mutex<T> {
+    fn lock(&self) -> &T { &self.value }
+}
+struct Status { ready: bool }
+static STATUS: Mutex<Status> = Mutex { value: Status { ready: false } };
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    *STATUS.lock() = Status { ready: true };
+    Ok(vec![Op::log("done")])
+}
+"#;
+    let error = compile_strict(handler, &[]).expect_err("crate mutex");
+    assert!(error.contains("assignment target"), "{error}");
+    assert!(error.contains("widget.rs:"), "{error}");
+}
+
 /// A later argument that lowers statements can change an earlier place, so
 /// the earlier argument is snapshotted before that happens.
 #[test]
