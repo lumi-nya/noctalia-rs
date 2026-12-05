@@ -148,6 +148,10 @@ API 57 prop types. `Props::json("onClick", ui::call(name))` is still accepted,
 so a computed action name or callback id keeps working. `auto` and `off` keep
 the `json!` form.
 
+A plugin that writes `json!({ "gap": 4 })` must build
+`Props::new().int("gap", 4)` instead, and a plugin whose config default is not a
+literal must move the default into the setting declaration in `noctalia.toml`.
+
 In `strict`, `Op::query` is resolved statically. A literal host root and path
 become a direct API 57 call, and the handler's response path receives the result
 envelope through `noctalia.writeFile`. A dynamic root, a dynamic path, or an
@@ -155,9 +159,18 @@ unknown member fails the build with `file:line:column`. `auto` rejects a compile
 `Op::query`, so that function stays native or the entry keeps its bridge. `off`
 skips the compiler.
 
-At 0.4.0 the 1,067-entry community corpus has 316 strict entries with 316/316
-scripts valid, 1,067 auto entries with 332/332 scripts valid, and 1,067 off
-entries. `auto` mixes fully compiled, hybrid, and bridged entries. `strict`
-emits no bridge for any script it translates. [BASELINE.md](../BASELINE.md)
-records the per-stage adoption, the performance table, and the source-change
-classes that still need a plugin edit.
+Strict adoption of the unmodified 1,067-entry community corpus is lower than
+0.4.0. The strict-first API stack requires typed props, literal config keys, the
+option-based JSON model, and the other typed APIs, so source that still uses the
+0.4.0 forms fails with `file:line:column`. The landed head has 139 working
+strict entries: 139 scripts generate and all parse. At `bf14331` the scan
+generated 163 strict scripts, but 18 of those wrote a temporary instead of the
+static and 6 emitted `helper() = value`, which Luau cannot parse, so 163 was not
+163 working entries. The pre-stack head `c9ad4a5` measured 316 strict entries
+with 316 / 316 scripts valid. `auto` and `off` still generate 1,067 / 1,067
+entries. At `bf14331` auto emitted 327 scripts, all parsing. At the landed head
+it emits 270, all parsing, because an entry whose assignment place cannot be
+named keeps the bridge instead of writing a temporary. `off` emits no compiler
+scripts. [BASELINE.md](../BASELINE.md) records the per-layer attribution of the
+drop, the performance table, and the source-change classes that still need a
+plugin edit.
