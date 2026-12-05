@@ -2566,7 +2566,7 @@ impl<'a> Emitter<'a> {
     /// whose Luau mapping returns it are stripped.
     /// A lock static is storage a guard can alias, and only a std lock is
     /// proven. A crate type that happens to be named `Mutex` is not.
-    fn guard_storage(&self, ty: &Type) -> bool {
+    pub(super) fn guard_storage(&self, ty: &Type) -> bool {
         match static_kind(ty) {
             StaticKind::Mutex | StaticKind::RwLock => self.lock_type(ty),
             // A lazy or once static stores its inner value, so accept it only
@@ -2625,9 +2625,18 @@ impl<'a> Emitter<'a> {
                     current = strip_reference(&call.receiver);
                 }
                 "expect" => {
-                    // The message is evaluated even when the lock succeeds.
+                    // A message with an effect would have to run before the
+                    // right side, which this lowering cannot order yet.
                     let argument = call.args.first()?;
-                    self.expr(argument).ok()?;
+                    if !matches!(
+                        strip_reference(argument),
+                        Expr::Lit(ExprLit {
+                            lit: Lit::Str(_),
+                            ..
+                        })
+                    ) {
+                        return None;
+                    }
                     current = strip_reference(&call.receiver);
                 }
                 "unwrap_or_else" => {
@@ -2661,13 +2670,13 @@ impl<'a> Emitter<'a> {
         };
         if let Some(ident) = path.path.get_ident() {
             let name = ident.to_string();
-            if let Some((_, kind)) = self
+            if let Some(local) = self
                 .local_statics
                 .iter()
                 .rev()
                 .find_map(|scope| scope.get(&name))
             {
-                return guard_local_storage(*kind).then_some(current);
+                return local.guard.then_some(current);
             }
             return self
                 .program
@@ -2691,13 +2700,13 @@ impl<'a> Emitter<'a> {
             Expr::Path(path) => {
                 if let Some(ident) = path.path.get_ident() {
                     let name = ident.to_string();
-                    if let Some((lua, _)) = self
+                    if let Some(local) = self
                         .local_statics
                         .iter()
                         .rev()
                         .find_map(|scope| scope.get(&name))
                     {
-                        let lua = lua.clone();
+                        let lua = local.name.clone();
                         *is_local = true;
                         return Ok(lua);
                     }
@@ -2844,18 +2853,6 @@ fn poison_recovery(expr: &Expr) -> bool {
             .is_some_and(|segment| segment.ident == "into_inner"),
         _ => false,
     }
-}
-
-/// A block-local static keeps only its kind, so a lazy or once root is accepted
-/// without inspecting the inner type.
-fn guard_local_storage(kind: StaticKind) -> bool {
-    matches!(
-        kind,
-        StaticKind::Mutex
-            | StaticKind::RwLock
-            | StaticKind::Lazy
-            | StaticKind::OnceLock
-    )
 }
 
 fn strip_reference_pattern(pattern: &Pat) -> &Pat {

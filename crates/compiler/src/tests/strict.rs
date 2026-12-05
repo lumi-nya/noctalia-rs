@@ -3046,11 +3046,12 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     );
 }
 
-/// `expect` evaluates its message even when the lock succeeds, so the write
-/// keeps that effect.
+/// A message with an effect would have to run before the right side, which the
+/// assignment lowering cannot order yet, so the target fails closed. A literal
+/// message is accepted.
 #[test]
-fn strict_keeps_an_expect_message_side_effect() {
-    let handler = r#"
+fn strict_expect_message_effects_fail_closed() {
+    let effect = r#"
 use std::sync::Mutex;
 static LOCK: Mutex<i64> = Mutex::new(0);
 fn handler(_ctx: &Context) -> Result<Vec<Op>> {
@@ -3059,16 +3060,53 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(n.to_string())])
 }
 "#;
-    let output = compile_strict(handler, &[]).expect("compile");
-    let effect = output
-        .lines()
-        .position(|line| line.contains("+= 1"))
-        .expect("message effect");
-    let write = output
-        .lines()
-        .position(|line| line.contains("__static_main__LOCK = 5"))
-        .expect("static write");
-    assert!(effect < write, "{output}");
+    let error = compile_strict(effect, &[]).expect_err("effect message");
+    assert!(error.contains("assignment target"), "{error}");
+
+    let literal = r#"
+use std::sync::Mutex;
+static LOCK: Mutex<i64> = Mutex::new(0);
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    *LOCK.lock().expect("poisoned") = 5;
+    Ok(vec![Op::log("done")])
+}
+"#;
+    let output = compile_strict(literal, &[]).expect("literal message");
+    assert!(output.contains("__static_main__LOCK = 5"), "{output}");
+}
+
+/// A block-local static is guard storage only when its declared type is.
+#[test]
+fn strict_rejects_block_local_guards_without_proven_storage() {
+    let crate_mutex = r#"
+struct Mutex<T> { value: T }
+impl<T> Mutex<T> {
+    fn lock(&self) -> &T { &self.value }
+}
+struct Status { ready: bool }
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    static STATUS: Mutex<Status> = Mutex { value: Status { ready: false } };
+    *STATUS.lock() = Status { ready: true };
+    Ok(vec![Op::log("done")])
+}
+"#;
+    let error = compile_strict(crate_mutex, &[]).expect_err("crate mutex");
+    assert!(error.contains("assignment target"), "{error}");
+
+    let lazy_user = r#"
+use std::sync::LazyLock;
+struct Status { ready: bool }
+impl Status {
+    fn borrow_mut(&mut self) -> &mut bool { &mut self.ready }
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    static STATE: LazyLock<Status> = LazyLock::new(|| Status { ready: false });
+    *STATE.borrow_mut() = true;
+    Ok(vec![Op::log("done")])
+}
+"#;
+    let error = compile_strict(lazy_user, &[]).expect_err("lazy user");
+    assert!(error.contains("assignment target"), "{error}");
 }
 
 /// A crate type named `Mutex` is not std lock storage.

@@ -829,13 +829,13 @@ impl<'a> Emitter<'a> {
         if let Some(segments) = path_segments(&path.path)
             && let Some(name) = segments.last()
         {
-            if let Some((lua, _)) = self
+            if let Some(local) = self
                 .local_statics
                 .iter()
                 .rev()
                 .find_map(|scope| scope.get(name))
             {
-                return Ok((lua.clone(), Ty::VALUE));
+                return Ok((local.name.clone(), Ty::VALUE));
             }
             let resolved = self
                 .program
