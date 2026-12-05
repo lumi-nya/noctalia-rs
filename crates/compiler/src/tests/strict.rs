@@ -2951,6 +2951,82 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     );
 }
 
+/// A field or index on a guard writes the static's table, not the guard copy.
+#[test]
+fn strict_writes_a_guarded_field_and_index() {
+    let handler = r#"
+use std::sync::Mutex;
+struct Status { ready: bool, items: Vec<bool> }
+static LOCK: Mutex<Status> = Mutex::new(Status { ready: false, items: Vec::new() });
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    LOCK.lock().unwrap().ready = true;
+    LOCK.lock().unwrap().items.push(true);
+    Ok(vec![Op::log("done")])
+}
+"#;
+    let output = compile_strict(handler, &[]).expect("compile");
+    assert!(
+        output.contains("__static_main__LOCK.ready = true"),
+        "{output}"
+    );
+}
+
+/// A qualified static path is a declared static, not a local.
+#[test]
+fn strict_writes_a_qualified_static_guard() {
+    let handler = r#"
+use std::sync::Mutex;
+struct Status { ready: bool }
+static LOCK: Mutex<Status> = Mutex::new(Status { ready: false });
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    *crate::LOCK.lock().unwrap() = Status { ready: true };
+    Ok(vec![Op::log("done")])
+}
+"#;
+    let output = compile_strict(handler, &[]).expect("compile");
+    assert!(
+        output.contains("__static_main__LOCK = { ready = true }"),
+        "{output}"
+    );
+}
+
+/// A static declared inside the handler is stored in a block local.
+#[test]
+fn strict_writes_a_block_local_static_guard() {
+    let handler = r#"
+use std::sync::Mutex;
+struct Status { ready: bool }
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    static LOCK: Mutex<Status> = Mutex::new(Status { ready: false });
+    *LOCK.lock().unwrap() = Status { ready: true };
+    Ok(vec![Op::log("done")])
+}
+"#;
+    let output = compile_strict(handler, &[]).expect("compile");
+    assert!(output.contains("__local_"), "{output}");
+    assert!(output.contains("= { ready = true }"), "{output}");
+}
+
+/// A crate method named like a guard does not alias a static, so its result is
+/// not a place the emitter can name.
+#[test]
+fn strict_rejects_a_custom_method_shaped_like_a_guard() {
+    let handler = r#"
+struct Status { ready: bool }
+impl Status {
+    fn borrow_mut(&mut self) -> &mut bool { &mut self.ready }
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut status = Status { ready: false };
+    *status.borrow_mut() = true;
+    Ok(vec![Op::log("done")])
+}
+"#;
+    let error = compile_strict(handler, &[]).expect_err("custom guard");
+    assert!(error.contains("assignment target"), "{error}");
+    assert!(error.contains("widget.rs:"), "{error}");
+}
+
 /// A helper result and a block are values, not places. Assigning through them
 /// fails closed instead of emitting `helper() = value` or writing a temporary.
 #[test]

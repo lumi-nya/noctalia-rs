@@ -2560,6 +2560,56 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
+    /// The storage behind a guard chain such as `MUTEX.lock().unwrap()`, so
+    /// `*guard = value` and `guard.field = value` write the static instead of
+    /// the guard copy. Only a static is proven storage, and only the wrappers
+    /// whose Luau mapping returns it are stripped.
+    fn guard_place<'e>(&self, expr: &'e Expr) -> Option<&'e Expr> {
+        let mut current = strip_reference(expr);
+        if let Expr::MethodCall(call) = current
+            && matches!(
+                call.method.to_string().as_str(),
+                "unwrap" | "expect" | "unwrap_or_else"
+            )
+        {
+            current = strip_reference(&call.receiver);
+        }
+        let mut locked = false;
+        while let Expr::MethodCall(call) = current {
+            match call.method.to_string().as_str() {
+                "lock" | "read" | "write" | "borrow" | "borrow_mut"
+                | "deref" => {
+                    locked = true;
+                    current = strip_reference(&call.receiver);
+                }
+                _ => return None,
+            }
+        }
+        if !locked {
+            return None;
+        }
+        let Expr::Path(path) = current else {
+            return None;
+        };
+        if let Some(ident) = path.path.get_ident() {
+            let name = ident.to_string();
+            let local = self
+                .local_statics
+                .iter()
+                .rev()
+                .any(|scope| scope.contains_key(&name));
+            let global = self
+                .program
+                .resolve_static(&self.module, std::slice::from_ref(&name))
+                .is_some();
+            return (local || global).then_some(current);
+        }
+        let segments = path_segments(&path.path)?;
+        self.program
+            .resolve_static(&self.module, &segments)
+            .map(|_| current)
+    }
+
     pub(super) fn assign_target(
         &mut self,
         expr: &Expr,
@@ -2567,42 +2617,62 @@ impl<'a> Emitter<'a> {
     ) -> Result<String, Error> {
         match expr {
             Expr::Path(path) => {
-                let Some(name) = path.path.get_ident() else {
-                    return Err(Error::at(
-                        expr.span(),
-                        "only assignments to local variables and table fields are supported",
-                    ));
-                };
-                let name = name.to_string();
-                if self.lookup(&name).is_none()
-                    && self
+                if let Some(ident) = path.path.get_ident() {
+                    let name = ident.to_string();
+                    if let Some((lua, _)) = self
+                        .local_statics
+                        .iter()
+                        .rev()
+                        .find_map(|scope| scope.get(&name))
+                    {
+                        let lua = lua.clone();
+                        *is_local = true;
+                        return Ok(lua);
+                    }
+                    if self.lookup(&name).is_some()
+                        || self.containers.contains_key(&name)
+                    {
+                        *is_local = true;
+                        return Ok(self.local_name(&name));
+                    }
+                    let resolved = self
                         .program
                         .resolve_static(
                             &self.module,
                             std::slice::from_ref(&name),
                         )
-                        .is_none()
-                    && !self.containers.contains_key(&name)
-                {
+                        .map(|(module, _)| module);
+                    if let Some(module) = resolved {
+                        let def = self.register_static(&module, &name)?;
+                        return Ok(def.name);
+                    }
                     return Err(Error::at(
                         expr.span(),
                         format!("assignment to undeclared local `{name}`"),
                     ));
                 }
-                let resolved = self
-                    .program
-                    .resolve_static(&self.module, std::slice::from_ref(&name))
-                    .map(|(module, _)| module);
-                if let Some(module) = resolved {
+                let resolved = path_segments(&path.path).and_then(|segments| {
+                    let module = self
+                        .program
+                        .resolve_static(&self.module, &segments)
+                        .map(|(module, _)| module)?;
+                    Some((module, segments.last().cloned().unwrap_or_default()))
+                });
+                if let Some((module, name)) = resolved {
                     let def = self.register_static(&module, &name)?;
                     return Ok(def.name);
                 }
-                *is_local = true;
-                Ok(self.local_name(&name))
+                Err(Error::at(
+                    expr.span(),
+                    "only assignments to local variables, statics, and table fields are supported",
+                ))
             }
             Expr::Field(field) => {
-                let base =
-                    self.assign_target(strip_reference(&field.base), is_local)?;
+                let base_expr = strip_reference(&field.base);
+                let base = match self.guard_place(base_expr) {
+                    Some(place) => self.assign_target(place, is_local)?,
+                    None => self.assign_target(base_expr, is_local)?,
+                };
                 match &field.member {
                     Member::Named(name) => {
                         Ok(lua_member(&base, &name.to_string()))
@@ -2613,8 +2683,11 @@ impl<'a> Emitter<'a> {
                 }
             }
             Expr::Index(index) => {
-                let base =
-                    self.assign_target(strip_reference(&index.expr), is_local)?;
+                let base_expr = strip_reference(&index.expr);
+                let base = match self.guard_place(base_expr) {
+                    Some(place) => self.assign_target(place, is_local)?,
+                    None => self.assign_target(base_expr, is_local)?,
+                };
                 let (key, key_ty) = self.expr(&index.index)?;
                 if key_ty.base == Base::Int {
                     Ok(format!("{base}[({key}) + 1]"))
@@ -2624,7 +2697,7 @@ impl<'a> Emitter<'a> {
             }
             Expr::Unary(unary) if matches!(unary.op, UnOp::Deref(_)) => {
                 let inner = strip_reference(&unary.expr);
-                match guard_place(inner) {
+                match self.guard_place(inner) {
                     Some(place) => self.assign_target(place, is_local),
                     None => self.assign_target(inner, is_local),
                 }
@@ -2681,37 +2754,6 @@ fn pattern_is_none(pattern: &Pat) -> bool {
         Pat::Paren(paren) => pattern_is_none(&paren.pat),
         _ => false,
     }
-}
-
-/// The storage behind a guard chain such as `MUTEX.lock().unwrap()`, so
-/// `*guard = value` writes the storage instead of the guard copy. Only the
-/// wrappers whose Luau mapping returns the storage itself are stripped, and
-/// the chain must end at a path, a field, or an index.
-fn guard_place(expr: &Expr) -> Option<&Expr> {
-    let mut current = strip_reference(expr);
-    if let Expr::MethodCall(call) = current
-        && matches!(
-            call.method.to_string().as_str(),
-            "unwrap" | "expect" | "unwrap_or_else"
-        )
-    {
-        current = strip_reference(&call.receiver);
-    }
-    let mut locked = false;
-    while let Expr::MethodCall(call) = current {
-        match call.method.to_string().as_str() {
-            "lock" | "read" | "write" | "borrow" | "borrow_mut" | "deref" => {
-                locked = true;
-                current = strip_reference(&call.receiver);
-            }
-            _ => return None,
-        }
-    }
-    if !locked {
-        return None;
-    }
-    matches!(current, Expr::Path(_) | Expr::Field(_) | Expr::Index(_))
-        .then_some(current)
 }
 
 fn strip_reference_pattern(pattern: &Pat) -> &Pat {
