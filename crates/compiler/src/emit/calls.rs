@@ -137,6 +137,8 @@ impl<'a> Emitter<'a> {
                 text: value.clone(),
                 ty: Ty::VALUE,
                 container: StaticKind::Value,
+                place: false,
+                silent: false,
             });
         }
         self.inline_resolved(helper, Inline::Value, expr.span(), bindings)

@@ -520,7 +520,14 @@ pub(crate) type Constant = (String, Ty);
 
 pub(crate) type Constants = HashMap<String, Constant>;
 
-pub(crate) type LocalStatics = Vec<HashMap<String, (String, StaticKind)>>;
+#[derive(Clone)]
+pub(crate) struct LocalStatic {
+    pub(crate) name: String,
+    pub(crate) kind: StaticKind,
+    pub(crate) guard: bool,
+}
+
+pub(crate) type LocalStatics = Vec<HashMap<String, LocalStatic>>;
 
 pub(crate) type PatternBindings = Vec<(String, String)>;
 

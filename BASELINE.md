@@ -498,7 +498,7 @@ The corpus is treated as read-only. The scan and its scratch files live in
 `.tmp`, and the corpus manifest, lock file, and every tracked file are restored
 and checked by md5 before the scan ends.
 
-## 0.4.0 final baseline
+## Pre-stack baseline at c9ad4a5 (0.4.0)
 
 Main `c9ad4a5` contains S0 through S9 and S7's bridge work. Plugin API stays at
 57\. The corpus has 366 plugin crates and 1,067 handler entries. The release is
@@ -506,7 +506,13 @@ additive: every mode, public API, helper feature, and bridge mechanism stays.
 The only behavior change is that strict translates more entries and emits no
 bridge for them.
 
-### Final adoption by mode
+The tables in this section are that pre-stack measurement. They are not current
+adoption. The strict-first API stack landed after `c9ad4a5` and requires typed
+APIs that unmodified corpus source does not use, so strict adoption on the same
+corpus is lower. [Strict-first API stack](#strict-first-api-stack) records the
+current numbers and the per-layer attribution of the drop.
+
+### Adoption by mode at c9ad4a5
 
 | Mode | Entries OK | Total | Valid scripts | Output |
 | :-- | --: | --: | --: | :-- |
@@ -534,7 +540,7 @@ never silently switches to auto. In `auto`, a function whose signature can cross
 JSON can run as a native call in the helper while the rest of the handler stays
 in Luau. A handler that cannot be split keeps the whole-entry bridge through
 `bridge.luau`. `off` bridges every entry. Every strict script is parsed in the
-Luau VM. The final 316 and 332 counts come from S9's scan at `c9ad4a5`. Earlier
+Luau VM. The 316 and 332 counts in this pre-stack section come from S9's scan at `c9ad4a5`. Earlier
 counts come from the stage scans recorded in git history and T1's baselines,
 re-recorded whenever the compared SHA moved.
 
@@ -575,3 +581,71 @@ The recovered integer entries are `ccf-deadlines/widget[0]`,
 `cargo fmt --check`, `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, and both performance script tests pass on the
 docs branch. Tarpaulin was recorded at 81.59% (13,930 / 17,074 lines) on S9.
 Docs-only changes do not rerun coverage.
+
+## Strict-first API stack
+
+The strict-first API stack landed after 0.4.0. It adds typed events, typed
+callback and action handles, timers, async handles, an option-based JSON model,
+typed config, typed state, byte and text types, strict helper functions, typed
+UI props, effect classification, pure-crate lowering, and the strict Luau AST.
+Strict is a stricter contract than 0.4.0, so unmodified corpus adoption is lower.
+
+Measured with the corpus scan harness on the tree of `fddbae7`, the last code
+commit in the stack. The squash merge of #63 has the same code. Only this
+documentation differs. Corpus: 366 plugins, 1,067 entries.
+
+| Mode | Entries generate | Scripts | Scripts parse | Output |
+| :-- | --: | --: | --: | :-- |
+| strict | 139 / 1,067 | 139 | 139 / 139 | Standalone API 57 Luau, no bridge or helper. Every entry that cannot name its assignment place or use a typed API fails with `file:line:column`. |
+| auto | 1,067 / 1,067 | 270 | 270 / 270 | Fully compiled, hybrid, and bridged entries. Helper, bridge, spool, and response files stay. |
+| off | 1,067 / 1,067 | 0 | 0 | No compiler. Every entry uses the bridge. |
+
+The pre-stack head `c9ad4a5` measured 316 / 1,067 strict entries with 316 / 316
+scripts parsing. At the stack head `bf14331` the scan generated 163 strict
+entries and 157 parsed. Of the 163, 18 wrote a temporary instead of the
+assignment target and 6 emitted `helper() = value`, which Luau cannot parse, so
+163 was not 163 working entries. The landed head has 139 working strict entries:
+the 157 that parsed, minus the 18 silent writes, with no invalid scripts.
+
+Strict lost 158 entries from `c9ad4a5` to `bf14331` and gained 5. The losses by
+first error:
+
+| Layer | Change | Entries |
+| :-- | :-- | --: |
+| #43 typed UI props | `Props::new()` replaces a generic `json!` prop map | 76 |
+| #48 typed config | Config keys must be string literals declared in `noctalia.toml` | 52 |
+| #46 JSON model | No null in a table slot | 20 |
+| #42 compat-only APIs | `Context::Parts`, coroutine helpers, and `std::ptr` live in `noctalia_rs::compat` | 6 |
+| #55 local helper functions | Loop-condition place arguments and match escapes | 2 |
+| #52 typed callback ids | A typed callback id resolves to one id at compile time | 1 |
+| #54 byte types | No exact byte vector | 1 |
+
+Of the 904 first errors at `bf14331`, 541 come from the new strict contract and
+363 from compiler limits that predate the stack. No entry panicked. The 70
+first-error classes are recorded with two examples each in the corpus scan run
+and in #63.
+
+One stack rule rejected valid source: a helper call with a place argument in a
+loop condition, which the loop-condition guard rejected because every argument
+was staged outside the loop. It was fixed in #63 and is covered by
+`strict_compiles_a_place_argument_in_a_loop_condition`. The other losses are the
+intended strict-first contract.
+
+The auto control at `bf14331` was 1,067 / 1,067 entries with 327 / 327 scripts
+parsing. At the landed head it is 1,067 / 1,067 entries with 270 / 270 scripts
+parsing. The difference is 57 scripts and 57 entries, one each: those entries
+have an assignment place the emitter cannot name, so they keep the whole-entry
+bridge instead of emitting a script that writes a temporary. `off` is
+1,067 / 1,067 entries and no compiler scripts in both runs.
+
+The 366-plugin crate scan at `bf14331`: auto builds 357 / 366, off builds
+357 / 366, and whole-plugin strict builds 9 / 366. Eight failures are the
+`noctalia_rs::compat` import move (`Coroutine`, `ClockBudget`, `Parts`), which
+needs a plugin source edit, and `github-prs` fails the same way it did at
+`976307e` (`E0283` at `src/main.rs:1034:17`).
+
+Baselines for the landed head are recorded by `md5.sh` and the entry scan in
+`.tmp/corpus-scan/`: `md5/<sha>-{auto,strict,off}[-entry].json`,
+`baselines/<sha>-{strict,auto,off}-entry.json`, and
+`baselines/parse-<sha>-{strict,auto,off}.json`. Each file records the merge SHA
+that produced it. A baseline labelled with a different SHA is not reused.

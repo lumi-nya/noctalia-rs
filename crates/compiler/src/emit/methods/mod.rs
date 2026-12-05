@@ -75,13 +75,13 @@ impl<'a> Emitter<'a> {
         let Some(name) = segments.last() else {
             return Ok(None);
         };
-        if let Some((lua, kind)) = self
+        if let Some(local) = self
             .local_statics
             .iter()
             .rev()
             .find_map(|scope| scope.get(name))
         {
-            return Ok(Some((lua.clone(), *kind)));
+            return Ok(Some((local.name.clone(), local.kind)));
         }
         if let Some(kind) = self.containers.get(name) {
             return Ok(Some((name.clone(), *kind)));
@@ -1401,6 +1401,8 @@ impl<'a> Emitter<'a> {
             text: receiver.to_owned(),
             ty: Ty::VALUE,
             container: StaticKind::Value,
+            place: false,
+            silent: false,
         }];
         let args = call.args.iter().collect::<Vec<_>>();
         let params = typed_args(&helper.function);

@@ -2396,7 +2396,7 @@ fn below(n: i64) -> bool { n < 2 }
 
 fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     let mut n = 0;
-    while below(n) {
+    while below(n + 1) {
         n += 1;
     }
     Ok(vec![Op::log(n.to_string())])
@@ -2406,6 +2406,30 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
         compile_strict(handler, &[]).expect_err("loop condition helper");
     assert!(error.contains("widget.rs:"), "{error}");
     assert!(error.contains("loop condition"), "{error}");
+}
+
+/// A place argument is re-evaluated where it appears, so a helper call with a
+/// place argument stays in the loop condition and updates each iteration.
+#[test]
+fn strict_compiles_a_place_argument_in_a_loop_condition() {
+    let handler = r#"
+fn below(n: i64) -> bool { n < 2 }
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut n = 0;
+    while below(n) {
+        n += 1;
+    }
+    Ok(vec![Op::log(n.to_string())])
+}
+"#;
+    let output = compile_strict(handler, &[]).expect("loop condition place");
+    let line = output
+        .lines()
+        .find(|line| line.trim_start().starts_with("while "))
+        .expect("while line");
+    assert!(line.contains("__noctalia_helper_main__below_"), "{output}");
+    assert!(line.contains("(n)"), "{output}");
 }
 
 #[test]
@@ -2900,4 +2924,311 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     let error = compile_strict(getter, &[]).expect_err("byte get");
     assert!(error.contains("widget.rs:"), "{error}");
     assert!(error.contains("indexed directly"), "{error}");
+}
+
+/// A lock guard is a copy, so `*LOCK.lock().unwrap() = value` must write the
+/// static rather than the guard. The guard wrappers resolve to the storage.
+#[test]
+fn strict_writes_through_a_static_guard() {
+    let handler = r#"
+use std::sync::Mutex;
+struct Status { ready: bool }
+static LOCK: Mutex<Status> = Mutex::new(Status { ready: false });
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    *LOCK.lock().unwrap() = Status { ready: true };
+    *LOCK.lock().unwrap_or_else(|error| error.into_inner()) = Status { ready: false };
+    Ok(vec![Op::log("done")])
+}
+"#;
+    let output = compile_strict(handler, &[]).expect("compile");
+    assert!(
+        output.contains("__static_main__LOCK = { ready = true }"),
+        "{output}"
+    );
+    assert!(
+        output.contains("__static_main__LOCK = { ready = false }"),
+        "{output}"
+    );
+}
+
+/// A field or index on a guard writes the static's table, not the guard copy.
+#[test]
+fn strict_writes_a_guarded_field_and_index() {
+    let handler = r#"
+use std::sync::Mutex;
+struct Status { ready: bool, items: Vec<bool> }
+static LOCK: Mutex<Status> = Mutex::new(Status { ready: false, items: Vec::new() });
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    LOCK.lock().unwrap().ready = true;
+    LOCK.lock().unwrap().items.push(true);
+    Ok(vec![Op::log("done")])
+}
+"#;
+    let output = compile_strict(handler, &[]).expect("compile");
+    assert!(
+        output.contains("__static_main__LOCK.ready = true"),
+        "{output}"
+    );
+}
+
+/// A qualified static path is a declared static, not a local.
+#[test]
+fn strict_writes_a_qualified_static_guard() {
+    let handler = r#"
+use std::sync::Mutex;
+struct Status { ready: bool }
+static LOCK: Mutex<Status> = Mutex::new(Status { ready: false });
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    *crate::LOCK.lock().unwrap() = Status { ready: true };
+    Ok(vec![Op::log("done")])
+}
+"#;
+    let output = compile_strict(handler, &[]).expect("compile");
+    assert!(
+        output.contains("__static_main__LOCK = { ready = true }"),
+        "{output}"
+    );
+}
+
+/// A static declared inside the handler is stored in a block local.
+#[test]
+fn strict_writes_a_block_local_static_guard() {
+    let handler = r#"
+use std::sync::Mutex;
+struct Status { ready: bool }
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    static LOCK: Mutex<Status> = Mutex::new(Status { ready: false });
+    *LOCK.lock().unwrap() = Status { ready: true };
+    Ok(vec![Op::log("done")])
+}
+"#;
+    let output = compile_strict(handler, &[]).expect("compile");
+    assert!(output.contains("__local_"), "{output}");
+    assert!(output.contains("= { ready = true }"), "{output}");
+}
+
+/// A crate method named like a guard does not alias a static, so its result is
+/// not a place the emitter can name.
+#[test]
+fn strict_rejects_a_custom_method_shaped_like_a_guard() {
+    let handler = r#"
+struct Status { ready: bool }
+impl Status {
+    fn borrow_mut(&mut self) -> &mut bool { &mut self.ready }
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut status = Status { ready: false };
+    *status.borrow_mut() = true;
+    Ok(vec![Op::log("done")])
+}
+"#;
+    let error = compile_strict(handler, &[]).expect_err("custom guard");
+    assert!(error.contains("assignment target"), "{error}");
+    assert!(error.contains("widget.rs:"), "{error}");
+}
+
+/// A lazy static that stores a lock is guard storage too.
+#[test]
+fn strict_writes_through_a_lazy_lock_guard() {
+    let handler = r#"
+use std::sync::{LazyLock, Mutex};
+struct Status { ready: bool }
+static STATE: LazyLock<Mutex<Status>> = LazyLock::new(|| Mutex::new(Status { ready: false }));
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    *STATE.lock().unwrap() = Status { ready: true };
+    Ok(vec![Op::log("done")])
+}
+"#;
+    let output = compile_strict(handler, &[]).expect("compile");
+    assert!(
+        output.contains("__static_main__STATE = { ready = true }"),
+        "{output}"
+    );
+}
+
+/// A message with an effect would have to run before the right side, which the
+/// assignment lowering cannot order yet, so the target fails closed. A literal
+/// message is accepted.
+#[test]
+fn strict_expect_message_effects_fail_closed() {
+    let effect = r#"
+use std::sync::Mutex;
+static LOCK: Mutex<i64> = Mutex::new(0);
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut n = 0;
+    *LOCK.lock().expect({ n += 1; "poisoned" }) = 5;
+    Ok(vec![Op::log(n.to_string())])
+}
+"#;
+    let error = compile_strict(effect, &[]).expect_err("effect message");
+    assert!(error.contains("assignment target"), "{error}");
+
+    let literal = r#"
+use std::sync::Mutex;
+static LOCK: Mutex<i64> = Mutex::new(0);
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    *LOCK.lock().expect("poisoned") = 5;
+    Ok(vec![Op::log("done")])
+}
+"#;
+    let output = compile_strict(literal, &[]).expect("literal message");
+    assert!(output.contains("__static_main__LOCK = 5"), "{output}");
+}
+
+/// A block-local static is guard storage only when its declared type is.
+#[test]
+fn strict_rejects_block_local_guards_without_proven_storage() {
+    let crate_mutex = r#"
+struct Mutex<T> { value: T }
+impl<T> Mutex<T> {
+    fn lock(&self) -> &T { &self.value }
+}
+struct Status { ready: bool }
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    static STATUS: Mutex<Status> = Mutex { value: Status { ready: false } };
+    *STATUS.lock() = Status { ready: true };
+    Ok(vec![Op::log("done")])
+}
+"#;
+    let error = compile_strict(crate_mutex, &[]).expect_err("crate mutex");
+    assert!(error.contains("assignment target"), "{error}");
+
+    let lazy_user = r#"
+use std::sync::LazyLock;
+struct Status { ready: bool }
+impl Status {
+    fn borrow_mut(&mut self) -> &mut bool { &mut self.ready }
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    static STATE: LazyLock<Status> = LazyLock::new(|| Status { ready: false });
+    *STATE.borrow_mut() = true;
+    Ok(vec![Op::log("done")])
+}
+"#;
+    let error = compile_strict(lazy_user, &[]).expect_err("lazy user");
+    assert!(error.contains("assignment target"), "{error}");
+}
+
+/// A crate type named `Mutex` is not std lock storage.
+#[test]
+fn strict_rejects_a_crate_defined_mutex_guard() {
+    let handler = r#"
+struct Mutex<T> { value: T }
+impl<T> Mutex<T> {
+    fn lock(&self) -> &T { &self.value }
+}
+struct Status { ready: bool }
+static STATUS: Mutex<Status> = Mutex { value: Status { ready: false } };
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    *STATUS.lock() = Status { ready: true };
+    Ok(vec![Op::log("done")])
+}
+"#;
+    let error = compile_strict(handler, &[]).expect_err("crate mutex");
+    assert!(error.contains("assignment target"), "{error}");
+    assert!(error.contains("widget.rs:"), "{error}");
+}
+
+/// A later argument that lowers statements can change an earlier place, so
+/// the earlier argument is snapshotted before that happens.
+#[test]
+fn strict_snapshots_a_place_before_a_later_writeback() {
+    let handler = r#"
+fn reset(n: &mut i64) -> i64 { *n = 1; 0 }
+fn pick(a: i64, b: i64) -> i64 { a * 10 + b }
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut n = 0;
+    let out = pick(n, reset(&mut n));
+    Ok(vec![Op::log(out.to_string())])
+}
+"#;
+    let output = compile_strict(handler, &[]).expect("compile");
+    let call = output
+        .lines()
+        .find(|line| line.contains("= __noctalia_helper_main__pick_"))
+        .expect("pick call");
+    assert!(!call.contains("(n,"), "{output}");
+}
+
+/// Only a lock-backed static is guard storage. A user struct with a method
+/// named `borrow_mut` is not.
+#[test]
+fn strict_rejects_a_guard_method_on_a_user_static() {
+    let handler = r#"
+struct Status { ready: bool }
+impl Status {
+    fn borrow_mut(&mut self) -> &mut bool { &mut self.ready }
+}
+static STATUS: Status = Status { ready: false };
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    *STATUS.borrow_mut() = true;
+    Ok(vec![Op::log("done")])
+}
+"#;
+    let error = compile_strict(handler, &[]).expect_err("user static guard");
+    assert!(error.contains("assignment target"), "{error}");
+    assert!(error.contains("widget.rs:"), "{error}");
+}
+
+/// An imported static resolves through the declaration's own name.
+#[test]
+fn strict_writes_a_static_through_an_alias() {
+    let modules = [crate::Module {
+        path: "state",
+        source: "use std::sync::Mutex;\npub static LOCK: Mutex<i64> = Mutex::new(0);",
+    }];
+    let handler = r#"
+use crate::state::LOCK as ALIAS;
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    *ALIAS.lock().unwrap() = 5;
+    Ok(vec![Op::log("done")])
+}
+"#;
+    let source = format!(
+        "use noctalia_rs::{{Context, Op, Result}};\nuse serde_json::json;\nmod state;\n\n{handler}\n"
+    );
+    let compiled = crate::compile(
+        &source,
+        &super::module_strict_options("handler", EntryKind::Widget, &modules),
+    )
+    .expect("compile");
+    assert!(
+        compiled.source.contains("__static_state__LOCK = 5"),
+        "{}",
+        compiled.source
+    );
+}
+
+/// A helper result and a block are values, not places. Assigning through them
+/// fails closed instead of emitting `helper() = value` or writing a temporary.
+#[test]
+fn strict_rejects_an_assignment_through_a_call_result() {
+    let handler = r#"
+fn status() -> Value {
+    json!({ "ready": true })
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    *status() = json!({ "ready": false });
+    Ok(vec![Op::log("done")])
+}
+"#;
+    let error = compile_strict(handler, &[]).expect_err("call result target");
+    assert!(error.contains("assignment target"), "{error}");
+    assert!(error.contains("widget.rs:"), "{error}");
+}
+
+#[test]
+fn strict_rejects_a_block_wrapped_call_result_target() {
+    let handler = r#"
+fn status() -> Value {
+    json!({ "ready": true })
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    *{ status() } = json!({ "ready": false });
+    Ok(vec![Op::log("done")])
+}
+"#;
+    let error = compile_strict(handler, &[]).expect_err("block target");
+    assert!(error.contains("assignment target"), "{error}");
+    assert!(error.contains("widget.rs:"), "{error}");
 }

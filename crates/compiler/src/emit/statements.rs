@@ -2560,6 +2560,137 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
+    /// The storage behind a guard chain such as `MUTEX.lock().unwrap()`, so
+    /// `*guard = value` and `guard.field = value` write the static instead of
+    /// the guard copy. Only a static is proven storage, and only the wrappers
+    /// whose Luau mapping returns it are stripped.
+    /// A lock static is storage a guard can alias, and only a std lock is
+    /// proven. A crate type that happens to be named `Mutex` is not.
+    pub(super) fn guard_storage(&self, ty: &Type) -> bool {
+        match static_kind(ty) {
+            StaticKind::Mutex | StaticKind::RwLock => self.lock_type(ty),
+            // A lazy or once static stores its inner value, so accept it only
+            // when that value is a lock.
+            StaticKind::Lazy | StaticKind::OnceLock => {
+                let Type::Path(path) = ty else {
+                    return false;
+                };
+                let Some(segment) = path.path.segments.last() else {
+                    return false;
+                };
+                let syn::PathArguments::AngleBracketed(arguments) =
+                    &segment.arguments
+                else {
+                    return false;
+                };
+                arguments.args.iter().any(|argument| match argument {
+                    syn::GenericArgument::Type(inner) => {
+                        self.guard_storage(inner)
+                    }
+                    _ => false,
+                })
+            }
+            _ => false,
+        }
+    }
+
+    fn lock_type(&self, ty: &Type) -> bool {
+        let Type::Path(path) = ty else {
+            return false;
+        };
+        let Some(last) = path.path.segments.last() else {
+            return false;
+        };
+        let name = last.ident.to_string();
+        match path
+            .path
+            .segments
+            .first()
+            .map(|segment| segment.ident.to_string())
+            .as_deref()
+        {
+            Some("std") | Some("core") | Some("alloc") => true,
+            _ => {
+                path.path.segments.len() == 1
+                    && !self.program.has_type(&self.module, &name)
+            }
+        }
+    }
+
+    fn guard_place<'e>(&mut self, expr: &'e Expr) -> Option<&'e Expr> {
+        let mut current = strip_reference(expr);
+        if let Expr::MethodCall(call) = current {
+            match call.method.to_string().as_str() {
+                "unwrap" => {
+                    current = strip_reference(&call.receiver);
+                }
+                "expect" => {
+                    // A message with an effect would have to run before the
+                    // right side, which this lowering cannot order yet.
+                    let argument = call.args.first()?;
+                    if !matches!(
+                        strip_reference(argument),
+                        Expr::Lit(ExprLit {
+                            lit: Lit::Str(_),
+                            ..
+                        })
+                    ) {
+                        return None;
+                    }
+                    current = strip_reference(&call.receiver);
+                }
+                "unwrap_or_else" => {
+                    // Poison recovery runs only on the poisoned path, which
+                    // Luau does not have, so accept only a pure recovery.
+                    let argument = call.args.first()?;
+                    if !poison_recovery(argument) {
+                        return None;
+                    }
+                    current = strip_reference(&call.receiver);
+                }
+                _ => {}
+            }
+        }
+        let mut locked = false;
+        while let Expr::MethodCall(call) = current {
+            match call.method.to_string().as_str() {
+                "lock" | "read" | "write" | "borrow" | "borrow_mut"
+                | "deref" => {
+                    locked = true;
+                    current = strip_reference(&call.receiver);
+                }
+                _ => return None,
+            }
+        }
+        if !locked {
+            return None;
+        }
+        let Expr::Path(path) = current else {
+            return None;
+        };
+        if let Some(ident) = path.path.get_ident() {
+            let name = ident.to_string();
+            if let Some(local) = self
+                .local_statics
+                .iter()
+                .rev()
+                .find_map(|scope| scope.get(&name))
+            {
+                return local.guard.then_some(current);
+            }
+            return self
+                .program
+                .resolve_static(&self.module, std::slice::from_ref(&name))
+                .is_some_and(|(_, item)| self.guard_storage(&item.ty))
+                .then_some(current);
+        }
+        let segments = path_segments(&path.path)?;
+        self.program
+            .resolve_static(&self.module, &segments)
+            .is_some_and(|(_, item)| self.guard_storage(&item.ty))
+            .then_some(current)
+    }
+
     pub(super) fn assign_target(
         &mut self,
         expr: &Expr,
@@ -2567,34 +2698,60 @@ impl<'a> Emitter<'a> {
     ) -> Result<String, Error> {
         match expr {
             Expr::Path(path) => {
-                let Some(name) = path.path.get_ident() else {
-                    return Err(Error::at(
-                        expr.span(),
-                        "only assignments to local variables and table fields are supported",
-                    ));
-                };
-                let name = name.to_string();
-                if self.lookup(&name).is_none()
-                    && self
+                if let Some(ident) = path.path.get_ident() {
+                    let name = ident.to_string();
+                    if let Some(local) = self
+                        .local_statics
+                        .iter()
+                        .rev()
+                        .find_map(|scope| scope.get(&name))
+                    {
+                        let lua = local.name.clone();
+                        *is_local = true;
+                        return Ok(lua);
+                    }
+                    if self.lookup(&name).is_some()
+                        || self.containers.contains_key(&name)
+                    {
+                        *is_local = true;
+                        return Ok(self.local_name(&name));
+                    }
+                    let resolved = self
                         .program
                         .resolve_static(
                             &self.module,
                             std::slice::from_ref(&name),
                         )
-                        .is_none()
-                    && !self.containers.contains_key(&name)
-                {
+                        .map(|(module, item)| (module, item.ident.to_string()));
+                    if let Some((module, canonical)) = resolved {
+                        let def = self.register_static(&module, &canonical)?;
+                        return Ok(def.name);
+                    }
                     return Err(Error::at(
                         expr.span(),
                         format!("assignment to undeclared local `{name}`"),
                     ));
                 }
-                *is_local = true;
-                Ok(self.local_name(&name))
+                let resolved = path_segments(&path.path).and_then(|segments| {
+                    self.program
+                        .resolve_static(&self.module, &segments)
+                        .map(|(module, item)| (module, item.ident.to_string()))
+                });
+                if let Some((module, name)) = resolved {
+                    let def = self.register_static(&module, &name)?;
+                    return Ok(def.name);
+                }
+                Err(Error::at(
+                    expr.span(),
+                    "only assignments to local variables, statics, and table fields are supported",
+                ))
             }
             Expr::Field(field) => {
-                let base =
-                    self.assign_target(strip_reference(&field.base), is_local)?;
+                let base_expr = strip_reference(&field.base);
+                let base = match self.guard_place(base_expr) {
+                    Some(place) => self.assign_target(place, is_local)?,
+                    None => self.assign_target(base_expr, is_local)?,
+                };
                 match &field.member {
                     Member::Named(name) => {
                         Ok(lua_member(&base, &name.to_string()))
@@ -2605,8 +2762,11 @@ impl<'a> Emitter<'a> {
                 }
             }
             Expr::Index(index) => {
-                let base =
-                    self.assign_target(strip_reference(&index.expr), is_local)?;
+                let base_expr = strip_reference(&index.expr);
+                let base = match self.guard_place(base_expr) {
+                    Some(place) => self.assign_target(place, is_local)?,
+                    None => self.assign_target(base_expr, is_local)?,
+                };
                 let (key, key_ty) = self.expr(&index.index)?;
                 if key_ty.base == Base::Int {
                     Ok(format!("{base}[({key}) + 1]"))
@@ -2615,12 +2775,16 @@ impl<'a> Emitter<'a> {
                 }
             }
             Expr::Unary(unary) if matches!(unary.op, UnOp::Deref(_)) => {
-                self.assign_target(&unary.expr, is_local)
+                let inner = strip_reference(&unary.expr);
+                match self.guard_place(inner) {
+                    Some(place) => self.assign_target(place, is_local),
+                    None => self.assign_target(inner, is_local),
+                }
             }
-            _ => {
-                let (text, _) = self.expr(expr)?;
-                Ok(text)
-            }
+            _ => Err(Error::at(
+                expr.span(),
+                "an assignment target must be a local, a field, an index, or a dereferenced static; a call result or a temporary cannot be assigned",
+            )),
         }
     }
 }
@@ -2667,6 +2831,26 @@ fn pattern_is_none(pattern: &Pat) -> bool {
             segment.ident == "None" || segment.ident == "Null"
         }),
         Pat::Paren(paren) => pattern_is_none(&paren.pat),
+        _ => false,
+    }
+}
+
+/// A closure or path that only recovers the guarded value from a poisoned
+/// lock. Anything with another effect cannot be dropped.
+fn poison_recovery(expr: &Expr) -> bool {
+    match strip_reference(expr) {
+        Expr::Closure(closure) => match &*closure.body {
+            Expr::MethodCall(call) => {
+                call.method == "into_inner"
+                    && matches!(strip_reference(&call.receiver), Expr::Path(_))
+            }
+            _ => false,
+        },
+        Expr::Path(path) => path
+            .path
+            .segments
+            .last()
+            .is_some_and(|segment| segment.ident == "into_inner"),
         _ => false,
     }
 }
