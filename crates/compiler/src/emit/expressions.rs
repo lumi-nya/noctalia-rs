@@ -840,9 +840,9 @@ impl<'a> Emitter<'a> {
             let resolved = self
                 .program
                 .resolve_static(&self.module, &segments)
-                .map(|(module, _)| module);
-            if let Some(module) = resolved {
-                let def = self.register_static(&module, name)?;
+                .map(|(module, item)| (module, item.ident.to_string()));
+            if let Some((module, canonical)) = resolved {
+                let def = self.register_static(&module, &canonical)?;
                 return Ok((def.name, Ty::VALUE));
             }
         }

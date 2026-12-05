@@ -3027,6 +3027,95 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     assert!(error.contains("widget.rs:"), "{error}");
 }
 
+/// A lazy static that stores a lock is guard storage too.
+#[test]
+fn strict_writes_through_a_lazy_lock_guard() {
+    let handler = r#"
+use std::sync::{LazyLock, Mutex};
+struct Status { ready: bool }
+static STATE: LazyLock<Mutex<Status>> = LazyLock::new(|| Mutex::new(Status { ready: false }));
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    *STATE.lock().unwrap() = Status { ready: true };
+    Ok(vec![Op::log("done")])
+}
+"#;
+    let output = compile_strict(handler, &[]).expect("compile");
+    assert!(
+        output.contains("__static_main__STATE = { ready = true }"),
+        "{output}"
+    );
+}
+
+/// A later argument that lowers statements can change an earlier place, so
+/// the earlier argument is snapshotted before that happens.
+#[test]
+fn strict_snapshots_a_place_before_a_later_writeback() {
+    let handler = r#"
+fn reset(n: &mut i64) -> i64 { *n = 1; 0 }
+fn pick(a: i64, b: i64) -> i64 { a * 10 + b }
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut n = 0;
+    let out = pick(n, reset(&mut n));
+    Ok(vec![Op::log(out.to_string())])
+}
+"#;
+    let output = compile_strict(handler, &[]).expect("compile");
+    let call = output
+        .lines()
+        .find(|line| line.contains("= __noctalia_helper_main__pick_"))
+        .expect("pick call");
+    assert!(!call.contains("(n,"), "{output}");
+}
+
+/// Only a lock-backed static is guard storage. A user struct with a method
+/// named `borrow_mut` is not.
+#[test]
+fn strict_rejects_a_guard_method_on_a_user_static() {
+    let handler = r#"
+struct Status { ready: bool }
+impl Status {
+    fn borrow_mut(&mut self) -> &mut bool { &mut self.ready }
+}
+static STATUS: Status = Status { ready: false };
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    *STATUS.borrow_mut() = true;
+    Ok(vec![Op::log("done")])
+}
+"#;
+    let error = compile_strict(handler, &[]).expect_err("user static guard");
+    assert!(error.contains("assignment target"), "{error}");
+    assert!(error.contains("widget.rs:"), "{error}");
+}
+
+/// An imported static resolves through the declaration's own name.
+#[test]
+fn strict_writes_a_static_through_an_alias() {
+    let modules = [crate::Module {
+        path: "state",
+        source: "use std::sync::Mutex;\npub static LOCK: Mutex<i64> = Mutex::new(0);",
+    }];
+    let handler = r#"
+use crate::state::LOCK as ALIAS;
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    *ALIAS.lock().unwrap() = 5;
+    Ok(vec![Op::log("done")])
+}
+"#;
+    let source = format!(
+        "use noctalia_rs::{{Context, Op, Result}};\nuse serde_json::json;\nmod state;\n\n{handler}\n"
+    );
+    let compiled = crate::compile(
+        &source,
+        &super::module_strict_options("handler", EntryKind::Widget, &modules),
+    )
+    .expect("compile");
+    assert!(
+        compiled.source.contains("__static_state__LOCK = 5"),
+        "{}",
+        compiled.source
+    );
+}
+
 /// A helper result and a block are values, not places. Assigning through them
 /// fails closed instead of emitting `helper() = value` or writing a temporary.
 #[test]

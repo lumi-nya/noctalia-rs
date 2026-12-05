@@ -230,7 +230,9 @@ impl<'a> Emitter<'a> {
                 span: argument.span(),
             });
         }
+        let before = self.out.len();
         let (text, value) = self.expr(argument)?;
+        let silent = self.out.len() == before;
         let argument_null = value.null || text == "nil";
         let declared = type_hint(ty);
         let mut value = if declared.base == Base::Value {
@@ -259,6 +261,7 @@ impl<'a> Emitter<'a> {
             ty: value,
             container: kind,
             place: Self::place_argument(argument),
+            silent,
         })
     }
 
@@ -971,6 +974,9 @@ pub(crate) enum Binding {
         /// The argument is a place, so its text can be passed without a
         /// snapshot and re-evaluated where it appears.
         place: bool,
+        /// Lowering the argument emitted no statements, so nothing between it
+        /// and the call can change what the place reads.
+        silent: bool,
     },
     Mut {
         name: String,

@@ -2593,21 +2593,25 @@ impl<'a> Emitter<'a> {
         };
         if let Some(ident) = path.path.get_ident() {
             let name = ident.to_string();
-            let local = self
+            if let Some((_, kind)) = self
                 .local_statics
                 .iter()
                 .rev()
-                .any(|scope| scope.contains_key(&name));
-            let global = self
+                .find_map(|scope| scope.get(&name))
+            {
+                return guard_local_storage(*kind).then_some(current);
+            }
+            return self
                 .program
                 .resolve_static(&self.module, std::slice::from_ref(&name))
-                .is_some();
-            return (local || global).then_some(current);
+                .is_some_and(|(_, item)| guard_storage(&item.ty))
+                .then_some(current);
         }
         let segments = path_segments(&path.path)?;
         self.program
             .resolve_static(&self.module, &segments)
-            .map(|_| current)
+            .is_some_and(|(_, item)| guard_storage(&item.ty))
+            .then_some(current)
     }
 
     pub(super) fn assign_target(
@@ -2641,9 +2645,9 @@ impl<'a> Emitter<'a> {
                             &self.module,
                             std::slice::from_ref(&name),
                         )
-                        .map(|(module, _)| module);
-                    if let Some(module) = resolved {
-                        let def = self.register_static(&module, &name)?;
+                        .map(|(module, item)| (module, item.ident.to_string()));
+                    if let Some((module, canonical)) = resolved {
+                        let def = self.register_static(&module, &canonical)?;
                         return Ok(def.name);
                     }
                     return Err(Error::at(
@@ -2652,11 +2656,9 @@ impl<'a> Emitter<'a> {
                     ));
                 }
                 let resolved = path_segments(&path.path).and_then(|segments| {
-                    let module = self
-                        .program
+                    self.program
                         .resolve_static(&self.module, &segments)
-                        .map(|(module, _)| module)?;
-                    Some((module, segments.last().cloned().unwrap_or_default()))
+                        .map(|(module, item)| (module, item.ident.to_string()))
                 });
                 if let Some((module, name)) = resolved {
                     let def = self.register_static(&module, &name)?;
@@ -2754,6 +2756,49 @@ fn pattern_is_none(pattern: &Pat) -> bool {
         Pat::Paren(paren) => pattern_is_none(&paren.pat),
         _ => false,
     }
+}
+
+/// Only a lock-backed static is storage a guard can alias. A user struct with
+/// a method named `borrow_mut` is not.
+fn guard_storage(ty: &Type) -> bool {
+    match static_kind(ty) {
+        StaticKind::Mutex | StaticKind::RwLock => true,
+        // A lazy or once static stores its inner value, so accept it only when
+        // that value is a lock.
+        StaticKind::Lazy | StaticKind::OnceLock => {
+            let Type::Path(path) = ty else {
+                return false;
+            };
+            let Some(segment) = path.path.segments.last() else {
+                return false;
+            };
+            let syn::PathArguments::AngleBracketed(arguments) =
+                &segment.arguments
+            else {
+                return false;
+            };
+            arguments.args.iter().any(|argument| match argument {
+                syn::GenericArgument::Type(inner) => matches!(
+                    static_kind(inner),
+                    StaticKind::Mutex | StaticKind::RwLock
+                ),
+                _ => false,
+            })
+        }
+        _ => false,
+    }
+}
+
+/// A block-local static keeps only its kind, so a lazy or once root is accepted
+/// without inspecting the inner type.
+fn guard_local_storage(kind: StaticKind) -> bool {
+    matches!(
+        kind,
+        StaticKind::Mutex
+            | StaticKind::RwLock
+            | StaticKind::Lazy
+            | StaticKind::OnceLock
+    )
 }
 
 fn strip_reference_pattern(pattern: &Pat) -> &Pat {

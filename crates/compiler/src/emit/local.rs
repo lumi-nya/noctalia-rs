@@ -27,6 +27,37 @@ fn is_mut_ops_vec(ty: &Type) -> bool {
     matches!(ty, Type::Reference(reference) if reference.mutability.is_some() && is_ops_vec(&reference.elem))
 }
 
+/// A place whose lowering emits no statements and whose index keys are also
+/// statement-free. Nothing after it can change what it reads.
+fn statement_free_place(expr: &Expr) -> bool {
+    match strip_reference(expr) {
+        Expr::Path(_) | Expr::Lit(_) => true,
+        Expr::Field(field) => statement_free_place(&field.base),
+        Expr::Index(index) => {
+            statement_free_place(&index.expr)
+                && statement_free_place(&index.index)
+        }
+        Expr::Unary(unary) if matches!(unary.op, UnOp::Deref(_)) => {
+            statement_free_place(&unary.expr)
+        }
+        _ => false,
+    }
+}
+
+/// A binding that cannot change an earlier place argument.
+fn quiet_place(binding: &Binding) -> bool {
+    matches!(
+        binding,
+        Binding::Context(_)
+            | Binding::Ops(_)
+            | Binding::Local {
+                place: true,
+                silent: true,
+                ..
+            }
+    )
+}
+
 /// Helpers that can cross the local-function boundary without changing
 /// semantics. Mutable aliases other than `&mut Vec<Op>` still use the inline
 /// path, which preserves their writebacks.
@@ -701,15 +732,21 @@ impl<'a> Emitter<'a> {
             ));
         }
         let mut args = Vec::new();
-        for ((pattern, ty), argument) in params.iter().zip(call.args.iter()) {
+        for (index, ((pattern, ty), argument)) in
+            params.iter().zip(call.args.iter()).enumerate()
+        {
             let binding = self.binding(pattern, ty, argument)?;
+            // A later argument that lowers statements can change a place, so
+            // snapshot this one before that happens.
+            let keeps =
+                call.args.iter().skip(index + 1).all(statement_free_place);
             match binding {
                 Binding::Context(_) | Binding::Ops(_) => {
                     args.push("nil".to_owned());
                 }
                 Binding::Local {
                     text, place: true, ..
-                } => {
+                } if keeps => {
                     args.push(text);
                 }
                 Binding::Local { text, .. } => {
@@ -744,15 +781,16 @@ impl<'a> Emitter<'a> {
             return Ok(None);
         };
         let mut args = Vec::new();
-        for binding in bindings {
+        for (index, binding) in bindings.iter().enumerate() {
+            let keeps = bindings[index + 1..].iter().all(quiet_place);
             match binding {
                 Binding::Context(_) | Binding::Ops(_) => {
                     args.push("nil".to_owned());
                 }
                 Binding::Local {
                     text, place: true, ..
-                } => {
-                    args.push(text);
+                } if keeps => {
+                    args.push(text.clone());
                 }
                 Binding::Local { text, .. } => {
                     let arg = self.temp();
@@ -762,7 +800,7 @@ impl<'a> Emitter<'a> {
                 }
                 Binding::Mut { span, .. } => {
                     return Err(Error::at(
-                        span,
+                        *span,
                         format!(
                             "helper `{}` has a mutable parameter that strict local functions cannot preserve",
                             helper.name
