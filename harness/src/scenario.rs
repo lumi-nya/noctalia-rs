@@ -96,6 +96,9 @@ pub struct Scenario {
     /// Plugin-wide settings written under `[plugin_settings."<id>"]`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub plugin_settings: BTreeMap<String, Toml>,
+    /// Files seeded under the plugin data directory before the shell starts.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub files: BTreeMap<String, String>,
     /// Steps in order.
     #[serde(default)]
     pub steps: Vec<Step>,
@@ -292,6 +295,7 @@ pub fn init(plugin_dir: &Path) -> Result<Scenario, BoxError> {
         bar,
         settings,
         plugin_settings,
+        files: BTreeMap::new(),
         steps,
         settle_ms: default_settle(),
     })

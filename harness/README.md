@@ -78,6 +78,18 @@ A step is one of:
 The run writes `trace.json` with every command, exit status, stdout, stderr, and
 screenshot. It exits nonzero on any failed step, missing plugin, or missing bar.
 
+## Seeded files and time
+
+`files` writes files into the plugin data directory before the shell starts. It is useful for persisted state, expired timers, and other edges:
+
+```json
+"files": {
+  "timers.json": "{\"timers\":[{\"id\":\"running\",\"endsAt\":{{now+600000}}}]}"
+}
+```
+
+`{{now_ms}}`, `{{now+600000}}`, and `{{now-1000}}` expand to the shell clock, so a seeded timer is relative to the run instead of a fixed date. The plugin data directory is `$XDG_STATE_HOME/noctalia/plugins/data/<plugin-id>`.
+
 ## CI
 
 A plugin test can be a normal Rust integration test that shells out to the

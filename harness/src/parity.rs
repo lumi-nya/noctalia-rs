@@ -10,7 +10,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread::sleep;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use serde_json::Value;
@@ -166,6 +166,22 @@ impl Sandbox {
         fs::create_dir_all(home.join(".local/state/noctalia"))?;
         fs::write(state.join("noctalia/.setup-complete"), "")?;
         fs::write(home.join(".local/state/noctalia/.setup-complete"), "")?;
+        let plugin_data = state
+            .join("noctalia/plugins/data")
+            .join(&scenario.plugin_id);
+        fs::create_dir_all(&plugin_data)?;
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |elapsed| {
+                i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
+            });
+        for (name, content) in &scenario.files {
+            let target = plugin_data.join(name);
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(target, expand_time_templates(content, now_ms))?;
+        }
 
         let slug = scenario
             .plugin_id
@@ -558,6 +574,38 @@ fn write_noctalia_config(
 
 fn string_array(values: &[String]) -> Toml {
     Toml::Array(values.iter().cloned().map(Toml::String).collect())
+}
+
+fn expand_time_templates(content: &str, now: i64) -> String {
+    let mut out = content.replace("{{now_ms}}", &now.to_string());
+    loop {
+        let start = match out.find("{{now+") {
+            Some(index) => index,
+            None => match out.find("{{now-") {
+                Some(index) => index,
+                None => break,
+            },
+        };
+        let Some(end_rel) = out[start..].find("}}") else {
+            break;
+        };
+        let end = start + end_rel;
+        let expr = &out[start + 2..end];
+        let value = expr
+            .strip_prefix("now+")
+            .and_then(|rest| rest.parse::<i64>().ok())
+            .map(|delta| now.saturating_add(delta))
+            .or_else(|| {
+                expr.strip_prefix("now-")
+                    .and_then(|rest| rest.parse::<i64>().ok())
+                    .map(|delta| now.saturating_sub(delta))
+            });
+        let Some(value) = value else {
+            break;
+        };
+        out.replace_range(start..=end + 1, &value.to_string());
+    }
+    out
 }
 
 fn copy_dir(from: &Path, to: &Path) -> Result<(), BoxError> {
