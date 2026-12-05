@@ -2589,6 +2589,14 @@ impl<'a> Emitter<'a> {
                         format!("assignment to undeclared local `{name}`"),
                     ));
                 }
+                let resolved = self
+                    .program
+                    .resolve_static(&self.module, std::slice::from_ref(&name))
+                    .map(|(module, _)| module);
+                if let Some(module) = resolved {
+                    let def = self.register_static(&module, &name)?;
+                    return Ok(def.name);
+                }
                 *is_local = true;
                 Ok(self.local_name(&name))
             }
@@ -2615,22 +2623,16 @@ impl<'a> Emitter<'a> {
                 }
             }
             Expr::Unary(unary) if matches!(unary.op, UnOp::Deref(_)) => {
-                self.assign_target(strip_reference(&unary.expr), is_local)
+                let inner = strip_reference(&unary.expr);
+                match guard_place(inner) {
+                    Some(place) => self.assign_target(place, is_local),
+                    None => self.assign_target(inner, is_local),
+                }
             }
-            Expr::Call(call)
-                if self.helper(call).is_some_and(|helper| {
-                    self.local_helper_name(&helper).is_some()
-                }) =>
-            {
-                Err(Error::at(
-                    expr.span(),
-                    "an assignment target cannot be a local helper call: the generated Luau would assign to the call result, so bind the value first",
-                ))
-            }
-            _ => {
-                let (text, _) = self.expr(expr)?;
-                Ok(text)
-            }
+            _ => Err(Error::at(
+                expr.span(),
+                "an assignment target must be a local, a field, an index, or a dereferenced static; a call result or a temporary cannot be assigned",
+            )),
         }
     }
 }
@@ -2679,6 +2681,37 @@ fn pattern_is_none(pattern: &Pat) -> bool {
         Pat::Paren(paren) => pattern_is_none(&paren.pat),
         _ => false,
     }
+}
+
+/// The storage behind a guard chain such as `MUTEX.lock().unwrap()`, so
+/// `*guard = value` writes the storage instead of the guard copy. Only the
+/// wrappers whose Luau mapping returns the storage itself are stripped, and
+/// the chain must end at a path, a field, or an index.
+fn guard_place(expr: &Expr) -> Option<&Expr> {
+    let mut current = strip_reference(expr);
+    if let Expr::MethodCall(call) = current
+        && matches!(
+            call.method.to_string().as_str(),
+            "unwrap" | "expect" | "unwrap_or_else"
+        )
+    {
+        current = strip_reference(&call.receiver);
+    }
+    let mut locked = false;
+    while let Expr::MethodCall(call) = current {
+        match call.method.to_string().as_str() {
+            "lock" | "read" | "write" | "borrow" | "borrow_mut" | "deref" => {
+                locked = true;
+                current = strip_reference(&call.receiver);
+            }
+            _ => return None,
+        }
+    }
+    if !locked {
+        return None;
+    }
+    matches!(current, Expr::Path(_) | Expr::Field(_) | Expr::Index(_))
+        .then_some(current)
 }
 
 fn strip_reference_pattern(pattern: &Pat) -> &Pat {

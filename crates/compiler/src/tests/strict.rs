@@ -2902,31 +2902,33 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     assert!(error.contains("indexed directly"), "{error}");
 }
 
-/// A lock guard aliases the static behind it, so a guard-returning helper
-/// stays on the inline path. Assigning through its result writes the static
-/// instead of emitting `helper() = value`, which is not Luau.
+/// A lock guard is a copy, so `*LOCK.lock().unwrap() = value` must write the
+/// static rather than the guard. The guard wrappers resolve to the storage.
 #[test]
-fn strict_assigns_through_a_guard_returning_helper() {
+fn strict_writes_through_a_static_guard() {
     let handler = r#"
-use std::sync::{Mutex, MutexGuard};
+use std::sync::Mutex;
 struct Status { ready: bool }
 static LOCK: Mutex<Status> = Mutex::new(Status { ready: false });
-fn lock_status() -> MutexGuard<'static, Status> {
-    LOCK.lock().unwrap()
-}
 fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    *lock_status() = Status { ready: true };
+    *LOCK.lock().unwrap() = Status { ready: true };
+    *LOCK.lock().unwrap_or_else(|error| error.into_inner()) = Status { ready: false };
     Ok(vec![Op::log("done")])
 }
 "#;
     let output = compile_strict(handler, &[]).expect("compile");
-    assert!(output.contains("__static_main__LOCK = "), "{output}");
-    assert!(!output.contains("() = "), "{output}");
+    assert!(
+        output.contains("__static_main__LOCK = { ready = true }"),
+        "{output}"
+    );
+    assert!(
+        output.contains("__static_main__LOCK = { ready = false }"),
+        "{output}"
+    );
 }
 
-/// A helper that is not a guard still becomes a local Luau function. Its
-/// result is a value, not a place, so assigning through it fails closed
-/// instead of emitting `helper() = value`.
+/// A helper result and a block are values, not places. Assigning through them
+/// fails closed instead of emitting `helper() = value` or writing a temporary.
 #[test]
 fn strict_rejects_an_assignment_through_a_call_result() {
     let handler = r#"
@@ -2939,6 +2941,22 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 "#;
     let error = compile_strict(handler, &[]).expect_err("call result target");
+    assert!(error.contains("assignment target"), "{error}");
+    assert!(error.contains("widget.rs:"), "{error}");
+}
+
+#[test]
+fn strict_rejects_a_block_wrapped_call_result_target() {
+    let handler = r#"
+fn status() -> Value {
+    json!({ "ready": true })
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    *{ status() } = json!({ "ready": false });
+    Ok(vec![Op::log("done")])
+}
+"#;
+    let error = compile_strict(handler, &[]).expect_err("block target");
     assert!(error.contains("assignment target"), "{error}");
     assert!(error.contains("widget.rs:"), "{error}");
 }
