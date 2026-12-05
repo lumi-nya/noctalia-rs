@@ -1,5 +1,6 @@
 [workspace]
 members  = ["crates/*", "example", "template"]
+exclude  = ["harness"]
 resolver = "3"
 
 [workspace.metadata.crane]

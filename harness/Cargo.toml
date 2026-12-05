@@ -1,0 +1,26 @@
+[package]
+name = "noctalia-rs-harness"
+version = "0.4.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/lumi673/noctalia-rs"
+homepage = "https://github.com/lumi673/noctalia-rs"
+description = "Headless parity harness for Noctalia plugins"
+publish = true
+
+[workspace]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+toml = "0.8"
+
+[[bin]]
+name = "noctalia-harness"
+path = "src/main.rs"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+opt-level = 3

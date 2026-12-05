@@ -76,6 +76,21 @@ cp target/release/my-plugin dist/my-helper
 Add `dist` as a local plugin source in Noctalia and enable the plugin id. Replace
 `my-plugin` with your crate name.
 
+## Parity harness
+
+`harness/` runs the real Noctalia shell on a private headless Umbriel compositor,
+installs the emitted plugin, drives it through `noctalia msg`, and captures real
+screenshots with `grim`. It is a separate workspace excluded from this one and is
+never a dependency of `noctalia-rs` or a generated plugin.
+
+```sh
+cargo build --release --manifest-path harness/Cargo.toml
+harness/target/release/noctalia-harness init dist
+harness/target/release/noctalia-harness parity scenario.json --out shots/
+```
+
+See [harness/README.md](harness/README.md).
+
 ## More documentation
 
 - [Getting started](docs/getting-started.md)
@@ -84,3 +99,4 @@ Add `dist` as a local plugin source in Noctalia and enable the plugin id. Replac
 - [Nix packaging](docs/nix-packaging.md)
 - [Parity checks](docs/parity-checks.md)
 - [Performance harness](docs/performance.md)
+- [Plugin parity harness](harness/README.md)
