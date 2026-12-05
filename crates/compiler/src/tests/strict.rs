@@ -2396,7 +2396,7 @@ fn below(n: i64) -> bool { n < 2 }
 
 fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     let mut n = 0;
-    while below(n) {
+    while below(n + 1) {
         n += 1;
     }
     Ok(vec![Op::log(n.to_string())])
@@ -2406,6 +2406,30 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
         compile_strict(handler, &[]).expect_err("loop condition helper");
     assert!(error.contains("widget.rs:"), "{error}");
     assert!(error.contains("loop condition"), "{error}");
+}
+
+/// A place argument is re-evaluated where it appears, so a helper call with a
+/// place argument stays in the loop condition and updates each iteration.
+#[test]
+fn strict_compiles_a_place_argument_in_a_loop_condition() {
+    let handler = r#"
+fn below(n: i64) -> bool { n < 2 }
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut n = 0;
+    while below(n) {
+        n += 1;
+    }
+    Ok(vec![Op::log(n.to_string())])
+}
+"#;
+    let output = compile_strict(handler, &[]).expect("loop condition place");
+    let line = output
+        .lines()
+        .find(|line| line.trim_start().starts_with("while "))
+        .expect("while line");
+    assert!(line.contains("__noctalia_helper_main__below_"), "{output}");
+    assert!(line.contains("(n)"), "{output}");
 }
 
 #[test]

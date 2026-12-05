@@ -1401,6 +1401,7 @@ impl<'a> Emitter<'a> {
             text: receiver.to_owned(),
             ty: Ty::VALUE,
             container: StaticKind::Value,
+            place: false,
         }];
         let args = call.args.iter().collect::<Vec<_>>();
         let params = typed_args(&helper.function);

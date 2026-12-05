@@ -707,6 +707,11 @@ impl<'a> Emitter<'a> {
                 Binding::Context(_) | Binding::Ops(_) => {
                     args.push("nil".to_owned());
                 }
+                Binding::Local {
+                    text, place: true, ..
+                } => {
+                    args.push(text);
+                }
                 Binding::Local { text, .. } => {
                     let local = self.temp();
                     self.line(&format!("local {local} = {text}"));
@@ -743,6 +748,11 @@ impl<'a> Emitter<'a> {
             match binding {
                 Binding::Context(_) | Binding::Ops(_) => {
                     args.push("nil".to_owned());
+                }
+                Binding::Local {
+                    text, place: true, ..
+                } => {
+                    args.push(text);
                 }
                 Binding::Local { text, .. } => {
                     let arg = self.temp();
