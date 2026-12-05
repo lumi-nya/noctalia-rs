@@ -151,6 +151,11 @@ the `json!` form.
 A plugin that writes `json!({ "gap": 4 })` must build
 `Props::new().int("gap", 4)` instead, and a plugin whose config default is not a
 literal must move the default into the setting declaration in `noctalia.toml`.
+A plugin that imports a helper-only API now imports it from `noctalia_rs::compat`.
+The eight corpus plugins that still use the old paths are `bangumi-progress`,
+`github-kanban`, `keymap`, `mullvad`, `pixel-shift`, `settings-to-nix`,
+`terminal-widgets`, and `wallpaper-deck`. `github-prs` fails with `E0283` for a
+pre-existing reason unrelated to this move.
 
 In `strict`, `Op::query` is resolved statically. A literal host root and path
 become a direct API 57 call, and the handler's response path receives the result
