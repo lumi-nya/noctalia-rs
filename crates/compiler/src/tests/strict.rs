@@ -2901,3 +2901,44 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     assert!(error.contains("widget.rs:"), "{error}");
     assert!(error.contains("indexed directly"), "{error}");
 }
+
+/// A lock guard aliases the static behind it, so a guard-returning helper
+/// stays on the inline path. Assigning through its result writes the static
+/// instead of emitting `helper() = value`, which is not Luau.
+#[test]
+fn strict_assigns_through_a_guard_returning_helper() {
+    let handler = r#"
+use std::sync::{Mutex, MutexGuard};
+struct Status { ready: bool }
+static LOCK: Mutex<Status> = Mutex::new(Status { ready: false });
+fn lock_status() -> MutexGuard<'static, Status> {
+    LOCK.lock().unwrap()
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    *lock_status() = Status { ready: true };
+    Ok(vec![Op::log("done")])
+}
+"#;
+    let output = compile_strict(handler, &[]).expect("compile");
+    assert!(output.contains("__static_main__LOCK = "), "{output}");
+    assert!(!output.contains("() = "), "{output}");
+}
+
+/// A helper that is not a guard still becomes a local Luau function. Its
+/// result is a value, not a place, so assigning through it fails closed
+/// instead of emitting `helper() = value`.
+#[test]
+fn strict_rejects_an_assignment_through_a_call_result() {
+    let handler = r#"
+fn status() -> Value {
+    json!({ "ready": true })
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    *status() = json!({ "ready": false });
+    Ok(vec![Op::log("done")])
+}
+"#;
+    let error = compile_strict(handler, &[]).expect_err("call result target");
+    assert!(error.contains("assignment target"), "{error}");
+    assert!(error.contains("widget.rs:"), "{error}");
+}

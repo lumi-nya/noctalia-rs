@@ -2615,7 +2615,17 @@ impl<'a> Emitter<'a> {
                 }
             }
             Expr::Unary(unary) if matches!(unary.op, UnOp::Deref(_)) => {
-                self.assign_target(&unary.expr, is_local)
+                self.assign_target(strip_reference(&unary.expr), is_local)
+            }
+            Expr::Call(call)
+                if self.helper(call).is_some_and(|helper| {
+                    self.local_helper_name(&helper).is_some()
+                }) =>
+            {
+                Err(Error::at(
+                    expr.span(),
+                    "an assignment target cannot be a local helper call: the generated Luau would assign to the call result, so bind the value first",
+                ))
             }
             _ => {
                 let (text, _) = self.expr(expr)?;

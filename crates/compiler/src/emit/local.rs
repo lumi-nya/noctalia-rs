@@ -31,12 +31,32 @@ fn is_mut_ops_vec(ty: &Type) -> bool {
 /// semantics. Mutable aliases other than `&mut Vec<Op>` still use the inline
 /// path, which preserves their writebacks.
 fn emittable(helper: &Helper) -> bool {
-    if helper.class.is_some() {
+    if helper.class.is_some() || returns_guard(helper) {
         return false;
     }
     typed_args(&helper.function).iter().all(|(pattern, ty)| {
         matches!(pattern, Pat::Ident(_)) && !is_mut_other(ty)
     })
+}
+
+/// A lock guard aliases the static behind it. A local Luau function would
+/// return a copy, so `*helper() = value` would rebind the copy, not the
+/// static. These helpers stay on the inline path, which keeps the writeback.
+fn returns_guard(helper: &Helper) -> bool {
+    let syn::ReturnType::Type(_, ty) = &helper.function.sig.output else {
+        return false;
+    };
+    let Type::Path(path) = &**ty else {
+        return false;
+    };
+    matches!(
+        path.path
+            .segments
+            .last()
+            .map(|segment| segment.ident.to_string())
+            .as_deref(),
+        Some("MutexGuard" | "RwLockReadGuard" | "RwLockWriteGuard")
+    )
 }
 
 fn is_mut_other(ty: &Type) -> bool {
