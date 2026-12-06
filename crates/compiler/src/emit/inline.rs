@@ -135,6 +135,18 @@ impl<'a> Emitter<'a> {
         Ok(bindings)
     }
 
+    /// A place reads storage, so its text can be passed to a helper without a
+    /// snapshot. A call or a literal is a value and keeps the snapshot.
+    fn place_argument(expr: &Expr) -> bool {
+        match strip_reference(expr) {
+            Expr::Path(_) | Expr::Field(_) | Expr::Index(_) => true,
+            Expr::Unary(unary) if matches!(unary.op, UnOp::Deref(_)) => {
+                Self::place_argument(&unary.expr)
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn binding(
         &mut self,
         pattern: &Pat,
@@ -218,7 +230,9 @@ impl<'a> Emitter<'a> {
                 span: argument.span(),
             });
         }
+        let before = self.out.len();
         let (text, value) = self.expr(argument)?;
+        let silent = self.out.len() == before;
         let argument_null = value.null || text == "nil";
         let declared = type_hint(ty);
         let mut value = if declared.base == Base::Value {
@@ -246,6 +260,8 @@ impl<'a> Emitter<'a> {
             text,
             ty: value,
             container: kind,
+            place: Self::place_argument(argument),
+            silent,
         })
     }
 
@@ -608,6 +624,7 @@ impl<'a> Emitter<'a> {
                     text,
                     ty,
                     container,
+                    ..
                 } => {
                     let lua = self.bind_name(&name);
                     self.line(&format!("local {lua} = {text}"));
@@ -954,6 +971,12 @@ pub(crate) enum Binding {
         text: String,
         ty: Ty,
         container: StaticKind,
+        /// The argument is a place, so its text can be passed without a
+        /// snapshot and re-evaluated where it appears.
+        place: bool,
+        /// Lowering the argument emitted no statements, so nothing between it
+        /// and the call can change what the place reads.
+        silent: bool,
     },
     Mut {
         name: String,
