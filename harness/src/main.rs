@@ -246,7 +246,6 @@ fn cmd_schema() -> Result<(), Box<dyn std::error::Error>> {
             "show_text": true,
             "show_progress": true
         },
-        "settle_ms": 800,
         "steps": [
             { "send": { "entry": "service", "event": "load", "target": "all" } },
             { "send": { "entry": "service", "event": "start", "target": "all", "payload": "5m tea" } },

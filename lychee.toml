@@ -1,5 +1,1 @@
-exclude = [
-  "https://fsf.org/",
-  # A DOCTYPE identifier in the generated dbus config, not a page to fetch.
-  "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd",
-]
+exclude = ["https://fsf.org/"]

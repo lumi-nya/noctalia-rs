@@ -39,7 +39,7 @@ impl BarSpec {
     }
 }
 
-/// The run's limits. A step that would exceed either bound fails the run.
+/// The run's limits. A step that crosses either bound fails the run.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Bounds {
     /// Wall-clock limit for the steps, in milliseconds.
@@ -178,7 +178,7 @@ pub struct Send {
     pub entry: String,
     /// Event name, such as `load`, `render`, `query`, or `ipc`.
     pub event: String,
-    /// IPC target. `all` for services, `bar:<name>` for widgets.
+    /// IPC target, such as `bar:<name>`. Defaults to `all`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
     /// Event payload.
@@ -239,13 +239,6 @@ pub struct Scenario {
     /// Steps in order.
     #[serde(default)]
     pub steps: Vec<Step>,
-    /// Time to wait for the first frame, in milliseconds.
-    #[serde(default = "default_settle")]
-    pub settle_ms: u64,
-}
-
-fn default_settle() -> u64 {
-    800
 }
 
 impl Scenario {
@@ -339,7 +332,7 @@ pub fn init(plugin_dir: &Path) -> Result<Scenario, BoxError> {
     }
     let mut settings = BTreeMap::new();
     let mut steps = Vec::new();
-    let mut bar = None;
+    let mut widgets = Vec::new();
 
     for kind in [
         "service",
@@ -373,11 +366,7 @@ pub fn init(plugin_dir: &Path) -> Result<Scenario, BoxError> {
                 }
                 "widget" => {
                     collect_defaults(entry, &mut settings);
-                    bar = Some(BarSpec {
-                        name: Some("default".to_owned()),
-                        center: vec![id.to_owned()],
-                        ..BarSpec::default()
-                    });
+                    widgets.push(id.to_owned());
                     steps.push(Step {
                         send: Some(Send {
                             entry: id.to_owned(),
@@ -486,6 +475,11 @@ pub fn init(plugin_dir: &Path) -> Result<Scenario, BoxError> {
         }),
         ..Step::default()
     });
+    let bar = (!widgets.is_empty()).then(|| BarSpec {
+        name: Some("default".to_owned()),
+        center: widgets,
+        ..BarSpec::default()
+    });
 
     Ok(Scenario {
         plugin: plugin_dir.to_path_buf(),
@@ -499,7 +493,6 @@ pub fn init(plugin_dir: &Path) -> Result<Scenario, BoxError> {
         plugin_settings,
         files: BTreeMap::new(),
         steps,
-        settle_ms: default_settle(),
     })
 }
 
@@ -525,20 +518,5 @@ fn collect_defaults(value: &Toml, settings: &mut BTreeMap<String, Toml>) {
         | Toml::Float(_)
         | Toml::Boolean(_)
         | Toml::Datetime(_) => {}
-    }
-}
-
-/// The IPC target for an entry kind when a step does not name one.
-#[must_use]
-pub fn inferred_target(kind: &str, bar_name: &str) -> String {
-    match kind {
-        "service" => "all".to_owned(),
-        "widget" => format!("bar:{bar_name}"),
-        "launcher_provider" => "launcher".to_owned(),
-        "panel" => "panel".to_owned(),
-        "layer" => "layer".to_owned(),
-        "desktop_widget" => "desktop-widget".to_owned(),
-        "shortcut" => "shortcut".to_owned(),
-        _ => "all".to_owned(),
     }
 }

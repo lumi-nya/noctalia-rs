@@ -17,7 +17,7 @@ use serde_json::Value;
 use tempfile::{Builder, TempDir};
 use toml::Value as Toml;
 
-use crate::scenario::{Expect, Scenario, Step, inferred_target};
+use crate::scenario::{Expect, Scenario, Step};
 
 type BoxError = Box<dyn std::error::Error>;
 
@@ -136,7 +136,7 @@ impl Drop for Sandbox {
 fn stop_child(child: &mut Child) {
     #[cfg(unix)]
     {
-        if let Some(pid) = child.id().checked_into_i32() {
+        if let Ok(pid) = i32::try_from(child.id()) {
             let _ = Command::new("kill")
                 .args(["-TERM", &format!("-{pid}")])
                 .stdout(Stdio::null())
@@ -146,16 +146,6 @@ fn stop_child(child: &mut Child) {
     }
     let _ = child.kill();
     let _ = child.wait();
-}
-
-trait CheckedInto {
-    fn checked_into_i32(self) -> Option<i32>;
-}
-
-impl CheckedInto for u32 {
-    fn checked_into_i32(self) -> Option<i32> {
-        i32::try_from(self).ok()
-    }
 }
 
 impl Sandbox {
@@ -379,13 +369,20 @@ impl Sandbox {
             )
             .into());
         }
-        let deadline = Instant::now() + timeout;
-        while Instant::now() < deadline {
-            let output = self.run("umbriel", &["layers"])?;
-            if output.stdout.contains("noctalia-bar-default") {
-                break;
-            }
-            sleep(Duration::from_millis(100));
+        let bar_name =
+            scenario.bar.as_ref().map_or("default", |bar| bar.name());
+        let layer = format!("noctalia-bar-{bar_name}");
+        let ready = wait_until(timeout, || {
+            self.run("umbriel", &["layers"])
+                .is_ok_and(|output| output.stdout.contains(&layer))
+        });
+        if !ready {
+            let log = fs::read_to_string(&log_path).unwrap_or_default();
+            return Err(format!(
+                "bar {bar_name} did not appear; last log:\n{}",
+                tail(&log, 40)
+            )
+            .into());
         }
         let _ = self.run("noctalia", &["msg", "panel-close", "setup-wizard"]);
         let _ = self.umbriel_settle();
@@ -465,9 +462,7 @@ fn write_umbriel_config(path: &Path) -> Result<(), BoxError> {
 fn write_dbus_config(path: &Path) -> Result<(), BoxError> {
     fs::write(
         path,
-        r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
- "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
-<busconfig>
+        r#"<busconfig>
   <type>session</type>
   <listen>unix:tmpdir=/tmp</listen>
   <auth>EXTERNAL</auth>
@@ -680,15 +675,6 @@ pub fn run(
                 break;
             }
         }
-        let elapsed =
-            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        if elapsed > scenario.bounds.timeout_ms {
-            report.failures.push(format!(
-                "steps ran for {elapsed}ms, over the timeout_ms bound of {}",
-                scenario.bounds.timeout_ms
-            ));
-            break;
-        }
         match execute(&sandbox, scenario, step, &out) {
             Ok(trace) => {
                 if let Some(shot) = &trace.shot {
@@ -724,8 +710,22 @@ pub fn run(
                 });
             }
         }
+        let elapsed =
+            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        if elapsed > scenario.bounds.timeout_ms {
+            report.failures.push(format!(
+                "steps ran for {elapsed}ms, over the timeout_ms bound of {}",
+                scenario.bounds.timeout_ms
+            ));
+            break;
+        }
     }
     report.layers = sandbox.layers();
+    if options.keep {
+        report.root = Some(sandbox.root.path().to_string_lossy().into_owned());
+        sandbox.shutdown();
+        std::mem::forget(sandbox);
+    }
     if let Some(path) = &options.trace {
         let path = if path.is_absolute() {
             path.clone()
@@ -737,11 +737,6 @@ pub fn run(
         }
         let text = serde_json::to_string_pretty(&report)?;
         fs::write(path, format!("{text}\n"))?;
-    }
-    if options.keep {
-        report.root = Some(sandbox.root.path().to_string_lossy().into_owned());
-        sandbox.shutdown();
-        std::mem::forget(sandbox);
     }
     Ok(report)
 }
@@ -826,10 +821,7 @@ fn execute(
         return check(sandbox, scenario, expect);
     }
     if let Some(send) = &step.send {
-        let target = send
-            .target
-            .clone()
-            .unwrap_or_else(|| inferred_target("service", "default"));
+        let target = send.target.clone().unwrap_or_else(|| "all".to_owned());
         let selector = format!("{}:{}", scenario.plugin_id, send.entry);
         let mut args = vec![
             "msg".to_owned(),
@@ -918,7 +910,7 @@ fn execute(
             args.push(id);
         }
         let output = sandbox.run("noctalia", &args)?;
-        return Ok(TraceStep {
+        let trace = TraceStep {
             action: "panel_close".to_owned(),
             command: format!("noctalia {}", args.join(" ")),
             status: output.status,
@@ -926,7 +918,15 @@ fn execute(
             stderr: output.stderr,
             shot: None,
             expect: None,
-        });
+        };
+        if trace.status != Some(0) {
+            return Err(format!(
+                "{} failed: {} {}",
+                trace.command, trace.stdout, trace.stderr
+            )
+            .into());
+        }
+        return Ok(trace);
     }
     if step.settle.unwrap_or(false) {
         sandbox.umbriel_settle()?;

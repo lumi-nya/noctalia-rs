@@ -28,6 +28,10 @@ default = true
 id = "bar"
 entry = "bar.luau"
 
+[[widget]]
+id = "second"
+entry = "second.luau"
+
   [[widget.setting]]
   key = "show"
   label_key = "settings.show.label"
@@ -62,7 +66,10 @@ glyph = "search"
         scenario.settings.get("show"),
         Some(&toml::Value::Boolean(false))
     );
-    assert_eq!(scenario.bar.as_ref().expect("bar").center, vec!["bar"]);
+    assert_eq!(
+        scenario.bar.as_ref().expect("bar").center,
+        vec!["bar", "second"]
+    );
     assert_eq!(scenario.bounds.timeout_ms, 30_000);
     assert_eq!(scenario.bounds.max_wait_ms, 15_000);
     assert!(

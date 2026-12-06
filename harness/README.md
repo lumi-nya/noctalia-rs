@@ -88,8 +88,9 @@ screenshot. It exits nonzero on any failed step, missing plugin, missing bar, an
 ## Bounds and end goals
 
 Every scenario declares its bounds. `timeout_ms` limits the wall clock of the
-steps, and `max_wait_ms` limits their total `wait`. A step that would cross
-either bound fails the run and stops it there.
+steps, and `max_wait_ms` limits their total `wait`. A step that crosses either
+bound fails the run and stops it there. A command that never returns is bounded
+only by whoever runs the harness, so wrap a run in `timeout`.
 
 Every scenario also checks at least one end goal with `expect`. An expectation
 reads raw data and compares it. `run` executes a command in the sandbox
