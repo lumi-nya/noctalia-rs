@@ -17,7 +17,7 @@ use serde_json::Value;
 use tempfile::{Builder, TempDir};
 use toml::Value as Toml;
 
-use crate::scenario::{Scenario, Step, inferred_target};
+use crate::scenario::{Expect, Scenario, Step, inferred_target};
 
 type BoxError = Box<dyn std::error::Error>;
 
@@ -54,6 +54,17 @@ pub struct Shot {
     pub path: String,
 }
 
+/// One checked expectation.
+#[derive(Clone, Debug, Serialize)]
+pub struct ExpectTrace {
+    /// Command or file the raw data came from.
+    pub source: String,
+    /// What was expected, rendered for a log line.
+    pub expected: String,
+    /// Whether the raw data satisfied the expectation.
+    pub passed: bool,
+}
+
 /// One executed step.
 #[derive(Clone, Debug, Serialize)]
 pub struct TraceStep {
@@ -70,6 +81,9 @@ pub struct TraceStep {
     /// Screenshot written by this step.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shot: Option<Shot>,
+    /// Raw-data check, when this step was an expectation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expect: Option<ExpectTrace>,
 }
 
 /// The run result.
@@ -283,6 +297,12 @@ impl Sandbox {
     fn umbriel_settle(&self) -> Result<(), BoxError> {
         let _ = self.run("umbriel", &["settle"])?;
         Ok(())
+    }
+
+    fn plugin_data(&self, scenario: &Scenario) -> PathBuf {
+        self.state
+            .join("noctalia/plugins/data")
+            .join(&scenario.plugin_id)
     }
 
     fn wait_for_output(&self, timeout: Duration) -> Result<(), BoxError> {
@@ -647,11 +667,47 @@ pub fn run(
         failures: Vec::new(),
         root: None,
     };
+    let mut waited = 0_u64;
+    let started = Instant::now();
     for step in &scenario.steps {
+        if let Some(ms) = step.wait {
+            waited = waited.saturating_add(ms);
+            if waited > scenario.bounds.max_wait_ms {
+                report.failures.push(format!(
+                    "waits reached {waited}ms, over the max_wait_ms bound of {}",
+                    scenario.bounds.max_wait_ms
+                ));
+                break;
+            }
+        }
+        let elapsed =
+            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        if elapsed > scenario.bounds.timeout_ms {
+            report.failures.push(format!(
+                "steps ran for {elapsed}ms, over the timeout_ms bound of {}",
+                scenario.bounds.timeout_ms
+            ));
+            break;
+        }
         match execute(&sandbox, scenario, step, &out) {
             Ok(trace) => {
                 if let Some(shot) = &trace.shot {
                     report.shots.push(shot.clone());
+                }
+                if let Some(check) = &trace.expect
+                    && !check.passed
+                {
+                    let detail = if !trace.stderr.is_empty() {
+                        clip(&trace.stderr, 400)
+                    } else if trace.stdout.trim().is_empty() {
+                        "<empty>".to_owned()
+                    } else {
+                        clip(&trace.stdout, 400)
+                    };
+                    report.failures.push(format!(
+                        "{} did not satisfy {}: {detail}",
+                        check.source, check.expected
+                    ));
                 }
                 report.steps.push(trace);
             }
@@ -664,6 +720,7 @@ pub fn run(
                     stdout: String::new(),
                     stderr: error.to_string(),
                     shot: None,
+                    expect: None,
                 });
             }
         }
@@ -689,6 +746,75 @@ pub fn run(
     Ok(report)
 }
 
+/// Reads one raw-data source and checks it.
+fn check(
+    sandbox: &Sandbox,
+    scenario: &Scenario,
+    expect: &Expect,
+) -> Result<TraceStep, BoxError> {
+    let source = expect
+        .command()
+        .or_else(|| expect.path())
+        .unwrap_or_default()
+        .to_owned();
+    let mut stdout = String::new();
+    let mut stderr = String::new();
+    let mut status = Some(0);
+    if let Some(command) = expect.command() {
+        let words = command.split_whitespace().collect::<Vec<_>>();
+        let Some((program, args)) = words.split_first() else {
+            return Err(format!("{command} is empty").into());
+        };
+        let output = sandbox.run(program, args)?;
+        if output.status != Some(0) {
+            return Err(format!(
+                "{command} failed: {} {}",
+                output.stdout, output.stderr
+            )
+            .into());
+        }
+        stdout = output.stdout;
+    } else if let Some(path) = expect.path() {
+        let path = if Path::new(path).is_absolute() {
+            PathBuf::from(path)
+        } else {
+            sandbox.plugin_data(scenario).join(path)
+        };
+        match fs::read_to_string(&path) {
+            Ok(text) => stdout = text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                status = Some(1);
+                stderr = format!("{}: {error}", path.display());
+            }
+        }
+    }
+    let passed = status == Some(0) && expect.matches(&stdout);
+    Ok(TraceStep {
+        action: "expect".to_owned(),
+        command: source.clone(),
+        status,
+        stdout,
+        stderr,
+        shot: None,
+        expect: Some(ExpectTrace {
+            source,
+            expected: expect.expected(),
+            passed,
+        }),
+    })
+}
+
+/// Shortens long raw data for a failure message.
+fn clip(text: &str, max: usize) -> String {
+    let trimmed = text.trim();
+    if trimmed.chars().count() <= max {
+        return trimmed.to_owned();
+    }
+    let head = trimmed.chars().take(max).collect::<String>();
+    format!("{head}...")
+}
+
 #[allow(clippy::too_many_arguments)]
 fn execute(
     sandbox: &Sandbox,
@@ -696,6 +822,9 @@ fn execute(
     step: &Step,
     out: &Path,
 ) -> Result<TraceStep, BoxError> {
+    if let Some(expect) = &step.expect {
+        return check(sandbox, scenario, expect);
+    }
     if let Some(send) = &step.send {
         let target = send
             .target
@@ -724,6 +853,7 @@ fn execute(
             stdout: output.stdout,
             stderr: output.stderr,
             shot: None,
+            expect: None,
         };
         if trace.status != Some(0) {
             return Err(format!(
@@ -757,6 +887,7 @@ fn execute(
             stdout: output.stdout,
             stderr: output.stderr,
             shot: Some(shot),
+            expect: None,
         });
     }
     if let Some(id) = &step.panel_open {
@@ -774,6 +905,7 @@ fn execute(
             stdout: output.stdout,
             stderr: output.stderr,
             shot: None,
+            expect: None,
         };
         if trace.status != Some(0) {
             return Err(format!("{id} did not open: {}", trace.stderr).into());
@@ -793,6 +925,7 @@ fn execute(
             stdout: output.stdout,
             stderr: output.stderr,
             shot: None,
+            expect: None,
         });
     }
     if step.settle.unwrap_or(false) {
@@ -804,6 +937,7 @@ fn execute(
             stdout: String::new(),
             stderr: String::new(),
             shot: None,
+            expect: None,
         });
     }
     if let Some(ms) = step.wait {
@@ -815,6 +949,7 @@ fn execute(
             stdout: String::new(),
             stderr: String::new(),
             shot: None,
+            expect: None,
         });
     }
     Err("empty scenario step".into())

@@ -13,7 +13,9 @@ pub mod scenario;
 
 pub use check::{CheckReport, check_dir};
 pub use parity::{ParityOptions, ParityReport, run};
-pub use scenario::{BarSpec, Scenario, Send, Step, init};
+pub use scenario::{
+    BarSpec, Bounds, Expect, Scenario, Send, Step, init, json_contains,
+};
 
 /// The harness crate version.
 #[must_use]

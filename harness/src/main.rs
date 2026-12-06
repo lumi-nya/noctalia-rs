@@ -99,8 +99,9 @@ fn print_help() {
            schema  Print an example scenario.\n\n\
          parity starts a private headless Umbriel compositor and the real\n\
          Noctalia shell. It never touches the running desktop and never posts a\n\
-         real notification. Screenshots are `grim -o HEADLESS-1` captures of the\n\
-         real shell.",
+         real notification. Every scenario declares its bounds and at least one\n\
+         expect step, which checks raw data from a command or a plugin data\n\
+         file. Screenshots are `grim -o HEADLESS-1` artifacts, not the verdict.",
         noctalia_rs_harness::version()
     );
 }
@@ -155,6 +156,25 @@ fn cmd_parity(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
     for step in &report.steps {
         if let Some(shot) = &step.shot {
             println!("shot {} {}", shot.name, shot.path);
+        }
+        if let Some(check) = &step.expect {
+            println!(
+                "expect {} {} {}",
+                check.source,
+                if check.passed { "ok" } else { "FAIL" },
+                check.expected
+            );
+            if !check.passed {
+                let observed = step.stdout.trim();
+                println!(
+                    "  observed {}",
+                    if observed.is_empty() {
+                        "<empty>"
+                    } else {
+                        observed
+                    }
+                );
+            }
         }
         if step.status.is_some_and(|status| status != 0) {
             println!(
@@ -215,6 +235,7 @@ fn cmd_schema() -> Result<(), Box<dyn std::error::Error>> {
         "$comment": "noctalia-harness parity scenario",
         "plugin": "./dist",
         "plugin_id": "dontblameme/timed",
+        "bounds": { "timeout_ms": 30000, "max_wait_ms": 15000 },
         "bar": {
             "name": "default",
             "start": [],
@@ -228,10 +249,13 @@ fn cmd_schema() -> Result<(), Box<dyn std::error::Error>> {
         "settle_ms": 800,
         "steps": [
             { "send": { "entry": "service", "event": "load", "target": "all" } },
+            { "send": { "entry": "service", "event": "start", "target": "all", "payload": "5m tea" } },
             { "send": { "entry": "timed_indicator", "event": "render", "target": "bar:default" } },
             { "shot": "bar" },
+            { "expect": { "file": "timers.json", "json": { "timers": [ { "label": "5m", "message": "tea" } ] } } },
             { "panel_open": "dontblameme/timed:panel" },
             { "shot": "panel" },
+            { "expect": { "run": "noctalia msg status", "json": { "activePanelId": "dontblameme/timed:panel" } } },
             { "panel_close": "" },
             { "panel_open": "launcher" },
             { "send": { "entry": "launcher", "event": "query", "target": "launcher", "payload": { "text": "5m" } } },

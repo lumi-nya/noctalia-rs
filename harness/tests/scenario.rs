@@ -4,7 +4,7 @@
 
 use std::fs;
 
-use noctalia_rs_harness::{check_dir, init};
+use noctalia_rs_harness::{Scenario, check_dir, init, json_contains};
 use serde_json::json;
 
 #[test]
@@ -63,6 +63,12 @@ glyph = "search"
         Some(&toml::Value::Boolean(false))
     );
     assert_eq!(scenario.bar.as_ref().expect("bar").center, vec!["bar"]);
+    assert_eq!(scenario.bounds.timeout_ms, 30_000);
+    assert_eq!(scenario.bounds.max_wait_ms, 15_000);
+    assert!(
+        scenario.steps.iter().any(|step| step.expect.is_some()),
+        "init must write a raw-data check"
+    );
 
     scenario
         .steps
@@ -153,4 +159,115 @@ entry = "service.luau"
         "{:?}",
         report.errors
     );
+}
+
+fn load_steps(
+    dir: &std::path::Path,
+    bounds: &str,
+    steps: &str,
+) -> Result<Scenario, String> {
+    let path = dir.join("scenario.json");
+    fs::write(
+        &path,
+        format!(
+            r#"{{"plugin": "./dist", "plugin_id": "me/example", "bounds": {bounds}, "steps": {steps}}}"#
+        ),
+    )
+    .expect("scenario");
+    Scenario::load(&path).map_err(|error| error.to_string())
+}
+
+#[test]
+fn load_rejects_a_scenario_without_bounds() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("scenario.json");
+    fs::write(
+        &path,
+        r#"{"plugin": "./dist", "plugin_id": "me/example", "steps": [{"expect": {"run": "noctalia msg status", "json": {"barVisible": true}}}]}"#,
+    )
+    .expect("scenario");
+    let error = Scenario::load(&path)
+        .expect_err("missing bounds")
+        .to_string();
+    assert!(error.contains("bounds"), "{error}");
+}
+
+#[test]
+fn load_rejects_a_scenario_without_a_raw_check() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let error = load_steps(
+        dir.path(),
+        r#"{"timeout_ms": 1000, "max_wait_ms": 1000}"#,
+        r#"[{"shot": "bar"}]"#,
+    )
+    .expect_err("screenshots only");
+    assert!(error.contains("no expect step"), "{error}");
+}
+
+#[test]
+fn load_rejects_an_expect_with_two_sources() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let error = load_steps(
+        dir.path(),
+        r#"{"timeout_ms": 1000, "max_wait_ms": 1000}"#,
+        r#"[{"expect": {"run": "noctalia msg status", "file": "timers.json", "equals": "ok"}}]"#,
+    )
+    .expect_err("two sources");
+    assert!(error.contains("exactly one of run or file"), "{error}");
+}
+
+#[test]
+fn load_rejects_an_expect_without_a_comparison() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let error = load_steps(
+        dir.path(),
+        r#"{"timeout_ms": 1000, "max_wait_ms": 1000}"#,
+        r#"[{"expect": {"file": "timers.json"}}]"#,
+    )
+    .expect_err("no comparison");
+    assert!(error.contains("exactly one of equals"), "{error}");
+}
+
+#[test]
+fn load_accepts_a_bounded_scenario_with_a_check() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let scenario = load_steps(
+        dir.path(),
+        r#"{"timeout_ms": 2000, "max_wait_ms": 1000}"#,
+        r#"[{"expect": {"file": "timers.json", "json": {"timers": []}}}]"#,
+    )
+    .expect("valid scenario");
+    assert_eq!(scenario.bounds.timeout_ms, 2000);
+}
+
+#[test]
+fn json_contains_matches_extra_keys_and_requires_array_length() {
+    let actual =
+        json!({ "barVisible": true, "activePanelId": null, "extra": 1 });
+    assert!(json_contains(&actual, &json!({ "barVisible": true })));
+    assert!(json_contains(&actual, &json!({ "activePanelId": null })));
+    assert!(!json_contains(&actual, &json!({ "panelOpen": false })));
+
+    let timers = json!({ "timers": [{ "id": "tea", "seconds": 300 }] });
+    assert!(json_contains(
+        &timers,
+        &json!({ "timers": [{ "seconds": 300 }] })
+    ));
+    assert!(!json_contains(&timers, &json!({ "timers": [] })));
+    assert!(!json_contains(
+        &timers,
+        &json!({ "timers": [{ "seconds": 299 }] })
+    ));
+}
+
+#[test]
+fn load_rejects_a_step_with_two_actions() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let error = load_steps(
+        dir.path(),
+        r#"{"timeout_ms": 1000, "max_wait_ms": 1000}"#,
+        r#"[{"wait": 100, "shot": "bar"}, {"expect": {"file": "timers.json", "json": {"timers": []}}}]"#,
+    )
+    .expect_err("two actions");
+    assert!(error.contains("step 1 runs 2 actions"), "{error}");
 }

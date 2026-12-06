@@ -39,6 +39,138 @@ impl BarSpec {
     }
 }
 
+/// The run's limits. A step that would exceed either bound fails the run.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Bounds {
+    /// Wall-clock limit for the steps, in milliseconds.
+    pub timeout_ms: u64,
+    /// Total time the steps may spend waiting, in milliseconds.
+    pub max_wait_ms: u64,
+}
+
+/// One check of raw data: a command's stdout or a file's contents.
+///
+/// A relative `file` path is read from the plugin data directory. `run` is
+/// split on whitespace and executed with the sandbox environment, so it talks
+/// to the real shell.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Expect {
+    /// Command whose stdout is the raw data, such as `noctalia msg status`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+    /// File whose contents are the raw data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// Exact text, compared after trimming.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub equals: Option<String>,
+    /// Text the output must contain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contains: Option<String>,
+    /// JSON the output must contain. Objects match by the given keys, arrays
+    /// match by length and element, so extra keys in the output are ignored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub json: Option<Value>,
+}
+
+impl Expect {
+    /// The command to run, if this check reads one.
+    #[must_use]
+    pub fn command(&self) -> Option<&str> {
+        self.run.as_deref()
+    }
+
+    /// The file to read, if this check reads one.
+    #[must_use]
+    pub fn path(&self) -> Option<&str> {
+        self.file.as_deref()
+    }
+
+    /// The expected value, rendered for a failure message.
+    #[must_use]
+    pub fn expected(&self) -> String {
+        if let Some(text) = &self.equals {
+            format!("equals {text:?}")
+        } else if let Some(text) = &self.contains {
+            format!("contains {text:?}")
+        } else if let Some(value) = &self.json {
+            format!("json {value}")
+        } else {
+            "nothing".to_owned()
+        }
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        match (self.run.is_some(), self.file.is_some()) {
+            (true, false) | (false, true) => {}
+            _ => {
+                return Err(
+                    "expect needs exactly one of run or file".to_owned()
+                );
+            }
+        }
+        let comparisons = [
+            self.equals.is_some(),
+            self.contains.is_some(),
+            self.json.is_some(),
+        ]
+        .into_iter()
+        .filter(|set| *set)
+        .count();
+        if comparisons != 1 {
+            return Err(
+                "expect needs exactly one of equals, contains, or json"
+                    .to_owned(),
+            );
+        }
+        if self.run.as_deref() == Some("") || self.file.as_deref() == Some("") {
+            return Err("expect has an empty run or file".to_owned());
+        }
+        Ok(())
+    }
+
+    /// Whether `output` satisfies this check.
+    #[must_use]
+    pub fn matches(&self, output: &str) -> bool {
+        if let Some(expected) = &self.equals {
+            return output.trim() == expected.trim();
+        }
+        if let Some(text) = &self.contains {
+            return output.contains(text);
+        }
+        if let Some(expected) = &self.json {
+            let Ok(actual) = serde_json::from_str::<Value>(output) else {
+                return false;
+            };
+            return json_contains(&actual, expected);
+        }
+        false
+    }
+}
+
+/// Whether `actual` contains `expected`: objects match a subset of their keys,
+/// arrays match by length and element, every other value matches by equality.
+#[must_use]
+pub fn json_contains(actual: &Value, expected: &Value) -> bool {
+    match (actual, expected) {
+        (Value::Object(actual), Value::Object(expected)) => {
+            expected.iter().all(|(key, value)| {
+                actual
+                    .get(key)
+                    .is_some_and(|found| json_contains(found, value))
+            })
+        }
+        (Value::Array(actual), Value::Array(expected)) => {
+            actual.len() == expected.len()
+                && actual
+                    .iter()
+                    .zip(expected)
+                    .all(|(found, want)| json_contains(found, want))
+        }
+        _ => actual == expected,
+    }
+}
+
 /// One real plugin event.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Send {
@@ -78,6 +210,9 @@ pub struct Step {
     /// Wait for a number of milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait: Option<u64>,
+    /// Check raw data from the shell or the plugin data directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expect: Option<Expect>,
 }
 
 /// A parity test.
@@ -87,6 +222,8 @@ pub struct Scenario {
     pub plugin: PathBuf,
     /// Plugin id, such as `dontblameme/timed`.
     pub plugin_id: String,
+    /// The run's limits.
+    pub bounds: Bounds,
     /// Bar layout. Omit when the scenario only drives a panel or launcher.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bar: Option<BarSpec>,
@@ -115,7 +252,57 @@ impl Scenario {
     /// Reads a scenario from disk.
     pub fn load(path: &Path) -> Result<Self, BoxError> {
         let text = fs::read_to_string(path)?;
-        Ok(serde_json::from_str(&text)?)
+        let scenario: Self = serde_json::from_str(&text)?;
+        scenario
+            .validate()
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        Ok(scenario)
+    }
+
+    /// Checks the parts a bare JSON parse cannot: the bounds are positive, and
+    /// at least one step checks raw data instead of only taking a screenshot.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.bounds.timeout_ms == 0 {
+            return Err("bounds.timeout_ms must be positive".to_owned());
+        }
+        if self.bounds.max_wait_ms == 0 {
+            return Err("bounds.max_wait_ms must be positive".to_owned());
+        }
+        let mut checks = 0_usize;
+        for (index, step) in self.steps.iter().enumerate() {
+            let number = index.saturating_add(1);
+            let actions = [
+                step.send.is_some(),
+                step.shot.is_some(),
+                step.panel_open.is_some(),
+                step.panel_close.is_some(),
+                step.settle.is_some(),
+                step.wait.is_some(),
+                step.expect.is_some(),
+            ]
+            .into_iter()
+            .filter(|set| *set)
+            .count();
+            if actions != 1 {
+                return Err(format!(
+                    "step {number} runs {actions} actions; a step runs exactly one"
+                ));
+            }
+            let Some(expect) = &step.expect else {
+                continue;
+            };
+            expect
+                .validate()
+                .map_err(|error| format!("step {number}: {error}"))?;
+            checks = checks.saturating_add(1);
+        }
+        if checks == 0 {
+            return Err(
+                "no expect step: a scenario must check raw data, not only screenshots"
+                    .to_owned(),
+            );
+        }
+        Ok(())
     }
 
     /// Writes a scenario as pretty JSON.
@@ -289,9 +476,24 @@ pub fn init(plugin_dir: &Path) -> Result<Scenario, BoxError> {
         }
     }
 
+    steps.push(Step {
+        expect: Some(Expect {
+            run: Some("noctalia msg plugins list".to_owned()),
+            file: None,
+            equals: None,
+            contains: Some(plugin_id.clone()),
+            json: None,
+        }),
+        ..Step::default()
+    });
+
     Ok(Scenario {
         plugin: plugin_dir.to_path_buf(),
         plugin_id,
+        bounds: Bounds {
+            timeout_ms: 30_000,
+            max_wait_ms: 15_000,
+        },
         bar,
         settings,
         plugin_settings,
