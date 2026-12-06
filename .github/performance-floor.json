@@ -135,16 +135,16 @@
       "updatedAt": "2026-12-02T12:58:01.286Z"
     },
     "codegen_generate": {
-      "sha": "8487e999eeda59770b1cc189389892787c2c5d25",
+      "sha": "8f80efd4b6ab33d70c870b451774a56342cd7deb",
       "method": 1,
-      "medianMs": 0.057474500000000005,
-      "worstMedianMs": 0.058444499999999996,
-      "p95Ms": 0.062669,
-      "worstP95Ms": 0.063821,
-      "p99Ms": 0.062669,
-      "worstP99Ms": 0.063821,
+      "medianMs": 0.057325,
+      "worstMedianMs": 0.059027500000000004,
+      "p95Ms": 0.06221700000000001,
+      "worstP95Ms": 0.06681000000000001,
+      "p99Ms": 0.06221700000000001,
+      "worstP99Ms": 0.06681000000000001,
       "budgetMs": 10,
-      "updatedAt": "2026-12-02T12:58:01.286Z"
+      "updatedAt": "2026-12-06T01:08:46.672Z"
     },
     "build_incremental_release": {
       "sha": "df72e299c88bad8a85616cf3227d27e39353698c",
@@ -219,16 +219,16 @@
       "updatedAt": "2026-11-23T21:12:02.373Z"
     },
     "callback_dispatch_luau": {
-      "sha": "b5edd2a039dfd82aeaf1263c157e1884a1113835",
+      "sha": "8f80efd4b6ab33d70c870b451774a56342cd7deb",
       "method": 1,
-      "medianMs": 0.0020985000000000005,
-      "worstMedianMs": 0.002118,
-      "p95Ms": 0.002163,
-      "worstP95Ms": 0.002234,
-      "p99Ms": 0.0022129999999999997,
-      "worstP99Ms": 0.0025139999999999997,
+      "medianMs": 0.0027105,
+      "worstMedianMs": 0.002745,
+      "p95Ms": 0.002806,
+      "worstP95Ms": 0.002846,
+      "p99Ms": 0.002875,
+      "worstP99Ms": 0.016341,
       "budgetMs": 5,
-      "updatedAt": "2026-12-03T12:58:21.789Z"
+      "updatedAt": "2026-12-06T01:08:46.672Z"
     },
     "callback_dispatch_rust": {
       "sha": "d79b39ea5e3bedf6b733584e5e130229ddedae2c",
@@ -363,16 +363,16 @@
       "updatedAt": "2026-12-03T12:58:21.789Z"
     },
     "plugin_mihomo_control_luau": {
-      "sha": "8487e999eeda59770b1cc189389892787c2c5d25",
+      "sha": "8f80efd4b6ab33d70c870b451774a56342cd7deb",
       "method": 1,
-      "medianMs": 1.9407134999999998,
-      "worstMedianMs": 1.9458944999999999,
-      "p95Ms": 1.9728940000000001,
-      "worstP95Ms": 1.9864129999999998,
-      "p99Ms": 1.996392,
-      "worstP99Ms": 2.04402,
+      "medianMs": 1.9451285,
+      "worstMedianMs": 1.9626335,
+      "p95Ms": 1.9961649999999997,
+      "worstP95Ms": 2.0253799999999997,
+      "p99Ms": 2.0013140000000003,
+      "worstP99Ms": 2.257959,
       "budgetMs": 8,
-      "updatedAt": "2026-12-02T12:58:01.286Z"
+      "updatedAt": "2026-12-06T01:08:46.672Z"
     },
     "plugin_mihomo_control_rust": {
       "sha": "61a3f6fc400b9670dd647a41f2e895e19d7e52ff",
@@ -447,16 +447,16 @@
       "updatedAt": "2026-11-30T16:04:22.021Z"
     },
     "generated_ui_panel_compiled": {
-      "sha": "61a3f6fc400b9670dd647a41f2e895e19d7e52ff",
+      "sha": "8f80efd4b6ab33d70c870b451774a56342cd7deb",
       "method": 1,
-      "medianMs": 0.013106,
-      "worstMedianMs": 0.013261499999999999,
-      "p95Ms": 0.016623000000000002,
-      "worstP95Ms": 0.017741,
-      "p99Ms": 0.023428,
-      "worstP99Ms": 0.031398,
+      "medianMs": 0.0130295,
+      "worstMedianMs": 0.0131235,
+      "p95Ms": 0.015796,
+      "worstP95Ms": 0.017748,
+      "p99Ms": 0.023719,
+      "worstP99Ms": 0.026232,
       "budgetMs": 0.1,
-      "updatedAt": "2026-12-01T17:06:53.347Z"
+      "updatedAt": "2026-12-06T01:08:46.672Z"
     },
     "generated_event_handwritten": {
       "sha": "338400c3090060eabeb57dfca1d7c6e518d8c17a",
