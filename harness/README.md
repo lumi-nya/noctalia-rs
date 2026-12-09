@@ -2,8 +2,9 @@
 
 `noctalia-harness` runs the real Noctalia shell on a private headless Umbriel
 compositor, installs the plugin under test, drives it through the real
-`noctalia msg` IPC, and captures `grim` screenshots of the real output. There is
-no fake host and no reimplemented renderer.
+`noctalia msg` IPC and through injected pointer and keyboard input, and captures
+`grim` screenshots of the real output. There is no fake host and no reimplemented
+renderer.
 
 ## Requirements
 
@@ -75,6 +76,9 @@ A step is one of:
 - `shot`: `grim -o HEADLESS-1` into the output directory.
 - `panel_open`: real panel id, with an optional `panel_open_context` query.
 - `panel_close`: real panel id, or empty for the active panel.
+- `click`: pointer position as `x` and `y`, with an optional `button`.
+- `type`: text for the focused widget.
+- `key`: one key, named as an XKB keysym.
 - `settle`: wait for `umbriel settle`.
 - `wait`: milliseconds.
 - `expect`: check raw data, described below.
@@ -84,6 +88,57 @@ A step runs exactly one action, so a wait is its own step.
 The run writes `trace.json` with every command, exit status, stdout, stderr, and
 screenshot. It exits nonzero on any failed step, missing plugin, missing bar, an
 `expect` that does not match, or steps that exceed a bound.
+
+## Driving the GUI
+
+A `send` step always reaches an entry through its IPC callback. A panel's
+buttons and inputs never see that path: they go through the declarative UI, which
+becomes an `action` event carrying `name` and `args`. The three input steps
+produce that path instead, by injecting real pointer and keyboard events into the
+private session through the compositor's virtual pointer and virtual keyboard
+protocols. The shell runs its real render and action code.
+
+```json
+{ "click": { "x": 640, "y": 31 } },
+{ "wait": 800 },
+{ "type": "5m tea" },
+{ "click": { "x": 787, "y": 375 } },
+{ "type": "10m" },
+{ "key": "Return" }
+```
+
+- `click` moves the pointer to output coordinates, presses, and releases.
+  `button` is `left` (the default), `right`, or `middle`. Coordinates are in
+  pixels of the `HEADLESS-1` output, so they follow the output mode the
+  compositor picked.
+- `type` sends one key per character to the focused widget, which reaches the
+  panel's `onChange` handler the way a person's typing does.
+- `key` presses and releases one key, named as a keysym: `Return`, `Tab`,
+  `Escape`, `BackSpace`, `Left`, `space`. A `Return` after `type` is what
+  reaches a panel input's `onSubmit`.
+
+Nothing focuses a widget for you. Open a panel with `panel_open` first, or click
+the bar widget that opens it, and give the shell a `wait` to lay the panel out
+before the next input step. Read the coordinates from a `shot`: umbriel's headless
+backend draws on one 1280x720 output, so a bar widget in the `center` section sits
+at x 640 and the bar spans y 10 to 52. A click outside the output fails the step.
+
+`scenarios/timed-panel-gui.json` is a full example: it clicks the Timed bar
+widget, types `5m tea`, clicks the panel's Start button, then types `10m`, presses
+Return, and checks `timers.json` after each action. Run it from a Timed checkout
+after `cargo build --release`:
+
+```sh
+noctalia-harness parity ../noctalia-rs/harness/scenarios/timed-panel-gui.json \
+  --out shots/ --trace trace.json
+```
+
+The same scenario backs the ignored test in `tests/gui.rs`:
+
+```sh
+NOCTALIA_HARNESS_PLUGIN=$PWD/timed \
+  cargo test --manifest-path harness/Cargo.toml --test gui -- --ignored
+```
 
 ## Bounds and end goals
 

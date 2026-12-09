@@ -101,7 +101,9 @@ fn print_help() {
          Noctalia shell. It never touches the running desktop and never posts a\n\
          real notification. Every scenario declares its bounds and at least one\n\
          expect step, which checks raw data from a command or a plugin data\n\
-         file. Screenshots are `grim -o HEADLESS-1` artifacts, not the verdict.",
+         file. Steps also inject real pointer clicks, typed text, and keys into\n\
+         the private session, so a panel is driven the way a user drives it.\n\
+         Screenshots are `grim -o HEADLESS-1` artifacts, not the verdict.",
         noctalia_rs_harness::version()
     );
 }
@@ -253,6 +255,9 @@ fn cmd_schema() -> Result<(), Box<dyn std::error::Error>> {
             { "shot": "bar" },
             { "expect": { "file": "timers.json", "json": { "timers": [ { "label": "5m", "message": "tea" } ] } } },
             { "panel_open": "dontblameme/timed:panel" },
+            { "click": { "x": 640, "y": 31 } },
+            { "type": "5m tea" },
+            { "key": "Return" },
             { "shot": "panel" },
             { "expect": { "run": "noctalia msg status", "json": { "activePanelId": "dontblameme/timed:panel" } } },
             { "panel_close": "" },

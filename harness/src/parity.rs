@@ -123,6 +123,8 @@ struct Sandbox {
     logs: PathBuf,
     display: String,
     socket: PathBuf,
+    /// Pixel size of the headless output the shell draws on.
+    output: (u32, u32),
     umbriel: Option<Child>,
     noctalia: Option<Child>,
 }
@@ -230,6 +232,7 @@ impl Sandbox {
             .spawn()
             .map_err(|error| format!("could not start umbriel: {error}"))?;
         let mut sandbox = Self {
+            output: (0, 0),
             root,
             runtime,
             config,
@@ -284,6 +287,14 @@ impl Sandbox {
         })
     }
 
+    /// Pointer and keyboard injection into this session's display.
+    fn input(&self) -> crate::input::Session {
+        crate::input::Session::new(
+            crate::input::Session::socket(self.runtime.path(), &self.display),
+            self.output,
+        )
+    }
+
     fn umbriel_settle(&self) -> Result<(), BoxError> {
         let _ = self.run("umbriel", &["settle"])?;
         Ok(())
@@ -295,11 +306,14 @@ impl Sandbox {
             .join(&scenario.plugin_id)
     }
 
-    fn wait_for_output(&self, timeout: Duration) -> Result<(), BoxError> {
+    fn wait_for_output(&mut self, timeout: Duration) -> Result<(), BoxError> {
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
             let output = self.run("umbriel", &["outputs"])?;
-            if output.stdout.contains("HEADLESS-1") {
+            if output.stdout.contains("HEADLESS-1")
+                && let Some(size) = current_mode(&output.stdout)
+            {
+                self.output = size;
                 return Ok(());
             }
             sleep(Duration::from_millis(100));
@@ -437,6 +451,19 @@ fn wait_until(timeout: Duration, mut condition: impl FnMut() -> bool) -> bool {
         sleep(Duration::from_millis(100));
     }
     false
+}
+
+/// Reads the current mode of the headless output from `umbriel outputs`.
+fn current_mode(text: &str) -> Option<(u32, u32)> {
+    let mut lines =
+        text.lines().skip_while(|line| !line.contains("HEADLESS-1"));
+    lines.next()?;
+    let mode = lines
+        .find(|line| line.contains("(current)"))?
+        .split_whitespace()
+        .next()?;
+    let (width, height) = mode.split_once('x')?;
+    Some((width.parse().ok()?, height.parse().ok()?))
 }
 
 fn tail(text: &str, lines: usize) -> String {
@@ -820,6 +847,48 @@ fn execute(
     if let Some(expect) = &step.expect {
         return check(sandbox, scenario, expect);
     }
+    if let Some(click) = &step.click {
+        let button = crate::input::Button::parse(click.button())?;
+        sandbox.input().click((click.x, click.y), button)?;
+        return Ok(TraceStep {
+            action: "click".to_owned(),
+            command: format!(
+                "pointer click {} {} {}",
+                click.x,
+                click.y,
+                click.button()
+            ),
+            status: Some(0),
+            stdout: String::new(),
+            stderr: String::new(),
+            shot: None,
+            expect: None,
+        });
+    }
+    if let Some(text) = &step.type_text {
+        sandbox.input().type_text(text)?;
+        return Ok(TraceStep {
+            action: "type".to_owned(),
+            command: format!("keyboard type {text:?}"),
+            status: Some(0),
+            stdout: String::new(),
+            stderr: String::new(),
+            shot: None,
+            expect: None,
+        });
+    }
+    if let Some(key) = &step.key {
+        sandbox.input().press_key(key)?;
+        return Ok(TraceStep {
+            action: "key".to_owned(),
+            command: format!("keyboard key {key}"),
+            status: Some(0),
+            stdout: String::new(),
+            stderr: String::new(),
+            shot: None,
+            expect: None,
+        });
+    }
     if let Some(send) = &step.send {
         let target = send.target.clone().unwrap_or_else(|| "all".to_owned());
         let selector = format!("{}:{}", scenario.plugin_id, send.entry);
@@ -965,4 +1034,22 @@ pub fn write_summary(
         writeln!(file, "{} {}", shot.name, shot.path)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::current_mode;
+
+    #[test]
+    fn current_mode_reads_the_headless_output() {
+        let text = "eDP-1 \"Screen\"\n  Modes:\n    2560x1600 @ 165.000 Hz (current)\n\
+                    HEADLESS-1 \"Headless output 1\"\n  Modes:\n    1280x720 @ 0.000 Hz (current)\n";
+        assert_eq!(current_mode(text), Some((1280, 720)));
+    }
+
+    #[test]
+    fn current_mode_needs_a_current_mode() {
+        let text = "HEADLESS-1 \"Headless output 1\"\n  Modes:\n";
+        assert_eq!(current_mode(text), None);
+    }
 }

@@ -1,0 +1,51 @@
+{
+  "plugin": "./timed",
+  "plugin_id": "dontblameme/timed",
+  "bounds": { "timeout_ms": 40000, "max_wait_ms": 15000 },
+  "bar": { "name": "default", "start": [], "center": ["timed"], "end": [] },
+  "settings": {
+    "show_text": true,
+    "show_count": true,
+    "show_progress": true,
+    "hide_when_idle": false,
+    "use_urgency_colors": true,
+    "safe_color": "tertiary",
+    "warning_color": "secondary",
+    "urgent_color": "error",
+    "idle_color": "primary"
+  },
+  "plugin_settings": { "always_available": true },
+  "steps": [
+    { "settle": true },
+    { "wait": 500 },
+    { "click": { "x": 640, "y": 31 } },
+    { "wait": 800 },
+    {
+      "expect": {
+        "run": "noctalia msg status",
+        "json": {
+          "panelOpen": true,
+          "activePanelId": "dontblameme/timed:panel"
+        }
+      }
+    },
+    { "shot": "panel-open" },
+    { "type": "5m tea" },
+    { "wait": 300 },
+    { "click": { "x": 787, "y": 375 } },
+    { "wait": 800 },
+    {
+      "expect": {
+        "file": "timers.json",
+        "json": { "timers": [{ "label": "5m", "message": "tea", "seconds": 300 }] }
+      }
+    },
+    { "shot": "start-clicked" },
+    { "type": "10m" },
+    { "wait": 300 },
+    { "key": "Return" },
+    { "wait": 800 },
+    { "expect": { "file": "timers.json", "contains": "\"label\":\"10m\"" } },
+    { "shot": "submit" }
+  ]
+}

@@ -186,6 +186,44 @@ pub struct Send {
     pub payload: Option<Value>,
 }
 
+/// One pointer click at output coordinates.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Click {
+    /// Output x coordinate, in pixels of the `HEADLESS-1` output.
+    pub x: u32,
+    /// Output y coordinate, in pixels of the `HEADLESS-1` output.
+    pub y: u32,
+    /// `left`, `right`, or `middle`. The default is `left`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub button: Option<String>,
+}
+
+impl Click {
+    /// The button name, defaulting to `left`.
+    #[must_use]
+    pub fn button(&self) -> &str {
+        self.button.as_deref().unwrap_or("left")
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        if crate::input::Button::parse(self.button()).is_err() {
+            return Err(format!(
+                "click button {} is not left, right, or middle",
+                self.button()
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Whether `name` is a plausible XKB keysym name.
+fn is_keysym_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().all(|character| {
+            character.is_ascii_alphanumeric() || character == '_'
+        })
+}
+
 /// One scenario step.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Step {
@@ -213,6 +251,15 @@ pub struct Step {
     /// Check raw data from the shell or the plugin data directory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expect: Option<Expect>,
+    /// Click the pointer at output coordinates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub click: Option<Click>,
+    /// Type text into the focused widget.
+    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+    pub type_text: Option<String>,
+    /// Press and release one key, named as an XKB keysym such as `Return`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
 }
 
 /// A parity test.
@@ -272,6 +319,9 @@ impl Scenario {
                 step.settle.is_some(),
                 step.wait.is_some(),
                 step.expect.is_some(),
+                step.click.is_some(),
+                step.type_text.is_some(),
+                step.key.is_some(),
             ]
             .into_iter()
             .filter(|set| *set)
@@ -279,6 +329,21 @@ impl Scenario {
             if actions != 1 {
                 return Err(format!(
                     "step {number} runs {actions} actions; a step runs exactly one"
+                ));
+            }
+            if let Some(click) = &step.click {
+                click
+                    .validate()
+                    .map_err(|error| format!("step {number}: {error}"))?;
+            }
+            if step.type_text.as_deref() == Some("") {
+                return Err(format!("step {number}: type needs text"));
+            }
+            if let Some(key) = &step.key
+                && !is_keysym_name(key)
+            {
+                return Err(format!(
+                    "step {number}: {key} is not a keysym name such as Return or Tab"
                 ));
             }
             let Some(expect) = &step.expect else {

@@ -278,3 +278,59 @@ fn load_rejects_a_step_with_two_actions() {
     .expect_err("two actions");
     assert!(error.contains("step 1 runs 2 actions"), "{error}");
 }
+
+#[test]
+fn load_accepts_gui_steps() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let scenario = load_steps(
+        dir.path(),
+        r#"{"timeout_ms": 5000, "max_wait_ms": 1000}"#,
+        r#"[
+            {"click": {"x": 640, "y": 31}},
+            {"type": "5m"},
+            {"key": "Return"},
+            {"click": {"x": 787, "y": 375, "button": "right"}},
+            {"expect": {"file": "timers.json", "contains": "5m"}}
+        ]"#,
+    )
+    .expect("valid scenario");
+    let click = scenario.steps[0].click.as_ref().expect("click");
+    assert_eq!((click.x, click.y), (640, 31));
+    assert_eq!(click.button(), "left");
+    assert_eq!(scenario.steps[1].type_text.as_deref(), Some("5m"));
+    assert_eq!(scenario.steps[2].key.as_deref(), Some("Return"));
+    let right = scenario.steps[3].click.as_ref().expect("click");
+    assert_eq!(right.button(), "right");
+}
+
+#[test]
+fn load_rejects_a_click_with_an_unknown_button() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let error = load_steps(
+        dir.path(),
+        r#"{"timeout_ms": 1000, "max_wait_ms": 1000}"#,
+        r#"[{"click": {"x": 1, "y": 2, "button": "side"}}, {"expect": {"file": "timers.json", "contains": "x"}}]"#,
+    )
+    .expect_err("unknown button");
+    assert!(error.contains("is not left, right, or middle"), "{error}");
+}
+
+#[test]
+fn load_rejects_empty_text_and_a_bad_key_name() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let error = load_steps(
+        dir.path(),
+        r#"{"timeout_ms": 1000, "max_wait_ms": 1000}"#,
+        r#"[{"type": ""}, {"expect": {"file": "timers.json", "contains": "x"}}]"#,
+    )
+    .expect_err("empty text");
+    assert!(error.contains("type needs text"), "{error}");
+
+    let error = load_steps(
+        dir.path(),
+        r#"{"timeout_ms": 1000, "max_wait_ms": 1000}"#,
+        r#"[{"key": "Not A Key"}, {"expect": {"file": "timers.json", "contains": "x"}}]"#,
+    )
+    .expect_err("bad key");
+    assert!(error.contains("is not a keysym name"), "{error}");
+}
