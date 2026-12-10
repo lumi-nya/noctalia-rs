@@ -83,12 +83,28 @@ impl<'a> Emitter<'a> {
                                 "format! has more placeholders than arguments",
                             )
                         })?;
+                        if let Some(display) = str_method_pointer(expr) {
+                            return Err(Error::at(
+                                expr.span(),
+                                format!(
+                                    "`{display}` is formatted here, and its function pointer identity has no Luau equivalent"
+                                ),
+                            ));
+                        }
                         self.expr(expr)?
                     } else if let Some((_, expr)) = parsed
                         .arguments
                         .iter()
                         .find(|(key, _)| key.as_deref() == Some(&placeholder))
                     {
+                        if let Some(display) = str_method_pointer(expr) {
+                            return Err(Error::at(
+                                expr.span(),
+                                format!(
+                                    "`{display}` is formatted here, and its function pointer identity has no Luau equivalent"
+                                ),
+                            ));
+                        }
                         self.expr(expr)?
                     } else if let Some(ty) = self.lookup(&placeholder) {
                         (self.local_name(&placeholder), ty)

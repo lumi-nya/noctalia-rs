@@ -1111,6 +1111,39 @@ impl<'a> Emitter<'a> {
                             Ty::result(Base::Str),
                         ))
                     }
+                    crate::pure::Helper::Memchr => {
+                        let (needle, needle_ty) = self.expr(args[0])?;
+                        if needle_ty.base != Base::Int || needle_ty.result {
+                            return Err(Error::at(
+                                call.span(),
+                                format!("`{name}` needs a byte needle"),
+                            ));
+                        }
+                        let bytes = match strip_reference(args[1]) {
+                            Expr::Lit(literal) => match &literal.lit {
+                                syn::Lit::ByteStr(value) => {
+                                    let raw = value.value();
+                                    if raw.is_empty() {
+                                        "\"\"".to_owned()
+                                    } else {
+                                        format!(
+                                            "string.char({})",
+                                            raw.iter()
+                                                .map(u8::to_string)
+                                                .collect::<Vec<_>>()
+                                                .join(", ")
+                                        )
+                                    }
+                                }
+                                _ => self.byte_string(args[1])?.0,
+                            },
+                            _ => self.byte_string(args[1])?.0,
+                        };
+                        Ok((
+                            format!("{}({needle}, {bytes})", helper.name()),
+                            Ty::OPT_INT,
+                        ))
+                    }
                 }
             }
         }

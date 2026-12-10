@@ -284,3 +284,93 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
         .expect("dispatch strict");
     assert_eq!(rust_ops(actual), rust_ops(expected));
 }
+
+#[test]
+fn strict_memchr_byte_search_runs_at_runtime() {
+    let script = compile_handler(
+        r#"
+use memchr::memchr;
+use noctalia_rs::bytes::ByteBuf;
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let newline = ByteBuf::new(vec![97u8, 10, 98]);
+    let at_zero = ByteBuf::new(vec![10u8, 98]);
+    let missing = ByteBuf::new(vec![97u8, 98]);
+    let dot = ByteBuf::new(vec![97u8, 46, 98]);
+    let percent = ByteBuf::new(vec![97u8, 37, 98]);
+    Ok(vec![
+        Op::log(format!("{}", memchr(b'\n', &newline).unwrap_or(99))),
+        Op::log(format!("{}", memchr(b'\n', &at_zero).unwrap_or(99))),
+        Op::log(format!("{}", memchr(b'\n', &missing).unwrap_or(99))),
+        Op::log(format!("{}", memchr(b'.', &dot).unwrap_or(99))),
+        Op::log(format!("{}", memchr(b'%', &percent).unwrap_or(99))),
+        Op::log(format!("{}", memchr(b'\n', b"a\nb").unwrap_or(99))),
+        Op::log(format!("{}", memchr(b'\xff', b"\xffa").unwrap_or(99))),
+        Op::log(format!("{}", memchr(b'a', b"\xffa").unwrap_or(99))),
+    ])
+}
+"#,
+        true,
+    );
+    let expected = vec![
+        Op::log("1".to_owned()),
+        Op::log("0".to_owned()),
+        Op::log("99".to_owned()),
+        Op::log("1".to_owned()),
+        Op::log("1".to_owned()),
+        Op::log("1".to_owned()),
+        Op::log("0".to_owned()),
+        Op::log("1".to_owned()),
+        Op::log("1".to_owned()),
+        Op::log("0".to_owned()),
+        Op::log("99".to_owned()),
+        Op::log("1".to_owned()),
+        Op::log("1".to_owned()),
+        Op::log("1".to_owned()),
+        Op::log("0".to_owned()),
+        Op::log("1".to_owned()),
+    ];
+    let ctx = context("typed", "render", json!({ "source": "update" }));
+    let actual = noctalia_rs_luau::dispatch_strict(&ctx, &[("typed", &script)])
+        .expect("dispatch strict");
+    assert_eq!(rust_ops(actual), rust_ops(expected));
+}
+
+#[test]
+fn strict_str_method_values_run_at_runtime() {
+    let script = compile_handler(
+        r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let section = Some("  x  ");
+    let trimmed = section.map(str::trim).filter(|value| !value.is_empty());
+    let started = Some("  y  ").map(str::trim_start);
+    let ended = Some("  z  ").map(str::trim_end);
+    let lowered = Some("AbC").map(str::to_ascii_lowercase);
+    let owned = Some("  w  ".to_owned()).map(String::trim);
+    Ok(vec![
+        Op::log(trimmed.unwrap_or("none").to_owned()),
+        Op::log(started.unwrap_or("none").to_owned()),
+        Op::log(ended.unwrap_or("none").to_owned()),
+        Op::log(lowered.unwrap_or("none").to_owned()),
+        Op::log(owned.unwrap_or("none".to_owned())),
+    ])
+}
+"#,
+        true,
+    );
+    let expected = vec![
+        Op::log("x".to_owned()),
+        Op::log("y  ".to_owned()),
+        Op::log("  z".to_owned()),
+        Op::log("abc".to_owned()),
+        Op::log("w".to_owned()),
+        Op::log("x".to_owned()),
+        Op::log("y  ".to_owned()),
+        Op::log("  z".to_owned()),
+        Op::log("abc".to_owned()),
+        Op::log("w".to_owned()),
+    ];
+    let ctx = context("typed", "render", json!({ "source": "update" }));
+    let actual = noctalia_rs_luau::dispatch_strict(&ctx, &[("typed", &script)])
+        .expect("dispatch strict");
+    assert_eq!(rust_ops(actual), rust_ops(expected));
+}
