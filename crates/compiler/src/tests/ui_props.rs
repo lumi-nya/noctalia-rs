@@ -103,23 +103,164 @@ fn strict_typed_handlers_use_action_and_callback_abi() {
 }
 
 #[test]
-fn strict_rejects_a_generic_json_prop_map_with_a_location() {
+fn strict_literal_json_prop_map_emits_the_api57_constructor() {
     let handler = r#"
 fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let tree = ui::label(json!({ "text": "hi" }));
+    let tree = ui::label(json!({ "text": "hi", "fontSize": 12, "focus": true }));
     Ok(vec![Op::BarRender { tree }])
 }
 "#;
-    let error = compile_strict(handler).expect_err("json prop map must fail");
+    let output = compile_strict(handler).expect("compile");
+    assert!(
+        output.contains("{ text = \"hi\", fontSize = 12, focus = true }"),
+        "{output}"
+    );
+    assert!(output.contains("ui.label(__t"), "{output}");
+    assert!(!output.contains("kind ="), "{output}");
+}
 
+#[test]
+fn strict_literal_json_prop_map_works_through_ui_node() {
+    let handler = r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let tree = ui::node("label", json!({ "text": "hi" }), Vec::new());
+    Ok(vec![Op::BarRender { tree }])
+}
+"#;
+    let output = compile_strict(handler).expect("compile");
+    assert!(output.contains("{ text = \"hi\" }"), "{output}");
+    assert!(output.contains("ui.label(__t"), "{output}");
+    assert!(!output.contains("kind ="), "{output}");
+}
+
+#[test]
+fn strict_rejects_a_variable_held_json_prop_map_with_a_location() {
+    let handler = r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let props = json!({ "text": "hi" });
+    let tree = ui::label(props);
+    Ok(vec![Op::BarRender { tree }])
+}
+"#;
+    let error =
+        compile_strict(handler).expect_err("variable-held map must fail");
     assert!(
         error.contains("strict UI props must come from Props::new()"),
         "{error}"
     );
+    assert!(error.contains("literal json!"), "{error}");
     assert!(
-        error.starts_with("widget.rs:6:"),
+        error.starts_with("widget.rs:7:"),
         "the error must carry file, line and column: {error}"
     );
+}
+
+#[test]
+fn strict_json_prop_map_converts_ui_call_and_callback_markers() {
+    let handler = r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    if ctx.event == "action" {
+        return Ok(vec![Op::log("action")]);
+    }
+    if ctx.event == "host_callback" {
+        return Ok(vec![Op::log("callback")]);
+    }
+    let name = ctx.payload_str("action").unwrap_or_default();
+    let id = format!("row-{name}");
+    let tree = ui::button(json!({
+        "text": "hi",
+        "onClick": ui::call(&name),
+        "onPress": ui::call("save"),
+        "onHover": ui::callback(&id)
+    }));
+    Ok(vec![Op::BarRender { tree }])
+}
+"#;
+    let output = compile_strict(handler).expect("compile");
+    assert!(output.contains("ui.button(__t"), "{output}");
+    assert!(
+        output.contains("__strict_action(__captured, ...)"),
+        "a computed action name must use the action dispatch:\n{output}"
+    );
+    assert!(
+        output.contains(&format!(
+            "onPress = \"{}\"",
+            crate::strict::action_global("save")
+        )),
+        "{output}"
+    );
+    assert!(
+        output.contains("__strict_callback(__captured, ...)"),
+        "{output}"
+    );
+    assert!(!output.contains("__call ="), "{output}");
+    assert!(!output.contains("__host_callback ="), "{output}");
+}
+
+#[test]
+fn strict_json_prop_map_converts_literal_marker_objects() {
+    let handler = r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    if ctx.event == "action" {
+        return Ok(vec![Op::log("action")]);
+    }
+    if ctx.event == "host_callback" {
+        return Ok(vec![Op::log("callback")]);
+    }
+    let tree = ui::button(json!({
+        "text": "hi",
+        "onClick": { "__call": "save" },
+        "onHover": { "__host_callback": "row" }
+    }));
+    Ok(vec![Op::BarRender { tree }])
+}
+"#;
+    let output = compile_strict(handler).expect("compile");
+    assert!(
+        output.contains(&format!(
+            "onClick = \"{}\"",
+            crate::strict::action_global("save")
+        )),
+        "{output}"
+    );
+    assert!(
+        output.contains(
+            "(function(__captured) return function(...) __strict_callback(__captured, ...) end end)(\"row\")"
+        ),
+        "{output}"
+    );
+    assert!(!output.contains("__call ="), "{output}");
+    assert!(!output.contains("__host_callback ="), "{output}");
+}
+
+#[test]
+fn strict_json_prop_map_rejects_a_byte_value() {
+    let handler = r#"
+use noctalia_rs::Bytes;
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let tree = ui::label(json!({ "text": Bytes::new(vec![255u8]) }));
+    Ok(vec![Op::BarRender { tree }])
+}
+"#;
+    let error = compile_strict(handler).expect_err("byte prop must fail");
+    assert!(error.contains("Bytes cannot be placed in json!"), "{error}");
+    assert!(error.starts_with("widget.rs:7:"), "{error}");
+}
+
+#[test]
+fn strict_json_prop_map_rejects_an_integer_above_the_exact_range() {
+    let handler = r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let tree = ui::label(json!({ "fontSize": 9007199254740993_i64 }));
+    Ok(vec![Op::BarRender { tree }])
+}
+"#;
+    let error = compile_strict(handler).expect_err("inexact int must fail");
+    assert!(
+        error.contains("integer props above 2^53 have no exact Luau number"),
+        "{error}"
+    );
+    assert!(error.starts_with("widget.rs:6:"), "{error}");
 }
 
 #[test]
@@ -429,6 +570,30 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     let replaced = output.find("\"8\"").expect("replacement");
     assert!(held < replaced, "{output}");
     assert!(output.contains("ui.row(__t"), "{output}");
+}
+
+/// A literal map snapshots the values it reads before a child can replace
+/// the binding they came from, the way typed Props build their table first.
+#[test]
+fn strict_holds_a_literal_json_prop_map_before_its_children() {
+    let handler = r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let mut text = "original".to_owned();
+    let tree = ui::row(json!({ "gap": text }), {
+        text = "replacement".to_owned();
+        Vec::new()
+    });
+    Ok(vec![Op::PanelRender { tree }])
+}
+"#;
+    let output = compile_strict(handler).expect("compile");
+    let held = output.find("local __t").expect("held table");
+    let replaced = output.find("\"replacement\"").expect("replacement");
+    assert!(held < replaced, "{output}");
+    assert!(
+        output.contains("ui.row(__t"),
+        "the constructor must read the held table:\n{output}"
+    );
 }
 
 /// The receiver is evaluated before the argument that could reassign it.

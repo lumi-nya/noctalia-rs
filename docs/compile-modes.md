@@ -150,18 +150,24 @@ compiles. A function whose signature cannot cross JSON, or a handler body that
 cannot be split, keeps the whole-entry bridge. In `strict`, those constructs
 fail the build with `file:line:column`.
 
-In `strict`, a `ui.*` node takes typed props. Build them with `Props`, for
-example `Props::new().text("text", "Hello").int("fontSize", 12)`, and pass the
-result to `ui::row` or `ui::label`. The compiler emits the API 57 constructor
-call with a plain props table. A generic `json!` prop map fails the build with
-`file:line:column`, because strict cannot check a generic map against the node's
-API 57 prop types. `Props::json("onClick", ui::call(name))` is still accepted,
-so a computed action name or callback id keeps working. `auto` and `off` keep
-the `json!` form.
+In `strict`, a `ui.*` node takes typed props or a literal `json!({...})` map at
+the node call. Build typed props with `Props`, for example
+`Props::new().text("text", "Hello").int("fontSize", 12)`, or pass the map
+inline, as in `ui::label(json!({ "text": "Hello", "fontSize": 12 }))`. The
+compiler validates a literal map the same way it validates typed props.
+Integer literals above 2^53 and byte values fail with `file:line:column`. A
+`ui::call` or `ui::callback` value, and a sole-key `__call` or
+`__host_callback` object, become the strict action global or callback closure
+with no marker table. It emits the API 57 constructor call with the plain
+props table either way. A map held in a variable fails the build, because
+strict cannot check it at the call. `Props::json("onClick", ui::call(name))`
+is still accepted, so a computed action name or callback id keeps working.
+`auto` and `off` keep the `json!` form.
 
-A plugin that writes `json!({ "gap": 4 })` must build
-`Props::new().int("gap", 4)` instead, and a plugin whose config default is not a
-literal must move the default into the setting declaration in `noctalia.toml`.
+A plugin that writes `json!({ "gap": 4 })` inline at the node can keep it. A
+variable-held map must become typed `Props` or an inline literal map, and a
+plugin whose config default is not a literal must move the default into the
+setting declaration in `noctalia.toml`.
 A plugin that imports a helper-only API now imports it from `noctalia_rs::compat`.
 The eight corpus plugins that still use the old paths are `bangumi-progress`,
 `github-kanban`, `keymap`, `mullvad`, `pixel-shift`, `settings-to-nix`,
