@@ -96,6 +96,8 @@ struct Unit {
     imports: BTreeMap<String, Vec<String>>,
     globs: Vec<Vec<String>>,
     assoc: BTreeMap<String, BTreeMap<String, AssocKind>>,
+    derived: BTreeMap<String, BTreeSet<String>>,
+    trait_impls: BTreeSet<(String, String)>,
     mods: Vec<(String, Option<usize>)>,
     module_refs: BTreeMap<String, BTreeSet<String>>,
 }
@@ -232,7 +234,13 @@ impl ItemIndex {
                 Item::Struct(item) => {
                     let name = item.ident.to_string();
                     self.units[id].types.insert(name.clone(), TypeDecl::Plain);
-                    if derives_default(&item.attrs)
+                    let traits = derive_traits(&item.attrs);
+                    self.units[id]
+                        .derived
+                        .entry(name.clone())
+                        .or_default()
+                        .extend(traits.iter().cloned());
+                    if traits.iter().any(|name| name == "Default")
                         && matches!(item.fields, syn::Fields::Named(_))
                     {
                         self.units[id]
@@ -252,6 +260,11 @@ impl ItemIndex {
                     self.units[id]
                         .types
                         .insert(name.clone(), TypeDecl::Enum(variants));
+                    self.units[id]
+                        .derived
+                        .entry(name)
+                        .or_default()
+                        .extend(derive_traits(&item.attrs));
                 }
                 Item::Union(item) => {
                     self.units[id]
@@ -302,6 +315,13 @@ impl ItemIndex {
                     let Some(class) = impl_type_name(&item.self_ty) else {
                         continue;
                     };
+                    if let Some((trait_path, _)) = &item.trait_
+                        && let Some(last) = trait_path.segments.last()
+                    {
+                        self.units[id]
+                            .trait_impls
+                            .insert((class.clone(), last.ident.to_string()));
+                    }
                     for impl_item in &item.items {
                         let (name, kind) = match impl_item {
                             syn::ImplItem::Fn(method) => {
@@ -472,6 +492,31 @@ impl ItemIndex {
 
     fn declares_type(&self, name: &str) -> bool {
         self.units.iter().any(|unit| unit.types.contains_key(name))
+    }
+
+    /// True only when a derive, an explicit trait impl, or a known std impl
+    /// proves `trait_name` for the type `type_name` names from `from`.
+    fn proven_trait(
+        &self,
+        from: usize,
+        type_name: &str,
+        trait_name: &str,
+    ) -> bool {
+        let declared = match self.type_binding(from, type_name, 0) {
+            Ok(Some(TypeTarget::Declared { declared, .. })) => declared,
+            Ok(Some(TypeTarget::External)) | Ok(None) => type_name.to_owned(),
+            Err(()) => return false,
+        };
+        super::types::std_proven(&declared, trait_name)
+            || super::types::std_proven(type_name, trait_name)
+            || self.units.iter().any(|unit| {
+                unit.derived
+                    .get(&declared)
+                    .is_some_and(|traits| traits.contains(trait_name))
+                    || unit
+                        .trait_impls
+                        .contains(&(declared.clone(), trait_name.to_owned()))
+            })
     }
 
     fn imports_name(&self, unit: usize, name: &str) -> bool {
@@ -1041,24 +1086,20 @@ impl ItemIndex {
     }
 }
 
-fn derives_default(attrs: &[syn::Attribute]) -> bool {
-    attrs.iter().any(|attr| {
-        let mut found = false;
-        if attr.path().is_ident("derive") {
-            let _ = attr.parse_nested_meta(|meta| {
-                if meta
-                    .path
-                    .segments
-                    .last()
-                    .is_some_and(|segment| segment.ident == "Default")
-                {
-                    found = true;
-                }
-                Ok(())
-            });
+fn derive_traits(attrs: &[syn::Attribute]) -> Vec<String> {
+    let mut found = Vec::new();
+    for attr in attrs {
+        if !attr.path().is_ident("derive") {
+            continue;
         }
-        found
-    })
+        let _ = attr.parse_nested_meta(|meta| {
+            if let Some(last) = meta.path.segments.last() {
+                found.push(last.ident.to_string());
+            }
+            Ok(())
+        });
+    }
+    found
 }
 fn impl_type_path(ty: &syn::Type) -> Option<Vec<String>> {
     match ty {
@@ -1124,6 +1165,7 @@ pub(super) fn resolve_file(
         plain_params: false,
         self_types: Vec::new(),
         drop_allowed: false,
+        generic_bounds: Vec::new(),
     };
     resolver.visit_file_mut(file);
     match resolver.error {
@@ -1173,6 +1215,7 @@ struct Resolver<'a> {
     plain_params: bool,
     self_types: Vec<Option<Vec<String>>>,
     drop_allowed: bool,
+    generic_bounds: Vec<(String, String)>,
 }
 
 impl Resolver<'_> {
@@ -1360,10 +1403,26 @@ impl Resolver<'_> {
                 }
             }
             Ok(None) => {
-                self.fail(
-                    span,
-                    format!("unresolved name `{display}` in typed frontend"),
-                );
+                if segments[1] == "default"
+                    && self.index.proven_trait(self.unit, &last_name, "Default")
+                {
+                    let declared =
+                        match self.index.type_binding(self.unit, &last_name, 0)
+                        {
+                            Ok(Some(TypeTarget::Declared {
+                                declared, ..
+                            })) => declared,
+                            _ => last_name.clone(),
+                        };
+                    Self::rename_segment(path, 0, &declared);
+                } else {
+                    self.fail(
+                        span,
+                        format!(
+                            "unresolved name `{display}` in typed frontend"
+                        ),
+                    );
+                }
             }
             Err(()) => {
                 self.fail(
@@ -1456,6 +1515,42 @@ impl Resolver<'_> {
             }
         }
     }
+    fn push_generic_bounds(&mut self, generics: &syn::Generics) -> usize {
+        let saved = self.generic_bounds.len();
+        let mut add = |param: &str,
+                       bounds: &syn::punctuated::Punctuated<
+            syn::TypeParamBound,
+            syn::token::Plus,
+        >| {
+            for bound in bounds {
+                if let syn::TypeParamBound::Trait(bound) = bound
+                    && let Some(last) = bound.path.segments.last()
+                {
+                    self.generic_bounds
+                        .push((param.to_owned(), last.ident.to_string()));
+                }
+            }
+        };
+        for param in &generics.params {
+            if let syn::GenericParam::Type(param) = param {
+                let name = param.ident.to_string();
+                add(&name, &param.bounds);
+            }
+        }
+        if let Some(where_clause) = &generics.where_clause {
+            for predicate in &where_clause.predicates {
+                if let syn::WherePredicate::Type(predicate) = predicate
+                    && let syn::Type::Path(path) = &predicate.bounded_ty
+                    && let Some(ident) = path.path.get_ident()
+                {
+                    let name = ident.to_string();
+                    add(&name, &predicate.bounds);
+                }
+            }
+        }
+        saved
+    }
+
     fn function(
         &mut self,
         attrs: &[syn::Attribute],
@@ -1469,6 +1564,7 @@ impl Resolver<'_> {
         let saved_names = std::mem::take(&mut self.names);
         let saved_next = self.next;
         self.push();
+        let saved_bounds = self.push_generic_bounds(&sig.generics);
         self.plain_params = true;
         for input in &mut sig.inputs {
             if let syn::FnArg::Typed(arg) = input {
@@ -1478,6 +1574,7 @@ impl Resolver<'_> {
         self.plain_params = false;
         self.visit_block_mut(block);
         self.pop();
+        self.generic_bounds.truncate(saved_bounds);
         self.scopes = saved_scopes;
         self.names = saved_names;
         self.next = saved_next;
@@ -1487,8 +1584,10 @@ impl Resolver<'_> {
 impl VisitMut for Resolver<'_> {
     fn visit_item_impl_mut(&mut self, node: &mut syn::ItemImpl) {
         self.self_types.push(impl_type_path(&node.self_ty));
+        let saved_bounds = self.push_generic_bounds(&node.generics);
         visit_mut::visit_item_impl_mut(self, node);
         self.self_types.pop();
+        self.generic_bounds.truncate(saved_bounds);
     }
     fn visit_item_fn_mut(&mut self, node: &mut syn::ItemFn) {
         let saved_self_types = std::mem::take(&mut self.self_types);
@@ -1753,8 +1852,28 @@ impl VisitMut for Resolver<'_> {
                         || self.index.imports_name(self.unit, &first)
                     {
                         // Prelude and imported library types are gated downstream.
+                    } else if last == "default"
+                        && self
+                            .generic_bounds
+                            .contains(&(first.clone(), "Default".to_owned()))
+                    {
+                        // Proven at specialization time in mono, where the
+                        // concrete type and its Default impl are both known.
+                    } else if matches!(
+                        (first.as_str(), last.as_str()),
+                        ("Clone", "clone")
+                            | ("ToOwned", "to_owned")
+                            | ("ToString", "to_string")
+                    ) {
+                        // Proven and rewritten in mono dispatch, where the
+                        // receiver type is known.
                     } else if self.index.declares_type(&first) {
-                        if last != "default" && last != "from_ctx" {
+                        if (last == "default"
+                            && !self
+                                .index
+                                .proven_trait(self.unit, &first, "Default"))
+                            || (last != "default" && last != "from_ctx")
+                        {
                             self.fail(
                                 span,
                                 format!(
@@ -1826,6 +1945,16 @@ impl VisitMut for Resolver<'_> {
     fn visit_expr_struct_mut(&mut self, node: &mut syn::ExprStruct) {
         if node.qself.is_none() {
             self.resolve_struct_path(&mut node.path);
+            if let Some(rest) = &mut node.rest
+                && let Some(declared) = node
+                    .path
+                    .segments
+                    .last()
+                    .map(|segment| segment.ident.to_string())
+                && self.index.proven_trait(self.unit, &declared, "Default")
+            {
+                rewrite_default_head(rest, &declared);
+            }
         }
         visit_mut::visit_expr_struct_mut(self, node);
     }
@@ -1880,6 +2009,18 @@ impl VisitMut for Resolver<'_> {
     }
 
     fn visit_local_mut(&mut self, node: &mut syn::Local) {
+        if let syn::Pat::Type(typed) = &node.pat
+            && let Some(init) = &mut node.init
+            && let syn::Type::Path(path) = &*typed.ty
+            && let Some(declared) = path
+                .path
+                .segments
+                .last()
+                .map(|segment| segment.ident.to_string())
+            && self.index.proven_trait(self.unit, &declared, "Default")
+        {
+            rewrite_default_head(&mut init.expr, &declared);
+        }
         if let Some(init) = &mut node.init {
             self.visit_expr_mut(&mut init.expr);
             if let Some((_, diverge)) = &mut init.diverge {
@@ -1982,6 +2123,26 @@ impl VisitMut for Resolver<'_> {
             }
             _ => visit_mut::visit_macro_mut(self, mac),
         }
+    }
+}
+
+/// Rewrites a bare `Default::default` path or call head to the proven
+/// concrete type, so the emitter can pick the impl it found in the index.
+fn rewrite_default_head(expr: &mut Expr, declared: &str) {
+    let path = match expr {
+        Expr::Path(path) if path.qself.is_none() => &mut path.path,
+        Expr::Call(call) => match call.func.as_mut() {
+            Expr::Path(path) if path.qself.is_none() => &mut path.path,
+            _ => return,
+        },
+        _ => return,
+    };
+    if path.segments.len() == 2
+        && path.segments[0].ident == "Default"
+        && path.segments[1].ident == "default"
+    {
+        let span = path.segments[0].ident.span();
+        path.segments[0].ident = syn::Ident::new(declared, span);
     }
 }
 
@@ -2770,5 +2931,96 @@ mod tests {
         assert!(source.contains("1.5"), "{source}");
         assert!(source.contains("-1.5"), "{source}");
         assert!(source.contains("\"ab\""), "{source}");
+    }
+    #[test]
+    fn struct_rest_default_with_a_derived_default_emits_the_default_value() {
+        let source = typed_parse(
+            "#[derive(Default)] struct Widget { label: String, count: u32 } fn handler(_ctx: &Context) -> Result<Vec<Op>> { let widget = Widget { label: \"hi\".to_string(), ..Default::default() }; Ok(vec![Op::log(format!(\"{}:{}\", widget.label, widget.count))]) }",
+        );
+        assert!(source.contains("hi"), "{source}");
+    }
+
+    #[test]
+    fn struct_rest_default_without_a_default_impl_fails_closed() {
+        let error = resolve_error(
+            "struct Widget { label: String } fn main() { let _ = Widget { label: \"x\".to_string(), ..Default::default() }; }",
+        );
+        assert!(error.message.contains("Default::default"), "{error:?}");
+        assert!(error.line > 0 && error.column > 0, "{error:?}");
+    }
+
+    #[test]
+    fn annotated_default_with_a_proven_std_impl_emits_the_default_value() {
+        let source = typed_parse(
+            "fn handler(_ctx: &Context) -> Result<Vec<Op>> { let value: String = Default::default(); let count: u32 = Default::default(); Ok(vec![Op::log(format!(\"{}:{}\", value, count))]) }",
+        );
+        assert!(source.contains("noctalia.log"), "{source}");
+    }
+
+    #[test]
+    fn a_bounded_type_parameter_default_resolves_at_its_specialization() {
+        let source = typed_parse(
+            "fn locked<T: Default>(value: T) -> T { let _ = T::default(); value } fn handler(_ctx: &Context) -> Result<Vec<Op>> { let label = locked(\"hi\".to_string()); Ok(vec![Op::log(label)]) }",
+        );
+        assert!(source.contains("hi"), "{source}");
+    }
+
+    #[test]
+    fn a_bounded_type_parameter_default_without_a_proven_impl_fails_closed() {
+        let error = typed(
+            "struct Widget { label: String } fn locked<T: Default>(value: T) -> T { let _ = T::default(); value } fn handler(_ctx: &Context) -> Result<Vec<Op>> { let widget = Widget { label: \"hi\".to_string() }; let _ = locked(widget); Ok(Vec::new()) }",
+            &[],
+        )
+        .expect_err("unproven concrete type");
+        assert!(error.message.contains("Default"), "{error:?}");
+    }
+
+    #[test]
+    fn a_type_default_without_a_proven_impl_fails_closed() {
+        let error = resolve_error(
+            "struct Widget { label: String } fn main() { let _ = Widget::default(); }",
+        );
+        assert!(error.message.contains("Widget::default"), "{error:?}");
+        assert!(error.line > 0 && error.column > 0, "{error:?}");
+    }
+
+    #[test]
+    fn qualified_clone_call_with_a_derived_clone_impl_emits_the_clone() {
+        let source = typed_parse(
+            "#[derive(Clone)] struct Widget { label: String } fn handler(_ctx: &Context) -> Result<Vec<Op>> { let widget = Widget { label: \"hi\".to_string() }; let copy = Clone::clone(&widget); Ok(vec![Op::log(copy.label)]) }",
+        );
+        assert!(source.contains("hi"), "{source}");
+    }
+
+    #[test]
+    fn qualified_clone_call_without_a_proven_impl_fails_closed() {
+        let error = typed(
+            "struct Widget { label: String } fn handler(_ctx: &Context) -> Result<Vec<Op>> { let widget = Widget { label: \"hi\".to_string() }; let _ = Clone::clone(&widget); Ok(Vec::new()) }",
+            &[],
+        )
+        .expect_err("unproven clone impl");
+        assert!(error.message.contains("Clone::clone"), "{error:?}");
+    }
+
+    #[test]
+    fn map_with_to_owned_of_a_str_element_emits_the_string() {
+        let source = typed_parse(
+            "fn handler(ctx: &Context) -> Result<Vec<Op>> { let label = ctx.config_str(\"message\").and_then(|value| value.as_str().map(ToOwned::to_owned)); Ok(vec![Op::log(label.unwrap_or_default())]) }",
+        );
+        assert!(source.contains("noctalia.log"), "{source}");
+    }
+
+    #[test]
+    fn same_name_helpers_in_different_files_compile_through_typed() {
+        let modules = [crate::Module {
+            path: "helpers",
+            source: "pub fn state() -> &'static str { \"helper-state\" } pub fn label() -> &'static str { state() }",
+        }];
+        let source = typed_ok(
+            "mod helpers; fn state() -> &'static str { \"main-state\" } fn handler(_ctx: &Context) -> Result<Vec<Op>> { Ok(vec![Op::log(format!(\"{}:{}\", state(), helpers::label()))]) }",
+            &modules,
+        );
+        assert!(source.contains("main-state"), "{source}");
+        assert!(source.contains("helper-state"), "{source}");
     }
 }
