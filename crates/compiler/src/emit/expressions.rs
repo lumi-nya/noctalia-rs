@@ -2645,6 +2645,12 @@ pub(super) fn str_method_pointer(expr: &Expr) -> Option<String> {
     if path.qself.is_some() {
         return None;
     }
+    // Cheap owner pre-check so ordinary paths cost no allocation. This
+    // runs for every equality operand and format argument.
+    let owner = path.path.segments.iter().nth_back(1)?;
+    if owner.ident != "str" && owner.ident != "String" {
+        return None;
+    }
     let segments = path_segments(&path.path)?;
     str_method_name(&segments)?;
     Some(segments.join("::"))
