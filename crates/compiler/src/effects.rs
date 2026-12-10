@@ -192,6 +192,7 @@ struct Scanner<'p, 'm> {
     /// function of the same name. A qualified path such as `work::tick` is a
     /// module path even when `work` is also a local value.
     bound: Bindings,
+    strict_mode: bool,
 }
 
 impl<'p, 'm> Scanner<'p, 'm> {
@@ -227,7 +228,18 @@ impl<'p, 'm> Scanner<'p, 'm> {
                 self.callees
                     .push((resolved.module.clone(), resolved.function));
             } else if !locally_bound {
-                match classify_call(&segments) {
+                // The pretty helper only lowers in strict, where its source
+                // is emitted. Auto keeps the native boundary it had before.
+                let effect = if !self.strict_mode
+                    && segments.len() == 2
+                    && segments[0] == "serde_json"
+                    && segments[1] == "to_string_pretty"
+                {
+                    Effect::Native("API 57 has no pretty JSON encoder")
+                } else {
+                    classify_call(&segments)
+                };
+                match effect {
                     Effect::Native(reason) => self.findings.push(Finding {
                         span: call.span(),
                         reason: format!(
@@ -592,6 +604,7 @@ fn analyze<'p>(
     program: &'p Program,
     module: &str,
     function: &ItemFn,
+    strict_mode: bool,
 ) -> Analysis<'p> {
     let mut scanner = Scanner {
         program,
@@ -599,6 +612,7 @@ fn analyze<'p>(
         findings: Vec::new(),
         callees: Vec::new(),
         bound: local_bindings(function),
+        strict_mode,
     };
     scanner.signature(function);
     scanner.block(&function.block);
@@ -639,7 +653,7 @@ pub(crate) fn classify_program<'a>(
         if !seen.insert(key) {
             continue;
         }
-        let analysis = analyze(program, &module, function);
+        let analysis = analyze(program, &module, function, strict_mode);
         if let Some(finding) = analysis.findings.into_iter().next() {
             if strict_mode || first {
                 findings.push((module.to_owned(), finding));

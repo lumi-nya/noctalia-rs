@@ -1857,6 +1857,20 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     assert!(error.contains("widget.rs:"), "{error}");
     assert!(error.contains("struct literal"), "{error}");
     assert!(error.contains("field order"), "{error}");
+    let blocked = r#"
+struct Row {
+    a: i64,
+    b: i64,
+}
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let text = serde_json::to_string_pretty(&{ Row { b: 2, a: 1 } })?;
+    Ok(vec![Op::log(text)])
+}
+"#;
+    let error = compile_strict_assets(blocked, &[])
+        .expect_err("blocked struct literal");
+    assert!(error.contains("struct literal"), "{error}");
 }
 #[test]
 fn strict_pure_mappings_leave_crate_functions_alone() {
