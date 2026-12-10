@@ -75,16 +75,16 @@
       "updatedAt": "2026-12-10T06:53:25.494Z"
     },
     "bridge_snapshot_reads": {
-      "sha": "0e23c49ceddce0e691f8c056fddcce22c28a0ae5",
+      "sha": "62621fd79f5d4c4dcf3c1a5df26f513b438ab06e",
       "method": 1,
-      "medianMs": 0.0019274999999999997,
-      "worstMedianMs": 0.001949,
-      "p95Ms": 0.003039,
-      "worstP95Ms": 0.003112,
-      "p99Ms": 0.003307,
-      "worstP99Ms": 0.003578,
+      "medianMs": 0.001782,
+      "worstMedianMs": 0.001818,
+      "p95Ms": 0.002975,
+      "worstP95Ms": 0.0038569999999999998,
+      "p99Ms": 0.006533000000000001,
+      "worstP99Ms": 0.016472999999999998,
       "budgetMs": 5,
-      "updatedAt": "2026-12-10T08:02:57.866Z"
+      "updatedAt": "2026-12-10T08:59:38.376Z"
     },
     "json_encode_rust": {
       "sha": "b5edd2a039dfd82aeaf1263c157e1884a1113835",
@@ -123,16 +123,16 @@
       "updatedAt": "2026-11-23T21:12:02.373Z"
     },
     "snapshot_reads_luau": {
-      "sha": "4dd806a0e77246874b57f9c4a7bddb3230779e94",
+      "sha": "62621fd79f5d4c4dcf3c1a5df26f513b438ab06e",
       "method": 1,
-      "medianMs": 0.0022370000000000003,
-      "worstMedianMs": 0.0022695,
-      "p95Ms": 0.002368,
-      "worstP95Ms": 0.003292,
-      "p99Ms": 0.003834,
-      "worstP99Ms": 0.013378,
+      "medianMs": 0.0019429999999999998,
+      "worstMedianMs": 0.001998,
+      "p95Ms": 0.001973,
+      "worstP95Ms": 0.0021030000000000003,
+      "p99Ms": 0.001973,
+      "worstP99Ms": 0.022023,
       "budgetMs": 2,
-      "updatedAt": "2026-12-10T06:53:25.494Z"
+      "updatedAt": "2026-12-10T08:59:38.376Z"
     },
     "codegen_generate": {
       "sha": "8f80efd4b6ab33d70c870b451774a56342cd7deb",
@@ -279,40 +279,40 @@
       "updatedAt": "2026-11-30T15:36:56.995Z"
     },
     "plugin_case_convert_rust": {
-      "sha": "4dd806a0e77246874b57f9c4a7bddb3230779e94",
+      "sha": "62621fd79f5d4c4dcf3c1a5df26f513b438ab06e",
       "method": 1,
-      "medianMs": 0.018288999999999996,
-      "worstMedianMs": 0.019207000000000002,
-      "p95Ms": 0.019561,
-      "worstP95Ms": 0.023340999999999997,
-      "p99Ms": 0.027780000000000003,
-      "worstP99Ms": 0.036828,
+      "medianMs": 0.012984500000000001,
+      "worstMedianMs": 0.013165,
+      "p95Ms": 0.013500999999999999,
+      "worstP95Ms": 0.013891,
+      "p99Ms": 0.019239,
+      "worstP99Ms": 0.020071000000000002,
       "budgetMs": 0.5,
-      "updatedAt": "2026-12-10T06:53:25.494Z"
+      "updatedAt": "2026-12-10T08:59:38.376Z"
     },
     "plugin_color_picker_luau": {
-      "sha": "4dd806a0e77246874b57f9c4a7bddb3230779e94",
+      "sha": "62621fd79f5d4c4dcf3c1a5df26f513b438ab06e",
       "method": 1,
-      "medianMs": 0.362053,
-      "worstMedianMs": 0.3655515,
-      "p95Ms": 0.373423,
-      "worstP95Ms": 0.375862,
-      "p99Ms": 0.376926,
-      "worstP99Ms": 0.38630000000000003,
+      "medianMs": 0.2828655,
+      "worstMedianMs": 0.28448799999999996,
+      "p95Ms": 0.289786,
+      "worstP95Ms": 0.29333099999999995,
+      "p99Ms": 0.30126300000000006,
+      "worstP99Ms": 0.323788,
       "budgetMs": 3,
-      "updatedAt": "2026-12-10T06:53:25.494Z"
+      "updatedAt": "2026-12-10T08:59:38.376Z"
     },
     "plugin_color_picker_rust": {
-      "sha": "0e23c49ceddce0e691f8c056fddcce22c28a0ae5",
+      "sha": "62621fd79f5d4c4dcf3c1a5df26f513b438ab06e",
       "method": 1,
-      "medianMs": 0.056234,
-      "worstMedianMs": 0.058075,
-      "p95Ms": 0.063553,
-      "worstP95Ms": 0.066306,
-      "p99Ms": 0.067244,
-      "worstP99Ms": 0.071025,
+      "medianMs": 0.05280000000000001,
+      "worstMedianMs": 0.052895,
+      "p95Ms": 0.057436999999999995,
+      "worstP95Ms": 0.05909500000000001,
+      "p99Ms": 0.059881000000000004,
+      "worstP99Ms": 0.060784,
       "budgetMs": 2,
-      "updatedAt": "2026-12-10T08:02:57.866Z"
+      "updatedAt": "2026-12-10T08:59:38.376Z"
     },
     "plugin_vietnamese_lunar_calendar_luau": {
       "sha": "0e23c49ceddce0e691f8c056fddcce22c28a0ae5",
@@ -411,16 +411,16 @@
       "updatedAt": "2026-12-10T06:53:25.494Z"
     },
     "generated_hello_bar_handwritten": {
-      "sha": "0e23c49ceddce0e691f8c056fddcce22c28a0ae5",
+      "sha": "62621fd79f5d4c4dcf3c1a5df26f513b438ab06e",
       "method": 1,
-      "medianMs": 0.001036,
-      "worstMedianMs": 0.0010465,
-      "p95Ms": 0.0010689999999999999,
-      "worstP95Ms": 0.001083,
-      "p99Ms": 0.0010979999999999998,
-      "worstP99Ms": 0.0011,
+      "medianMs": 0.0009545,
+      "worstMedianMs": 0.0009645,
+      "p95Ms": 0.0009930000000000002,
+      "worstP95Ms": 0.000995,
+      "p99Ms": 0.001017,
+      "worstP99Ms": 0.001024,
       "budgetMs": 0.1,
-      "updatedAt": "2026-12-10T08:02:57.866Z"
+      "updatedAt": "2026-12-10T08:59:38.376Z"
     },
     "generated_hello_bar_compiled": {
       "sha": "4dd806a0e77246874b57f9c4a7bddb3230779e94",
