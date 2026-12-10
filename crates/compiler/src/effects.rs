@@ -56,7 +56,7 @@ pub(crate) fn classify_call(segments: &[String]) -> Effect {
             return Effect::Api57("noctalia.json", "encode");
         }
         "serde_json::to_string_pretty" => {
-            return Effect::Native("API 57 has no pretty JSON encoder");
+            return Effect::Pure;
         }
         _ => {}
     }

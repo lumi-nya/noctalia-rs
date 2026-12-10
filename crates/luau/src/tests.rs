@@ -1396,3 +1396,114 @@ proptest::proptest! {
         assert_eq!(actual, expected, "steps: {steps:?}");
     }
 }
+
+#[test]
+fn generated_json_pretty_helper_matches_serde_json_pretty() {
+    let handler = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let text = serde_json::to_string_pretty(&json!({ "a": 1 }))?;
+    Ok(vec![Op::log(text)])
+}
+"#;
+    let source = format!(
+        "use noctalia_rs::{{Context, Op, Result}};\nuse serde_json::json;\n\n{handler}\n"
+    );
+    let compiled = noctalia_rs_compiler::compile(
+        &source,
+        &noctalia_rs_compiler::Options {
+            handler: "handler",
+            entry: "widget",
+            state_key: "hello.state",
+            kind: noctalia_rs_compiler::EntryKind::Widget,
+            strings: &[],
+            settings: &[],
+            module: "main",
+            modules: &[],
+            native: noctalia_rs_compiler::NativeMode::Deny,
+            strict: Some(noctalia_rs_compiler::StrictOptions {
+                config: "local CONFIG = {}\n",
+                translations: "local LANGUAGES = {}\nlocal TRANSLATIONS = {}\n",
+                assets: &[],
+            }),
+        },
+    )
+    .expect("strict compile");
+    let generated = &compiled.source;
+    let start = generated
+        .find("local function __pure_json_pretty_render")
+        .expect("generated pretty helper");
+    let wrapper = start
+        + generated[start..]
+            .find("local function __pure_json_pretty(")
+            .expect("generated pretty wrapper");
+    let end = wrapper
+        + generated[wrapper..]
+            .find("\nend\n")
+            .expect("generated pretty helper end")
+        + 5;
+    let helper = &generated[start..end];
+
+    let script = format!(
+        r#"{helper}
+local function show(__label, __value)
+  local __text, __err = __pure_json_pretty(__value)
+  noctalia.log(__label .. "=" .. tostring(__text) .. "|" .. tostring(__err))
+end
+show("nested", {{ b = {{ 1, 2.5, true }}, a = "x" }})
+show("emptyobj", {{}})
+show("emptyarr", setmetatable({{}}, {{ __noctalia_array = true }}))
+show("empties", {{ arr = setmetatable({{}}, {{ __noctalia_array = true }}), obj = {{}}, s = "" }})
+show("escapes", {{ s = "quote \" backslash \\ newline \n tab \t ctrl \1" }})
+show("unicode", "héllo → 😀")
+show("floats", {{ 1.5, -0.25, 0.1, 1e100, 123456789.25 }})
+show("scalarstr", "plain")
+show("scalenum", 42)
+show("null", nil)
+local __hole_text, __hole_err = __pure_json_pretty({{ [1] = "a", [3] = "c" }})
+noctalia.log("hole=" .. tostring(__hole_text) .. "|" .. tostring(__hole_err))
+"#
+    );
+    let values = run(&script);
+    let mut cases: std::collections::BTreeMap<&str, &str> =
+        std::collections::BTreeMap::new();
+    for value in &values {
+        if value["op"] == "log" {
+            let message = value["message"].as_str().expect("log message");
+            let (label, rest) = message.split_once('=').expect("case label");
+            let (text, err) = rest.rsplit_once('|').expect("case result");
+            if label == "hole" {
+                assert_eq!(text, "nil", "{message}");
+                assert_ne!(err, "nil", "{message}");
+                continue;
+            }
+            assert_eq!(err, "nil", "{label} failed: {message}");
+            cases.insert(label, text);
+        }
+    }
+    let pretty =
+        |value: &Value| serde_json::to_string_pretty(value).expect("pretty");
+    assert_eq!(
+        cases["nested"],
+        pretty(&json!({ "a": "x", "b": [1, 2.5, true] }))
+    );
+    assert_eq!(cases["emptyobj"], pretty(&json!({})));
+    assert_eq!(cases["emptyarr"], pretty(&json!([])));
+    assert_eq!(
+        cases["empties"],
+        pretty(&json!({ "arr": [], "obj": {}, "s": "" }))
+    );
+    assert_eq!(
+        cases["escapes"],
+        pretty(
+            &json!({ "s": "quote \" backslash \\ newline \n tab \t ctrl \u{1}" })
+        )
+    );
+    assert_eq!(cases["unicode"], pretty(&json!("héllo → 😀")));
+    assert_eq!(
+        cases["floats"],
+        pretty(&json!([1.5, -0.25, 0.1, 1e100, 123456789.25]))
+    );
+    assert_eq!(cases["scalarstr"], pretty(&json!("plain")));
+    assert_eq!(cases["scalenum"], pretty(&json!(42)));
+    assert_eq!(cases["null"], pretty(&Value::Null));
+}

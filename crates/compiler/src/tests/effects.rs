@@ -130,18 +130,20 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn strict_rejects_a_pretty_printer_without_an_api_57_member() {
+fn strict_compiles_a_pretty_printer_as_a_pure_call() {
     let handler = r#"
 fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     let text = serde_json::to_string_pretty(&json!({ "a": 1 }))?;
     Ok(vec![Op::log(text)])
 }
 "#;
-    let error = compile_strict(handler).expect_err("pretty printer");
+    let output =
+        compile_strict(handler).expect("pretty printer compiles in strict");
     assert!(
-        error.contains("API 57 has no pretty JSON encoder"),
-        "{error}"
+        output.contains("local function __pure_json_pretty_render"),
+        "{output}"
     );
+    assert!(output.contains("__pure_json_pretty("), "{output}");
 }
 
 #[test]
