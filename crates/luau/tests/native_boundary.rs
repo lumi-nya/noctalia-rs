@@ -5,28 +5,18 @@
 //! the native result are delivered to the registered stream callback, exactly
 //! as Noctalia delivers them.
 
-use std::path::PathBuf;
-
 use noctalia_rs::Context;
-use noctalia_rs::compat::Parts;
-use noctalia_rs_compiler::{
-    EntryKind, NativeMode, Options, compile as compile_rust,
-};
+use noctalia_rs_compiler::EntryKind;
 use serde_json::{Value, json};
 
+pub mod common;
+use common::{ContextBuilder, OptionsBuilder};
+
 fn context(entry: &str, event: &str, payload: Value) -> Context {
-    Context::new(
-        Parts {
-            entry: entry.to_owned(),
-            event: event.to_owned(),
-            payload,
-            config: json!({}),
-            state: json!({}),
-            host: json!({}),
-            data_dir: PathBuf::from("/nonexistent-noctalia-native"),
-        },
-        json!({}),
-    )
+    ContextBuilder::new(entry, event)
+        .payload(payload)
+        .data_dir("/nonexistent-noctalia-native")
+        .build()
 }
 
 fn compile(entry: &str, handler: &str) -> String {
@@ -34,26 +24,11 @@ fn compile(entry: &str, handler: &str) -> String {
 }
 
 fn compile_kind(entry: &str, kind: EntryKind, handler: &str) -> String {
-    let source = format!(
-        "use noctalia_rs::{{Context, Op, Result}};\nuse serde_json::json;\n\n{handler}\n"
-    );
-    let compiled = compile_rust(
-        &source,
-        &Options {
-            handler: "handler",
-            entry,
-            state_key: "native.state",
-            kind,
-            strings: &[],
-            settings: &[],
-            module: "main",
-            modules: &[],
-            native: NativeMode::Allow,
-            strict: None,
-        },
-    )
-    .expect("compile")
-    .source;
+    let compiled = OptionsBuilder::new(entry)
+        .state_key("native.state")
+        .kind(kind)
+        .native(noctalia_rs_compiler::NativeMode::Allow)
+        .compile(handler);
     assert!(compiled.contains("__native.call"), "{compiled}");
     compiled.replace("{{HELPER}}", "noctalia-native-helper")
 }

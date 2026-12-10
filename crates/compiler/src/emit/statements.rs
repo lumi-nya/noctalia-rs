@@ -2173,51 +2173,6 @@ impl<'a> Emitter<'a> {
                         "iter" | "into_iter"
                     )
             );
-            if sorted {
-                let names = lua_bindings.clone();
-                let keys = self.temp();
-                let index = self.temp();
-                self.line(&format!("local {keys} = {{}}"));
-                self.line(&format!(
-                    "for __key in pairs({source}) do {keys}[#({keys}) + 1] = __key end"
-                ));
-                self.line(&format!(
-                    "table.sort({keys}, function(a, b) return tostring(a) < tostring(b) end)"
-                ));
-                self.line(&format!("for {index} = 1, #{keys} do"));
-                self.indent = self.indent.saturating_add(1);
-                match names.as_slice() {
-                    [name] => {
-                        if let Some(raw) = bindings.iter().flatten().next() {
-                            self.push(raw, Ty::VALUE);
-                        }
-                        self.line(&format!(
-                            "local {name} = {source}[{keys}[{index}]]"
-                        ));
-                    }
-                    [first, second] => {
-                        for (position, raw) in
-                            bindings.iter().flatten().enumerate()
-                        {
-                            self.push(raw, self.key_ty(position));
-                        }
-                        self.line(&format!("local {first} = {keys}[{index}]"));
-                        self.line(&format!(
-                            "local {second} = {source}[{first}]"
-                        ));
-                    }
-                    _ => {
-                        return Err(Error::at(
-                            item.pat.span(),
-                            "map loops take one or two bindings",
-                        ));
-                    }
-                }
-                self.statement_block(&item.body)?;
-                self.indent = self.indent.saturating_sub(1);
-                self.line("end");
-                return Ok(());
-            }
             let names = lua_bindings.clone();
             let keys = self.temp();
             let position = self.temp();
@@ -2233,9 +2188,20 @@ impl<'a> Emitter<'a> {
             match names.as_slice() {
                 [name] => {
                     if let Some(raw) = bindings.iter().flatten().next() {
-                        self.push(raw, Ty::STR);
+                        self.push(
+                            raw,
+                            if sorted { Ty::VALUE } else { Ty::STR },
+                        );
                     }
-                    self.line(&format!("local {name} = {keys}[{position}]"));
+                    if sorted {
+                        self.line(&format!(
+                            "local {name} = {source}[{keys}[{position}]]"
+                        ));
+                    } else {
+                        self.line(&format!(
+                            "local {name} = {keys}[{position}]"
+                        ));
+                    }
                 }
                 [first, second] => {
                     for (position, raw) in bindings.iter().flatten().enumerate()
@@ -2252,27 +2218,6 @@ impl<'a> Emitter<'a> {
                     ));
                 }
             }
-            self.statement_block(&item.body)?;
-            self.indent = self.indent.saturating_sub(1);
-            self.line("end");
-            return Ok(());
-        }
-        if ty.base == Base::Table && bindings.len() == 1 {
-            let name = bindings[0].clone().unwrap_or_default();
-            let lua_name = lua_bindings[0].clone();
-            let keys = self.temp();
-            let index = self.temp();
-            self.line(&format!("local {keys} = {{}}"));
-            self.line(&format!(
-                "for __key in pairs({source}) do {keys}[#({keys}) + 1] = __key end"
-            ));
-            self.line(&format!(
-                "table.sort({keys}, function(a, b) return tostring(a) < tostring(b) end)"
-            ));
-            self.line(&format!("for {index} = 1, #{keys} do"));
-            self.indent = self.indent.saturating_add(1);
-            self.push(&name, Ty::VALUE);
-            self.line(&format!("local {lua_name} = {source}[{keys}[{index}]]"));
             self.statement_block(&item.body)?;
             self.indent = self.indent.saturating_sub(1);
             self.line("end");

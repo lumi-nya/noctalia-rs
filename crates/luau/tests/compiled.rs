@@ -1,63 +1,34 @@
-use std::path::PathBuf;
-
-use noctalia_rs::compat::Parts;
 use noctalia_rs::{Context, Op};
-use noctalia_rs_compiler::{EntryKind, Options, compile};
+use noctalia_rs_compiler::EntryKind;
 use serde_json::{Value, json};
 
-#[allow(clippy::too_many_arguments)]
+pub mod common;
+use common::{ContextBuilder, OptionsBuilder, dispatch_ops, rust_ops};
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "matches the shared test context shape"
+)]
 fn context(entry: &str, event: &str, payload: Value, state: Value) -> Context {
-    Context::new(
-        Parts {
-            entry: entry.to_owned(),
-            event: event.to_owned(),
-            payload,
-            config: json!({ "message": "Hello" }),
-            state,
-            host: json!({}),
-            data_dir: PathBuf::from("/tmp/noctalia-compiled"),
-        },
-        json!({ "greet": { "label": "Hello {name}" } }),
-    )
+    ContextBuilder::new(entry, event)
+        .payload(payload)
+        .config(json!({ "message": "Hello" }))
+        .state(state)
+        .data_dir("/tmp/noctalia-compiled")
+        .translations(json!({ "greet": { "label": "Hello {name}" } }))
+        .build()
 }
 
 fn compiled_source(entry: &str, handler: &str, kind: EntryKind) -> String {
-    let source = format!(
-        "use noctalia_rs::{{Context, Op, Result}};\nuse serde_json::json;\n\n{handler}\n"
-    );
-    compile(
-        &source,
-        &Options {
-            handler: "handler",
-            entry,
-            state_key: "hello.state",
-            kind,
-            strings: &["message"],
-            settings: &["message"],
-            module: "main",
-            modules: &[],
-            native: noctalia_rs_compiler::NativeMode::Deny,
-            strict: None,
-        },
-    )
-    .expect("compile")
-    .source
+    OptionsBuilder::new(entry)
+        .state_key("hello.state")
+        .kind(kind)
+        .keys(&["message"])
+        .compile(handler)
 }
 
 fn ops(entry: &str, source: &str, ctx: &Context) -> Vec<Value> {
-    noctalia_rs_luau::dispatch(ctx, &[(entry, source)])
-        .expect("dispatch")
-        .iter()
-        .filter(|op| !matches!(op, Op::HostCall { .. }))
-        .map(|op| serde_json::to_value(op).expect("serialize"))
-        .collect()
-}
-
-fn rust_ops(ops: Vec<Op>) -> Vec<Value> {
-    ops.iter()
-        .filter(|op| !matches!(op, Op::HostCall { .. }))
-        .map(|op| serde_json::to_value(op).expect("serialize"))
-        .collect()
+    dispatch_ops(entry, source, ctx)
 }
 
 #[test]
@@ -332,20 +303,13 @@ pub fn handle(ctx: &Context) -> Result<Vec<Op>> {
         path: "widget",
         source: widget,
     }];
-    let compiled = compile(
+    let compiled = noctalia_rs_compiler::compile(
         source,
-        &Options {
-            handler: "handler",
-            entry: "inlined",
-            state_key: "hello.state",
-            kind: EntryKind::Widget,
-            strings: &["message"],
-            settings: &["message"],
-            module: "main",
-            modules: &modules,
-            native: noctalia_rs_compiler::NativeMode::Deny,
-            strict: None,
-        },
+        &OptionsBuilder::new("inlined")
+            .state_key("hello.state")
+            .keys(&["message"])
+            .modules(&modules)
+            .build(),
     )
     .expect("compile")
     .source;
@@ -1838,18 +1802,11 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 "#;
     let source = compiled_source("runtime_edges", handler, EntryKind::Service);
-    let ctx = Context::new(
-        Parts {
-            entry: "runtime_edges".to_owned(),
-            event: "render".to_owned(),
-            payload: json!({}),
-            config: json!({ "message": "Hello" }),
-            state: json!({}),
-            host: json!({ "now_ms": 1500 }),
-            data_dir: std::path::PathBuf::from("/tmp/noctalia-compiled"),
-        },
-        json!({}),
-    );
+    let ctx = ContextBuilder::new("runtime_edges", "render")
+        .config(json!({ "message": "Hello" }))
+        .host(json!({ "now_ms": 1500 }))
+        .data_dir("/tmp/noctalia-compiled")
+        .build();
     let luau = ops("runtime_edges", &source, &ctx);
     let native = duplicated(vec![Op::log("432000 3 3".to_owned())]);
     assert_eq!(luau, native);
@@ -1927,25 +1884,12 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(format!("{}", value))])
 }
 "#;
-    let source = format!(
-        "use noctalia_rs::{{Context, Op, Result}};\nuse serde_json::json;\n\n{handler}\n"
-    );
-    let error = compile(
-        &source,
-        &Options {
-            handler: "handler",
-            entry: "add_guard",
-            state_key: "hello.state",
-            kind: EntryKind::Service,
-            strings: &["message"],
-            settings: &["message"],
-            module: "main",
-            modules: &[],
-            native: noctalia_rs_compiler::NativeMode::Deny,
-            strict: None,
-        },
-    )
-    .expect_err("rounded sum must fail");
+    let error = OptionsBuilder::new("add_guard")
+        .state_key("hello.state")
+        .kind(EntryKind::Service)
+        .keys(&["message"])
+        .try_compile(handler)
+        .expect_err("rounded sum must fail");
     assert!(
         error.message.contains("not exactly representable"),
         "{}",
@@ -2024,25 +1968,12 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(format!("{}", value))])
 }
 "#;
-    let source = format!(
-        "use noctalia_rs::{{Context, Op, Result}};\nuse serde_json::json;\n\n{handler}\n"
-    );
-    let error = compile(
-        &source,
-        &Options {
-            handler: "handler",
-            entry: "rounded_receiver",
-            state_key: "hello.state",
-            kind: EntryKind::Service,
-            strings: &["message"],
-            settings: &["message"],
-            module: "main",
-            modules: &[],
-            native: noctalia_rs_compiler::NativeMode::Deny,
-            strict: None,
-        },
-    )
-    .expect_err("rounded receiver must fail");
+    let error = OptionsBuilder::new("rounded_receiver")
+        .state_key("hello.state")
+        .kind(EntryKind::Service)
+        .keys(&["message"])
+        .try_compile(handler)
+        .expect_err("rounded receiver must fail");
     assert!(
         error.message.contains("not exactly representable"),
         "{}",
@@ -2394,25 +2325,12 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(format!("{}", value))])
 }
 "#;
-    let source = format!(
-        "use noctalia_rs::{{Context, Op, Result}};\nuse serde_json::json;\n\n{handler}\n"
-    );
-    let error = compile(
-        &source,
-        &Options {
-            handler: "handler",
-            entry: "operand_guard",
-            state_key: "hello.state",
-            kind: EntryKind::Service,
-            strings: &["message"],
-            settings: &["message"],
-            module: "main",
-            modules: &[],
-            native: noctalia_rs_compiler::NativeMode::Deny,
-            strict: None,
-        },
-    )
-    .expect_err("pre-rounded literal operand must fail");
+    let error = OptionsBuilder::new("operand_guard")
+        .state_key("hello.state")
+        .kind(EntryKind::Service)
+        .keys(&["message"])
+        .try_compile(handler)
+        .expect_err("pre-rounded literal operand must fail");
     assert!(
         error.message.contains("not exactly representable"),
         "{}",

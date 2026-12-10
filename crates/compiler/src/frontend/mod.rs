@@ -111,6 +111,26 @@ pub fn compile_typed_with_report(
     Ok((compiled, report))
 }
 
+fn visit_vec_elements<V: syn::visit_mut::VisitMut>(
+    visitor: &mut V,
+    mac: &mut syn::Macro,
+) -> bool {
+    if !mac.path.is_ident("vec") {
+        return false;
+    }
+    let Ok(mut elements) = syn::parse::Parser::parse2(
+        syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated,
+        mac.tokens.clone(),
+    )
+    else {
+        return false;
+    };
+    for element in &mut elements {
+        visitor.visit_expr_mut(element);
+    }
+    mac.tokens = elements.to_token_stream();
+    true
+}
 fn transform_named(
     files: &mut [File],
     file_names: &[String],

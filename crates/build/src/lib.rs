@@ -1130,6 +1130,12 @@ fn compiler_kind(kind: &str) -> Result<compiler::EntryKind, BoxError> {
         other => return Err(format!("unsupported entry kind {other}").into()),
     })
 }
+fn setting_tables(value: Option<&Value>) -> impl Iterator<Item = &toml::Table> {
+    value
+        .and_then(Value::as_array)
+        .into_iter()
+        .flat_map(|items| items.iter().filter_map(Value::as_table))
+}
 
 /// Setting keys declared for one entry, plugin level plus entry level.
 fn setting_keys(value: Option<&Value>) -> Vec<String> {
@@ -1139,13 +1145,7 @@ fn setting_keys(value: Option<&Value>) -> Vec<String> {
 }
 
 fn collect_setting_keys(value: Option<&Value>, keys: &mut Vec<String>) {
-    let Some(items) = value.and_then(Value::as_array) else {
-        return;
-    };
-    for item in items {
-        let Some(table) = item.as_table() else {
-            continue;
-        };
+    for table in setting_tables(value) {
         if let Some(key) = table.get("key").and_then(Value::as_str)
             && !keys.iter().any(|existing| existing == key)
         {
@@ -1171,13 +1171,7 @@ fn string_settings(root: &toml::Table) -> Vec<String> {
 }
 
 fn collect_string_settings(value: Option<&Value>, keys: &mut Vec<String>) {
-    let Some(items) = value.and_then(Value::as_array) else {
-        return;
-    };
-    for item in items {
-        let Some(table) = item.as_table() else {
-            continue;
-        };
+    for table in setting_tables(value) {
         if table.get("type").and_then(Value::as_str) != Some("string") {
             continue;
         }

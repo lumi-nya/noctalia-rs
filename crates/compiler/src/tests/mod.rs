@@ -1,4 +1,4 @@
-use crate::{EntryKind, Module, NativeMode, Options, compile};
+use crate::{Compiled, EntryKind, Module, NativeMode, Options, compile};
 mod calls;
 mod compat;
 mod config;
@@ -39,6 +39,16 @@ fn source(handler: &str) -> String {
     format!(
         "use noctalia_rs::{{Context, Op, Result}};\nuse serde_json::json;\n\n{handler}\n"
     )
+}
+
+fn compile_ok(handler: &str, name: &str, kind: EntryKind) -> Compiled {
+    compile(&source(handler), &options(name, kind)).expect("compiles")
+}
+
+fn assert_all(source: &str, needles: &[&str]) {
+    for needle in needles {
+        assert!(source.contains(needle), "missing {needle:?} in:\n{source}");
+    }
 }
 
 fn module_options<'a>(

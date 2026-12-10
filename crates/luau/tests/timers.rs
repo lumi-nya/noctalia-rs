@@ -2,15 +2,10 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 
-use noctalia_rs::Context;
-use noctalia_rs::compat::Parts;
-use noctalia_rs_compiler::{
-    EntryKind, NativeMode, Options, StrictOptions, compile,
-};
 use serde_json::{Value, json};
 
-const CONFIG: &str = "local CONFIG = {}\n";
-const TRANSLATIONS: &str = "local LANGUAGES = {}\nlocal TRANSLATIONS = {}\n";
+pub mod common;
+use common::{CONFIG, ContextBuilder, OptionsBuilder, log_messages};
 
 const TIMERS: &str = r#"
 fn handler(ctx: &Context) -> Result<Vec<Op>> {
@@ -71,30 +66,11 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 "#;
 
 fn compiled(handler: &str, strict: bool) -> String {
-    let source =
-        format!("use noctalia_rs::{{Context, Op, Result}};\n\n{handler}\n");
-    let assets: Vec<(&str, u32)> = Vec::new();
-    compile(
-        &source,
-        &Options {
-            handler: "handler",
-            entry: "timers",
-            state_key: "timers.state",
-            kind: EntryKind::Service,
-            strings: &[],
-            settings: &[],
-            module: "main",
-            modules: &[],
-            native: NativeMode::Deny,
-            strict: strict.then_some(StrictOptions {
-                config: CONFIG,
-                translations: TRANSLATIONS,
-                assets: &assets,
-            }),
-        },
-    )
-    .expect("compile")
-    .source
+    OptionsBuilder::new("timers")
+        .state_key("timers.state")
+        .kind(noctalia_rs_compiler::EntryKind::Service)
+        .strict_if(strict, CONFIG)
+        .compile(handler)
 }
 fn namespace(source: &str) -> PathBuf {
     let mut hasher = DefaultHasher::new();
@@ -107,18 +83,10 @@ fn namespace(source: &str) -> PathBuf {
     reason = "one dispatch carries the source, mode, event and clock"
 )]
 fn run(source: &str, strict: bool, event: &str, now_ms: i64) -> Vec<Value> {
-    let context = Context::new(
-        Parts {
-            entry: "timers".to_owned(),
-            event: event.to_owned(),
-            payload: json!({}),
-            config: json!({}),
-            state: json!({}),
-            host: json!({ "now_ms": now_ms }),
-            data_dir: namespace(source),
-        },
-        json!({}),
-    );
+    let context = ContextBuilder::new("timers", event)
+        .host(json!({ "now_ms": now_ms }))
+        .data_dir(namespace(source))
+        .build();
     let result = if strict {
         noctalia_rs_luau::dispatch_strict(&context, &[("timers", source)])
     } else {
@@ -136,11 +104,7 @@ fn tick(source: &str, strict: bool, now_ms: i64) -> Vec<Value> {
 }
 
 fn messages(values: &[Value]) -> Vec<String> {
-    values
-        .iter()
-        .filter(|value| value["op"] == json!("log"))
-        .map(|value| value["message"].as_str().unwrap_or_default().to_owned())
-        .collect()
+    log_messages(values)
 }
 
 fn intervals(values: &[Value]) -> Vec<u64> {
@@ -210,18 +174,10 @@ fn a_zero_delay_timeout_can_be_cancelled_before_the_next_tick() {
 fn a_dynamic_delay_failure_names_the_source_span() {
     let source = compiled(DYNAMIC_OVERFLOW, true);
     let error = noctalia_rs_luau::dispatch_strict(
-        &Context::new(
-            Parts {
-                entry: "timers".to_owned(),
-                event: "update".to_owned(),
-                payload: json!({}),
-                config: json!({}),
-                state: json!({}),
-                host: json!({ "now_ms": 1000 }),
-                data_dir: PathBuf::from("/tmp/noctalia-timers-overflow"),
-            },
-            json!({}),
-        ),
+        &ContextBuilder::new("timers", "update")
+            .host(json!({ "now_ms": 1000 }))
+            .data_dir("/tmp/noctalia-timers-overflow")
+            .build(),
         &[("timers", source.as_str())],
     )
     .expect_err("dynamic overflow");

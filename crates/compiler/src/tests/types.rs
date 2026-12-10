@@ -8,9 +8,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::BarVisible { visible: on }])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("handler", EntryKind::Widget))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "handler", EntryKind::Widget);
     assert!(
         compiled
             .source
@@ -18,10 +16,9 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
         "{}",
         compiled.source
     );
-    assert!(
-        compiled
-            .source
-            .contains("local function bool_or(value, default)")
+    assert_all(
+        &compiled.source,
+        &["local function bool_or(value, default)"],
     );
     assert!(!compiled.source.contains("(plugin_state[\"on\"] or true)"));
 }
@@ -87,9 +84,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(format!("{name}{count}{flag}{items}"))])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("handler", EntryKind::Service))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "handler", EntryKind::Service);
     let emitted = &compiled.source;
     assert!(emitted.contains("local name = \"\""), "{emitted}");
     assert!(emitted.contains("local count = 0"), "{emitted}");

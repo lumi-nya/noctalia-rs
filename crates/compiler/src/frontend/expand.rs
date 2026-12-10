@@ -8,12 +8,9 @@
 use std::collections::BTreeMap;
 
 use proc_macro2::{Delimiter, Group, Span, TokenStream, TokenTree};
-use quote::ToTokens;
-use syn::parse::Parser;
-use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::visit_mut::{self, VisitMut};
-use syn::{Expr, File, Item, Stmt, Token};
+use syn::{Expr, File, Item, Stmt};
 
 use crate::Error;
 
@@ -905,15 +902,7 @@ impl VisitMut for Expander<'_> {
         }
     }
     fn visit_macro_mut(&mut self, mac: &mut syn::Macro) {
-        if mac.path.is_ident("vec")
-            && let Ok(mut elements) =
-                Punctuated::<Expr, Token![,]>::parse_terminated
-                    .parse2(mac.tokens.clone())
-        {
-            for element in &mut elements {
-                self.visit_expr_mut(element);
-            }
-            mac.tokens = elements.to_token_stream();
+        if super::visit_vec_elements(self, mac) {
             return;
         }
         visit_mut::visit_macro_mut(self, mac);

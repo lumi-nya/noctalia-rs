@@ -1,66 +1,28 @@
 //! Proof for the strict Luau AST pipeline and its semantic passes.
 
-use std::path::PathBuf;
-
 use noctalia_rs::Context;
-use noctalia_rs::compat::Parts;
-use noctalia_rs_compiler::{
-    EntryKind, NativeMode, Options, StrictOptions, compile,
-};
+use noctalia_rs_compiler::EntryKind;
 use serde_json::{Value, json};
 
-const CONFIG: &str = "local CONFIG = {}\n";
-const TRANSLATIONS: &str = "local LANGUAGES = {}\nlocal TRANSLATIONS = {}\n";
+pub mod common;
+use common::{
+    CONFIG, ContextBuilder, OptionsBuilder, dispatch_strict_ops, log_messages,
+};
 
 fn strict_source(handler: &str, kind: EntryKind) -> String {
-    let source = format!(
-        "use noctalia_rs::{{Context, Op, Result}};\nuse serde_json::{{Value, json}};\n\n{handler}\n"
-    );
-    let assets: Vec<(&str, u32)> = Vec::new();
-    compile(
-        &source,
-        &Options {
-            handler: "handler",
-            entry: "strict",
-            state_key: "strict.state",
-            kind,
-            strings: &[],
-            settings: &[],
-            module: "main",
-            modules: &[],
-            native: NativeMode::Deny,
-            strict: Some(StrictOptions {
-                config: CONFIG,
-                translations: TRANSLATIONS,
-                assets: &assets,
-            }),
-        },
-    )
-    .expect("compile strict handler")
-    .source
+    OptionsBuilder::new("strict")
+        .state_key("strict.state")
+        .kind(kind)
+        .strict(CONFIG)
+        .compile(handler)
 }
 
 fn auto_source(handler: &str, kind: EntryKind) -> String {
-    let source = format!(
-        "use noctalia_rs::{{Context, Op, Result}};\nuse serde_json::{{Value, json}};\n\n{handler}\n"
-    );
-    compile(
-        &source,
-        &Options {
-            handler: "handler",
-            entry: "strict",
-            state_key: "strict.state",
-            kind,
-            strings: &[],
-            settings: &[],
-            module: "main",
-            modules: &[],
-            native: NativeMode::Allow,
-            strict: None,
-        },
-    )
-    .expect("compile auto handler")
-    .source
+    OptionsBuilder::new("strict")
+        .state_key("strict.state")
+        .kind(kind)
+        .native(noctalia_rs_compiler::NativeMode::Allow)
+        .compile(handler)
 }
 
 fn luau_parses(source: &str) {
@@ -72,37 +34,18 @@ fn luau_parses(source: &str) {
 }
 
 fn context(event: &str, payload: Value) -> Context {
-    Context::new(
-        Parts {
-            entry: "strict".to_owned(),
-            event: event.to_owned(),
-            payload,
-            config: json!({}),
-            state: json!({}),
-            host: json!({}),
-            data_dir: PathBuf::from("/tmp/noctalia-luau-ast"),
-        },
-        json!({}),
-    )
+    ContextBuilder::new("strict", event)
+        .payload(payload)
+        .data_dir("/tmp/noctalia-luau-ast")
+        .build()
 }
 
 fn ops(source: &str, event: &str, payload: Value) -> Vec<Value> {
-    noctalia_rs_luau::dispatch_strict(
-        &context(event, payload),
-        &[("strict", source)],
-    )
-    .expect("dispatch strict script")
-    .iter()
-    .map(|op| serde_json::to_value(op).expect("serialize op"))
-    .collect()
+    dispatch_strict_ops("strict", source, &context(event, payload))
 }
 
 fn message(values: &[Value]) -> Vec<String> {
-    values
-        .iter()
-        .filter(|op| op["op"] == json!("log"))
-        .map(|op| op["message"].as_str().unwrap_or_default().to_owned())
-        .collect()
+    log_messages(values)
 }
 
 #[test]

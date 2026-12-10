@@ -7,9 +7,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(ctx.config_str("message").unwrap_or_default().into_owned())])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("handler", EntryKind::Service))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "handler", EntryKind::Service);
 
     assert_eq!(compiled.report.generated_bytes, compiled.source.len());
     assert_eq!(compiled.report.native_functions, 0);
@@ -105,9 +103,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log("local function fake()")])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("handler", EntryKind::Service))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "handler", EntryKind::Service);
 
     let bodies = compiled.source.matches("local function body_").count();
     assert_eq!(

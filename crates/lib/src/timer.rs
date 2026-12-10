@@ -14,37 +14,29 @@ pub struct TimerHandle(u64);
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct IntervalHandle(u64);
 
-impl From<u64> for TimerHandle {
-    #[inline]
-    fn from(value: u64) -> Self {
-        Self(value)
-    }
+macro_rules! id_handle {
+    ($ty:ident) => {
+        impl From<u64> for $ty {
+            #[inline]
+            fn from(value: u64) -> Self {
+                Self(value)
+            }
+        }
+
+        impl $ty {
+            #[inline]
+            #[must_use]
+            pub const fn get(self) -> u64 {
+                self.0
+            }
+        }
+    };
 }
 
-impl From<u64> for IntervalHandle {
-    #[inline]
-    fn from(value: u64) -> Self {
-        Self(value)
-    }
-}
+id_handle!(TimerHandle);
+id_handle!(IntervalHandle);
+
 static NEXT_HANDLE: AtomicU64 = AtomicU64::new(1);
-
-impl TimerHandle {
-    #[inline]
-    #[must_use]
-    pub const fn get(self) -> u64 {
-        self.0
-    }
-}
-
-impl IntervalHandle {
-    #[inline]
-    #[must_use]
-    pub const fn get(self) -> u64 {
-        self.0
-    }
-}
-
 #[inline]
 pub(crate) fn next_id() -> u64 {
     NEXT_HANDLE.fetch_add(1, Ordering::Relaxed)

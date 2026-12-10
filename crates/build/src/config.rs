@@ -135,13 +135,7 @@ fn collect_settings(
     value: Option<&Value>,
     settings: &mut BTreeMap<String, SettingInfo>,
 ) {
-    let Some(items) = value.and_then(Value::as_array) else {
-        return;
-    };
-    for item in items {
-        let Some(table) = item.as_table() else {
-            continue;
-        };
+    for table in crate::setting_tables(value) {
         let (Some(key), Some(kind)) = (
             table.get("key").and_then(Value::as_str),
             table.get("type").and_then(Value::as_str),

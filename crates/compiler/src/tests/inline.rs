@@ -70,8 +70,10 @@ pub fn handle(ctx: &Context) -> Result<Vec<Op>> {
         &module_options("widget", EntryKind::Widget, &modules),
     )
     .expect("compiles");
-    assert!(compiled.source.contains("barWidget.setText("));
-    assert!(compiled.source.contains("noctalia.getConfig(\"message\")"));
+    assert_all(
+        &compiled.source,
+        &["barWidget.setText(", "noctalia.getConfig(\"message\")"],
+    );
     assert!(compiled.source.contains("== nil then"));
     assert!(!compiled.source.contains("widget::handle"));
     assert!(compiled.source.contains("do\n"));
@@ -92,11 +94,8 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     Ok(ops)
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
-    assert!(compiled.source.contains("do\n"));
-    assert!(compiled.source.contains("barWidget.setText(\"top\")"));
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
+    assert_all(&compiled.source, &["do\n", "barWidget.setText(\"top\")"]);
     assert!(compiled.source.contains("noctalia.log(\"done\")"));
 }
 
@@ -113,14 +112,10 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::BarText { text: label(ctx) }])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
-    assert!(compiled.source.contains("local __t1"));
-    assert!(
-        compiled
-            .source
-            .contains("__t1 = \"shown \" .. noctalia.nowMs()")
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
+    assert_all(
+        &compiled.source,
+        &["local __t1", "__t1 = \"shown \" .. noctalia.nowMs()"],
     );
     assert!(compiled.source.contains("barWidget.setText(__t1)"));
 }
@@ -167,8 +162,7 @@ pub fn value(ctx: &Context) -> String {
         &module_options("widget", EntryKind::Widget, &modules),
     )
     .expect("compiles");
-    assert!(compiled.source.contains("noctalia.log("));
-    assert!(compiled.source.contains("\"!\""));
+    assert_all(&compiled.source, &["noctalia.log(", "\"!\""]);
 }
 
 #[test]
@@ -258,8 +252,7 @@ fn supports_early_return_and_question_mark_in_helpers() {
         let compiled =
             compile(&source(&handler), &options("widget", EntryKind::Widget))
                 .expect("compiles");
-        assert!(compiled.source.contains("(function()"));
-        assert!(compiled.source.contains("end)()"));
+        assert_all(&compiled.source, &["(function()", "end)()"]);
     }
 }
 
@@ -288,11 +281,8 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(word)])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
-    assert!(compiled.source.contains(" .. (\"x\")"));
-    assert!(compiled.source.contains(" .. (\"y\")"));
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
+    assert_all(&compiled.source, &[" .. (\"x\")", " .. (\"y\")"]);
     assert!(compiled.source.contains("noctalia.log(word)"));
 }
 
@@ -311,11 +301,8 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(value.to_string())])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
-    assert!(compiled.source.contains("= { ready = true }"));
-    assert!(compiled.source.contains("do\n"));
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
+    assert_all(&compiled.source, &["= { ready = true }", "do\n"]);
 }
 
 #[test]
@@ -337,11 +324,8 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(flag.to_string()), Op::log(count.to_string())])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
-    assert!(compiled.source.contains("= true"));
-    assert!(compiled.source.contains("= 1"));
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
+    assert_all(&compiled.source, &["= true", "= 1"]);
     assert!(compiled.source.matches("flag = ").count() > 2);
     assert!(compiled.source.matches("count = ").count() > 2);
 }
@@ -424,9 +408,7 @@ mod inner {
     }
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
     assert!(compiled.source.contains("noctalia.log(\"inner\")"));
 }
 
@@ -487,8 +469,7 @@ pub fn globbed(_ctx: &Context) -> String {
         &module_options("widget", EntryKind::Widget, &modules),
     )
     .expect("compiles");
-    assert!(compiled.source.contains("\"local\""));
-    assert!(compiled.source.contains("\"glob\""));
+    assert_all(&compiled.source, &["\"local\"", "\"glob\""]);
 }
 
 #[test]
@@ -533,9 +514,7 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     Ok(build(ctx))
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
     assert!(compiled.source.contains("noctalia.log(\"render\")"));
 }
 
@@ -662,9 +641,7 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     Ok(ops)
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
     assert!(compiled.source.contains("__local_"));
 }
 
@@ -700,11 +677,11 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     Ok(ops)
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
-    assert!(compiled.source.contains("count = 1"));
-    assert!(compiled.source.contains("noctalia.log(\"scanned\")"));
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
+    assert_all(
+        &compiled.source,
+        &["count = 1", "noctalia.log(\"scanned\")"],
+    );
 }
 
 #[test]
@@ -748,11 +725,8 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     Ok(ops)
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
-    assert!(compiled.source.contains("while true do"));
-    assert!(compiled.source.contains("break"));
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
+    assert_all(&compiled.source, &["while true do", "break"]);
 }
 
 #[test]
@@ -768,9 +742,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     Ok(ops)
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("handler", EntryKind::Service))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "handler", EntryKind::Service);
     assert!(
         compiled.source.contains("noctalia.log(\"tick\")"),
         "{}",
@@ -827,9 +799,7 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(flag.to_string()), Op::log(count.to_string())])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
     assert!(
         compiled.source.matches("flag = ").count() > 2,
         "{}",
@@ -875,9 +845,7 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(nums[0].to_string())])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
     assert!(compiled.source.contains("nums[(index) + 1] = value"));
 }
 
@@ -922,9 +890,7 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(value.to_string()), Op::log(total.to_string())])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
     assert!(compiled.source.contains("(function()"));
     assert_eq!(compiled.source.matches("total = n").count(), 2);
 }
@@ -986,9 +952,7 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(value.to_string()), Op::log(total.to_string())])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
     assert!(compiled.source.contains("((n + extra) + 2)"));
 }
 
@@ -1092,9 +1056,7 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(value.to_string()), Op::log(ending.to_string())])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
     assert!(
         compiled.source.contains("local __kw_end = ending"),
         "{}",
@@ -1268,9 +1230,7 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(left.to_string()), Op::log(right.to_string())])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
     assert!(compiled.source.contains("left = a"), "{}", compiled.source);
     assert!(compiled.source.contains("right = b"), "{}", compiled.source);
 }
@@ -1289,9 +1249,7 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(text)])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
     assert!(
         compiled.source.contains("text = __t"),
         "{}",
@@ -1314,9 +1272,7 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(value.to_string()), Op::log(n.to_string())])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
     assert!(compiled.source.contains("n = __t"), "{}", compiled.source);
 }
 
@@ -1337,9 +1293,7 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     outer(&mut n)
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
     assert!(
         compiled.source.contains("= __t")
             && compiled.source.contains("return __t"),
@@ -1361,9 +1315,7 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(text), Op::log(n.to_string())])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
     assert!(compiled.source.contains("__t2 == 5"), "{}", compiled.source);
 }
 
@@ -1407,9 +1359,7 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(value.to_string()), Op::log(n.to_string())])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
     assert!(compiled.source.contains("__t"), "{}", compiled.source);
 }
 
@@ -1434,9 +1384,7 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(n.to_string())])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
     let count = compiled.source.matches("n = ").count();
     assert!(count > 2, "{}", compiled.source);
 }
@@ -1484,9 +1432,7 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(value.to_string())])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
     assert!(
         compiled.source.contains("noctalia.log"),
         "{}",
@@ -1508,9 +1454,7 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(value.to_string()), Op::log(n.to_string())])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
     assert!(compiled.source.contains("= 5"), "{}", compiled.source);
 }
 
@@ -1527,9 +1471,7 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(value.to_string())])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
     assert!(
         compiled.source.contains("{ n = __t2 }"),
         "{}",
@@ -1551,9 +1493,7 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(left), Op::log(right)])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
     assert!(
         compiled.source.contains("noctalia.log"),
         "{}",
@@ -1574,9 +1514,7 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(text)])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
     assert!(compiled.source.contains("{n}"), "{}", compiled.source);
 }
 
@@ -1597,9 +1535,7 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(text)])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
     assert!(
         compiled.source.contains("table.insert(s, value)"),
         "{}",
@@ -1622,9 +1558,7 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(text)])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
     assert!(
         compiled.source.contains("s = s .. (\"x\")"),
         "{}",
@@ -1645,9 +1579,7 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(value.to_string())])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
     assert!(compiled.source.contains("math.modf"), "{}", compiled.source);
 }
 
@@ -1687,9 +1619,7 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(value.to_string())])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
     assert!(compiled.source.contains("n = __t2"), "{}", compiled.source);
 }
 
