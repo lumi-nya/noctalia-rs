@@ -211,6 +211,84 @@ pub fn generate_to(manifest: &Path, out_dir: &Path) -> Result<(), BoxError> {
     Ok(())
 }
 
+/// Deletes staged files this build did not write, so a removed entry,
+/// asset, or translation cannot linger in OUT_DIR. Runs after writing and
+/// only removes files outside the expected set, so unchanged outputs keep
+/// their copy-if-changed fast path.
+fn prune_stale(
+    out_dir: &Path,
+    source: &Path,
+    root: &toml::Table,
+    compiled_scripts: &std::collections::BTreeSet<String>,
+) {
+    let same_tree = match (out_dir.canonicalize(), source.canonicalize()) {
+        (Ok(out), Ok(src)) => out == src,
+        _ => out_dir == source,
+    };
+    if same_tree {
+        return;
+    }
+    let mut luau: std::collections::BTreeSet<String> =
+        compiled_scripts.iter().cloned().collect();
+    if let Ok(sources) = declared_luau_sources(root) {
+        for name in sources {
+            if let Ok(relative) = safe_relative_path(&name, "luau source") {
+                luau.insert(relative.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    let mut assets = std::collections::BTreeSet::new();
+    if let Ok(names) = optional_string_list(root, "assets") {
+        for name in names {
+            if let Ok(relative) = safe_relative_path(&name, "asset") {
+                assets.insert(relative.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    let mut translations = std::collections::BTreeSet::new();
+    if let Ok(entries) = fs::read_dir(source.join("translations")) {
+        for entry in entries.flatten() {
+            if let Some(name) = entry.file_name().to_str()
+                && valid_translation(name)
+            {
+                translations.insert(name.to_owned());
+            }
+        }
+    }
+    prune_tree(&out_dir.join("luau"), &luau);
+    prune_tree(&out_dir.join("assets"), &assets);
+    prune_tree(&out_dir.join("translations"), &translations);
+}
+
+fn prune_tree(dir: &Path, expected: &std::collections::BTreeSet<String>) {
+    prune_tree_at(dir, dir, expected);
+}
+
+fn prune_tree_at(
+    root: &Path,
+    dir: &Path,
+    expected: &std::collections::BTreeSet<String>,
+) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            prune_tree_at(root, &path, expected);
+            let _ = fs::remove_dir(&path);
+            continue;
+        }
+        let relative = path
+            .strip_prefix(root)
+            .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_default();
+        if !expected.contains(&relative) {
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
 fn generate_with_report(
     manifest: &Path,
     out_dir: &Path,
@@ -225,17 +303,6 @@ fn generate_with_report(
         .filter(|value| !value.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     let mode = compile_mode(root, env_override)?;
-    // The staging trees hold only this build's outputs. Prune them so a
-    // removed entry, asset, or translation cannot linger in OUT_DIR.
-    let same_tree = match (out_dir.canonicalize(), source.canonicalize()) {
-        (Ok(out), Ok(src)) => out == src,
-        _ => out_dir == source,
-    };
-    if !same_tree {
-        for stale in ["luau", "assets", "translations"] {
-            let _ = fs::remove_dir_all(out_dir.join(stale));
-        }
-    }
     // Only generated code reads a derived `Config`, so a manifest whose
     // entries all run a hand-written script never needs the source tree.
     if declares_handler(root) {
@@ -304,6 +371,7 @@ fn generate_with_report(
         };
         write_files(&mut context).map_err(|error| format!("files: {error}"))?;
     }
+    prune_stale(out_dir, source, root, &compiled_scripts);
     let plugin = if natives.is_empty() {
         "    plugin\n}\n"
     } else {
@@ -429,10 +497,16 @@ fn qualify_types(source: &str) -> String {
     let mut out = String::with_capacity(source.len());
     let mut rest = source;
     loop {
-        let index = [rest.find('"'), rest.find("//"), rest.find("/*")]
+        let quote_at = rest.find('"');
+        let limit = quote_at.unwrap_or(rest.len());
+        let comment_at = [rest[..limit].find("//"), rest[..limit].find("/*")]
             .into_iter()
             .flatten()
             .min();
+        let index = match (quote_at, comment_at) {
+            (Some(quote), Some(comment)) => Some(quote.min(comment)),
+            (quote, comment) => quote.or(comment),
+        };
         let Some(index) = index else {
             out.push_str(&qualify_code(rest, &replacements));
             break;
