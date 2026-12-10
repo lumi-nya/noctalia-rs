@@ -1,46 +1,19 @@
-use std::path::PathBuf;
-
 use noctalia_rs::Context;
-use noctalia_rs::compat::Parts;
-use noctalia_rs_compiler::{EntryKind, NativeMode, Options, compile};
-use serde_json::{Value, json};
+use serde_json::Value;
+
+pub mod common;
+use common::{ContextBuilder, OptionsBuilder};
 
 fn context(event: &str) -> Context {
-    Context::new(
-        Parts {
-            entry: "mut_copyback".to_owned(),
-            event: event.to_owned(),
-            payload: json!({}),
-            config: json!({}),
-            state: json!({}),
-            host: json!({}),
-            data_dir: PathBuf::from("/tmp/noctalia-mut-copyback"),
-        },
-        json!({}),
-    )
+    ContextBuilder::new("mut_copyback", event)
+        .data_dir("/tmp/noctalia-mut-copyback")
+        .build()
 }
 
 fn compiled(handler: &str) -> String {
-    let source = format!(
-        "use noctalia_rs::{{Context, Op, Result}};\nuse serde_json::json;\n\n{handler}\n"
-    );
-    compile(
-        &source,
-        &Options {
-            handler: "handler",
-            entry: "mut_copyback",
-            state_key: "test.state",
-            kind: EntryKind::Widget,
-            strings: &[],
-            settings: &[],
-            module: "main",
-            modules: &[],
-            native: NativeMode::Deny,
-            strict: None,
-        },
-    )
-    .expect("compile")
-    .source
+    OptionsBuilder::new("mut_copyback")
+        .state_key("test.state")
+        .compile(handler)
 }
 
 fn logs(source: &str, event: &str) -> Vec<String> {
@@ -185,26 +158,11 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 
 fn compile_result(handler: &str) -> Result<String, String> {
-    let source = format!(
-        "use noctalia_rs::{{Context, Op, Result}};\nuse serde_json::json;\n\n{handler}\n"
-    );
-    compile(
-        &source,
-        &Options {
-            handler: "handler",
-            entry: "mut_copyback",
-            state_key: "test.state",
-            kind: EntryKind::Widget,
-            strings: &[],
-            settings: &[],
-            module: "main",
-            modules: &[],
-            native: NativeMode::Deny,
-            strict: None,
-        },
-    )
-    .map(|result| result.source)
-    .map_err(|error| error.message)
+    OptionsBuilder::new("mut_copyback")
+        .state_key("test.state")
+        .try_compile(handler)
+        .map(|result| result.source)
+        .map_err(|error| error.message)
 }
 
 #[test]

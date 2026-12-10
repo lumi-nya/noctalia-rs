@@ -1,62 +1,23 @@
 //! Runtime proof for the typed HIR frontend.
 
-use std::path::PathBuf;
-
-use noctalia_rs::compat::Parts;
 use noctalia_rs::{Context, Op};
-use noctalia_rs_compiler::frontend::compile_typed;
-use noctalia_rs_compiler::{EntryKind, NativeMode, StrictOptions};
 use serde_json::{Value, json};
 
-fn context(entry: &str, event: &str, payload: Value) -> Context {
-    Context::new(
-        Parts {
-            entry: entry.to_owned(),
-            event: event.to_owned(),
-            payload,
-            config: json!({}),
-            state: json!({}),
-            host: json!({}),
-            data_dir: PathBuf::from("/tmp/noctalia-typed-frontend"),
-        },
-        json!({}),
-    )
-}
+pub mod common;
+use common::{CONFIG, ContextBuilder, OptionsBuilder, rust_ops};
 
-fn rust_ops(ops: Vec<Op>) -> Vec<Value> {
-    ops.iter()
-        .filter(|op| !matches!(op, Op::HostCall { .. }))
-        .map(|op| serde_json::to_value(op).expect("serialize"))
-        .collect()
+fn context(entry: &str, event: &str, payload: Value) -> Context {
+    ContextBuilder::new(entry, event)
+        .payload(payload)
+        .data_dir("/tmp/noctalia-typed-frontend")
+        .build()
 }
 
 fn compile_handler(handler: &str, strict: bool) -> String {
-    let source = format!(
-        "use noctalia_rs::{{Context, Op, Result}};\nuse serde_json::json;\n\n{handler}\n"
-    );
-    let assets: Vec<(&str, u32)> = Vec::new();
-    let strict = strict.then_some(StrictOptions {
-        config: "local CONFIG = {}\n",
-        translations: "local LANGUAGES = {}\nlocal TRANSLATIONS = {}\n",
-        assets: &assets,
-    });
-    compile_typed(
-        &source,
-        &noctalia_rs_compiler::Options {
-            handler: "handler",
-            entry: "typed",
-            state_key: "typed.state",
-            kind: EntryKind::Widget,
-            strings: &[],
-            settings: &[],
-            module: "main",
-            modules: &[],
-            native: NativeMode::Deny,
-            strict,
-        },
-    )
-    .expect("compile")
-    .source
+    OptionsBuilder::new("typed")
+        .state_key("typed.state")
+        .strict_if(strict, CONFIG)
+        .compile_typed(handler)
 }
 
 #[test]
