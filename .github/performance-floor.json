@@ -51,28 +51,28 @@
       "updatedAt": "2026-12-10T10:33:26.118Z"
     },
     "luau_runtime_dispatch": {
-      "sha": "236dcc2cba04006d786fe2fd70686a10933bed02",
+      "sha": "40bbeaaeddcbc122131d8f61cb692698c4137945",
       "method": 1,
-      "medianMs": 0.005069999999999999,
-      "worstMedianMs": 0.005234999999999999,
-      "p95Ms": 0.007173,
-      "worstP95Ms": 0.008305,
-      "p99Ms": 0.008386000000000001,
-      "worstP99Ms": 0.034134,
+      "medianMs": 0.005119500000000001,
+      "worstMedianMs": 0.005180000000000001,
+      "p95Ms": 0.007424,
+      "worstP95Ms": 0.008005,
+      "p99Ms": 0.008225,
+      "worstP99Ms": 0.028683,
       "budgetMs": 2,
-      "updatedAt": "2026-12-10T16:06:39.496Z"
+      "updatedAt": "2026-12-10T22:35:33.853Z"
     },
     "json_roundtrip_luau": {
-      "sha": "4dd806a0e77246874b57f9c4a7bddb3230779e94",
+      "sha": "40bbeaaeddcbc122131d8f61cb692698c4137945",
       "method": 1,
-      "medianMs": 0.006698000000000001,
-      "worstMedianMs": 0.0068354999999999996,
-      "p95Ms": 0.008608,
-      "worstP95Ms": 0.010218,
-      "p99Ms": 0.010081000000000001,
-      "worstP99Ms": 0.024998,
+      "medianMs": 0.0050325,
+      "worstMedianMs": 0.005183,
+      "p95Ms": 0.007691,
+      "worstP95Ms": 0.007771000000000001,
+      "p99Ms": 0.009414,
+      "worstP99Ms": 0.026309,
       "budgetMs": 2,
-      "updatedAt": "2026-12-10T06:53:25.494Z"
+      "updatedAt": "2026-12-10T22:35:33.853Z"
     },
     "bridge_snapshot_reads": {
       "sha": "e195d750c4f117a11e0c8d7abf47a2225d81bf7d",
@@ -87,16 +87,16 @@
       "updatedAt": "2026-12-10T10:33:26.118Z"
     },
     "json_encode_rust": {
-      "sha": "2285619d9d2f6da40d228c65753f4d6768718c04",
+      "sha": "40bbeaaeddcbc122131d8f61cb692698c4137945",
       "method": 1,
-      "medianMs": 0.000245,
-      "worstMedianMs": 0.00027649999999999994,
-      "p95Ms": 0.00029200000000000005,
-      "worstP95Ms": 0.00032099999999999994,
-      "p99Ms": 0.000311,
-      "worstP99Ms": 0.00039799999999999997,
+      "medianMs": 0.00024249999999999999,
+      "worstMedianMs": 0.0002785,
+      "p95Ms": 0.000277,
+      "worstP95Ms": 0.000323,
+      "p99Ms": 0.00029200000000000005,
+      "worstP99Ms": 0.00048400000000000006,
       "budgetMs": 1,
-      "updatedAt": "2026-12-10T10:07:12.696Z"
+      "updatedAt": "2026-12-10T22:35:33.853Z"
     },
     "json_decode_rust": {
       "sha": "cd8a9771a3d9c5f3b68eb5af0b749d549b64878c",
@@ -219,16 +219,16 @@
       "updatedAt": "2026-11-23T21:12:02.373Z"
     },
     "callback_dispatch_luau": {
-      "sha": "4dd806a0e77246874b57f9c4a7bddb3230779e94",
+      "sha": "40bbeaaeddcbc122131d8f61cb692698c4137945",
       "method": 1,
-      "medianMs": 0.0011164999999999999,
-      "worstMedianMs": 0.0011415000000000002,
-      "p95Ms": 0.001171,
-      "worstP95Ms": 0.001222,
-      "p99Ms": 0.0012020000000000002,
-      "worstP99Ms": 0.001493,
+      "medianMs": 0.001112,
+      "worstMedianMs": 0.0011220000000000002,
+      "p95Ms": 0.001182,
+      "worstP95Ms": 0.001182,
+      "p99Ms": 0.001242,
+      "worstP99Ms": 0.017606,
       "budgetMs": 5,
-      "updatedAt": "2026-12-10T06:53:25.494Z"
+      "updatedAt": "2026-12-10T22:35:33.853Z"
     },
     "callback_dispatch_rust": {
       "sha": "d79b39ea5e3bedf6b733584e5e130229ddedae2c",
@@ -411,28 +411,28 @@
       "updatedAt": "2026-12-10T19:29:22.192Z"
     },
     "generated_hello_bar_handwritten": {
-      "sha": "d39613418be78d763653b99fe9167659cb198fbf",
+      "sha": "40bbeaaeddcbc122131d8f61cb692698c4137945",
       "method": 1,
-      "medianMs": 0.0009620000000000001,
-      "worstMedianMs": 0.0009809999999999999,
-      "p95Ms": 0.001032,
-      "worstP95Ms": 0.001052,
-      "p99Ms": 0.001082,
-      "worstP99Ms": 0.0011020000000000001,
+      "medianMs": 0.001292,
+      "worstMedianMs": 0.0013030000000000001,
+      "p95Ms": 0.0013430000000000002,
+      "worstP95Ms": 0.001373,
+      "p99Ms": 0.001373,
+      "worstP99Ms": 0.001442,
       "budgetMs": 0.1,
-      "updatedAt": "2026-12-10T15:21:49.048Z"
+      "updatedAt": "2026-12-10T22:35:33.853Z"
     },
     "generated_hello_bar_compiled": {
-      "sha": "57a0a72a2ebdbcdf67fb681279bb2d92aa43f7ba",
+      "sha": "40bbeaaeddcbc122131d8f61cb692698c4137945",
       "method": 1,
-      "medianMs": 0.001302,
-      "worstMedianMs": 0.001333,
-      "p95Ms": 0.0013430000000000002,
-      "worstP95Ms": 0.001403,
-      "p99Ms": 0.001353,
-      "worstP99Ms": 0.027121,
+      "medianMs": 0.000901,
+      "worstMedianMs": 0.000901,
+      "p95Ms": 0.000912,
+      "worstP95Ms": 0.000931,
+      "p99Ms": 0.0009209999999999999,
+      "worstP99Ms": 0.015393,
       "budgetMs": 0.1,
-      "updatedAt": "2026-12-10T18:18:04.338Z"
+      "updatedAt": "2026-12-10T22:35:33.853Z"
     },
     "generated_ui_panel_handwritten": {
       "sha": "4dd806a0e77246874b57f9c4a7bddb3230779e94",
@@ -507,28 +507,28 @@
       "updatedAt": "2026-12-10T05:08:28.102Z"
     },
     "native_batch_sequential": {
-      "sha": "b3ce30f0572f9756ed9f8ebc7dd91d0e08dfe84f",
+      "sha": "40bbeaaeddcbc122131d8f61cb692698c4137945",
       "method": 1,
-      "medianMs": 0.17386450000000003,
-      "worstMedianMs": 0.1904205,
-      "p95Ms": 0.228697,
-      "worstP95Ms": 0.24779100000000004,
-      "p99Ms": 0.261417,
-      "worstP99Ms": 0.5642820000000001,
+      "medianMs": 0.077071,
+      "worstMedianMs": 0.0807465,
+      "p95Ms": 0.09083799999999999,
+      "worstP95Ms": 0.09731200000000001,
+      "p99Ms": 0.113621,
+      "worstP99Ms": 0.117787,
       "budgetMs": 20,
-      "updatedAt": "2026-12-10T19:29:22.192Z"
+      "updatedAt": "2026-12-10T22:35:33.853Z"
     },
     "native_cache_hit": {
-      "sha": "b9023bd72fa3c714f8412ab4d878ffdbf6a6062e",
+      "sha": "40bbeaaeddcbc122131d8f61cb692698c4137945",
       "method": 1,
-      "medianMs": 0.0258585,
-      "worstMedianMs": 0.0273205,
-      "p95Ms": 0.032540999999999994,
-      "worstP95Ms": 0.050524,
-      "p99Ms": 0.048794000000000004,
-      "worstP99Ms": 0.053979,
+      "medianMs": 0.0417255,
+      "worstMedianMs": 0.042054,
+      "p95Ms": 0.047981,
+      "worstP95Ms": 0.053503,
+      "p99Ms": 0.055829,
+      "worstP99Ms": 0.095368,
       "budgetMs": 20,
-      "updatedAt": "2026-12-10T15:00:08.171Z"
+      "updatedAt": "2026-12-10T22:35:33.853Z"
     },
     "native_cache_miss": {
       "sha": "74a3169baee1455af1e38299b591394642bf6715",
