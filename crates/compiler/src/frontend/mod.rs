@@ -418,6 +418,86 @@ mod tests {
         assert!(error.message.contains("var_os"), "{error:?}");
     }
     #[test]
+    fn typed_frontend_lowers_memchr_byte_search() {
+        let cases = [
+            ("use memchr::memchr;\n", "memchr"),
+            ("use memchr::memchr as find_byte;\n", "find_byte"),
+            ("use memchr as mc;\n", "mc::memchr"),
+            ("", "memchr::memchr"),
+        ];
+        for (import, call) in cases {
+            let text = source(&format!(
+                "{import}use noctalia_rs::bytes::ByteBuf;\nfn handler(_ctx: &Context) -> Result<Vec<Op>> {{ let bytes = ByteBuf::new(vec![97u8, 10, 98]); let found = {call}(b'\\n', &bytes).unwrap_or(99); Ok(vec![Op::log(format!(\"{{found}}\"))]) }}"
+            ));
+            let strict = StrictOptions {
+                config: "local CONFIG = {}\n",
+                translations: "local LANGUAGES = {}\nlocal TRANSLATIONS = {}\n",
+                assets: &[],
+            };
+            let mut opts = options("handler");
+            opts.strict = Some(strict);
+            let compiled = compile_typed(&text, &opts).expect("strict compile");
+            assert!(
+                compiled.source.contains("__pure_memchr"),
+                "{call}: {}",
+                compiled.source
+            );
+        }
+    }
+    #[test]
+    fn typed_frontend_rejects_unproven_memchr_paths() {
+        for (imports, call) in [
+            ("", "memchr"),
+            ("use memchr::memrchr;\n", "memrchr"),
+            ("use memchr::memmem;\n", "memmem::find"),
+            ("", "memchr::memrchr"),
+            ("", "memchr::memmem::find"),
+        ] {
+            let args = if call.contains("memmem") {
+                "(&bytes, &bytes)"
+            } else {
+                "(b'\\n', &bytes)"
+            };
+            let text = source(&format!(
+                "{imports}use noctalia_rs::bytes::ByteBuf;\nfn handler(_ctx: &Context) -> Result<Vec<Op>> {{ let bytes = ByteBuf::new(vec![97u8, 10, 98]); let found = {call}{args}.unwrap_or(99); Ok(vec![Op::log(format!(\"{{found}}\"))]) }}"
+            ));
+            let error = compile_typed(&text, &options("handler"))
+                .expect_err("unproven memchr path");
+            assert!(
+                error.message.contains("memchr")
+                    || error.message.contains("memrchr")
+                    || error.message.contains("memmem"),
+                "{call}: {error:?}"
+            );
+        }
+    }
+    #[test]
+    fn typed_frontend_rejects_str_method_pointer_identity_and_unknown() {
+        for body in [
+            "let same = str::trim == str::trim; Ok(vec![Op::log(format!(\"{same}\"))])",
+            "let text = format!(\"{:?}\", str::trim); Ok(vec![Op::log(text)])",
+            "let name = Some(\"x\").map(str::bogus); Ok(vec![Op::log(name.unwrap_or(\"none\"))])",
+        ] {
+            let text = source(&format!(
+                "fn handler(_ctx: &Context) -> Result<Vec<Op>> {{ {body} }}"
+            ));
+            let strict = StrictOptions {
+                config: "local CONFIG = {}\n",
+                translations: "local LANGUAGES = {}\nlocal TRANSLATIONS = {}\n",
+                assets: &[],
+            };
+            let mut opts = options("handler");
+            opts.strict = Some(strict);
+            let error = compile_typed(&text, &opts)
+                .expect_err("method pointer must stay rejected");
+            assert!(
+                error.message.contains("identity")
+                    || error.message.contains("bogus"),
+                "{body}: {error:?}"
+            );
+        }
+    }
+    #[test]
     fn typed_frontend_resolves_io_error_other_paths() {
         for (imports, call, ret) in [
             (

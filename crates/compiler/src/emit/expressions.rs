@@ -1094,6 +1094,21 @@ impl<'a> Emitter<'a> {
                 }
                 _ => {}
             }
+            if let Some(found) = str_method_fn_value(&segments) {
+                let owner = &segments[segments.len() - 2];
+                let local = owner == "String"
+                    && self
+                        .program
+                        .resolve_method(
+                            &self.module,
+                            owner,
+                            &segments[segments.len() - 1],
+                        )
+                        .is_some();
+                if !local {
+                    return Ok(found);
+                }
+            }
             if segments.first().is_some_and(|name| name == "ui")
                 && let Some(kind) = segments.last().and_then(|name| {
                     ui_constructor(&format!("ui::{name}"), self.strict())
@@ -1358,6 +1373,19 @@ impl<'a> Emitter<'a> {
                 }
             }
         }
+        if let Some(segments) = path_segments(&path.path) {
+            if str_owner(&segments).is_some()
+                && str_method_name(&segments).is_none()
+            {
+                return Err(Error::at(
+                    expr.span(),
+                    format!(
+                        "`{}` is not a supported str or String method value",
+                        segments.join("::")
+                    ),
+                ));
+            }
+        }
         let Some(name) = path.path.get_ident() else {
             return Err(Error::at(expr.span(), "unsupported path expression"));
         };
@@ -1426,6 +1454,16 @@ impl<'a> Emitter<'a> {
         }
         if matches!(binary.op, BinOp::Eq(_) | BinOp::Ne(_)) {
             let negated = matches!(binary.op, BinOp::Ne(_));
+            for operand in [&binary.left, &binary.right] {
+                if let Some(display) = str_method_pointer(operand) {
+                    return Err(Error::at(
+                        operand.span(),
+                        format!(
+                            "`{display}` is used as a value here, and its function pointer identity has no Luau equivalent"
+                        ),
+                    ));
+                }
+            }
             self.record_event(&binary.left, &binary.right, negated);
             self.record_event(&binary.right, &binary.left, negated);
         }
@@ -2529,6 +2567,93 @@ fn std_fn_value(
         _ => return None,
     };
     Some(found)
+}
+
+/// Inherent `str` and `String` methods used as function values, such as
+/// `section.map(str::trim)`. Only receiver-only methods whose method-call
+/// lowering is a single Luau expression belong here. The closure applies
+/// that same expression to its argument. A local type named `String`
+/// with its own method wins through the associated-function path below,
+/// so callers check `resolve_method` before using this table.
+/// `trim` composes the `trim_start` and `trim_end` gsub lowerings
+/// because the Luau `string` library has no `trim` function.
+fn str_method_fn_value(segments: &[String]) -> Option<(String, Ty)> {
+    let method = str_method_name(segments)?;
+    let (body, ty) = match method {
+        "trim" => (
+            "(string.gsub(string.gsub(__value, \"^%s+\", \"\"), \"%s+$\", \"\"))",
+            Ty::STR,
+        ),
+        "trim_start" => ("(string.gsub(__value, \"^%s+\", \"\"))", Ty::STR),
+        "trim_end" => ("(string.gsub(__value, \"%s+$\", \"\"))", Ty::STR),
+        "to_ascii_lowercase" => ("string.lower(__value)", Ty::STR),
+        "to_ascii_uppercase" => ("string.upper(__value)", Ty::STR),
+        "as_bytes" => ("__value", Ty::BYTES),
+        "len" => ("#__value", Ty::INT),
+        _ => return None,
+    };
+    Some((format!("(function(__value) return {body} end)"), ty))
+}
+
+/// The method name when `segments` is a proven inherent `str` or
+/// `String` method path from the table above.
+fn str_owner(segments: &[String]) -> Option<&str> {
+    if segments.len() < 2 {
+        return None;
+    }
+    let (prefix, tail) = segments.split_at(segments.len() - 2);
+    let owner = tail[0].as_str();
+    let proven_prefix = match owner {
+        "str" => {
+            prefix.is_empty()
+                || (prefix.len() == 1
+                    && matches!(prefix[0].as_str(), "std" | "core"))
+        }
+        "String" => match prefix {
+            [] => true,
+            [first] => matches!(first.as_str(), "std" | "core" | "alloc"),
+            [first, second] => {
+                matches!(first.as_str(), "std" | "core" | "alloc")
+                    && second == "string"
+            }
+            _ => false,
+        },
+        _ => false,
+    };
+    proven_prefix.then_some(owner)
+}
+
+/// The method name when `segments` is a proven inherent `str` or
+/// `String` method path from the table above.
+fn str_method_name(segments: &[String]) -> Option<&str> {
+    str_owner(segments)?;
+    let method = segments.last()?.as_str();
+    match method {
+        "trim" | "trim_start" | "trim_end" | "to_ascii_lowercase"
+        | "to_ascii_uppercase" | "as_bytes" | "len" => Some(method),
+        _ => None,
+    }
+}
+
+/// Display name when `expr` is a proven `str` or `String` method used as
+/// a function value. Its identity is a fresh closure in Luau, so callers
+/// that would observe it (equality, formatting) must fail closed.
+pub(super) fn str_method_pointer(expr: &Expr) -> Option<String> {
+    let Expr::Path(path) = strip_reference(expr) else {
+        return None;
+    };
+    if path.qself.is_some() {
+        return None;
+    }
+    // Cheap owner pre-check so ordinary paths cost no allocation. This
+    // runs for every equality operand and format argument.
+    let owner = path.path.segments.iter().nth_back(1)?;
+    if owner.ident != "str" && owner.ident != "String" {
+        return None;
+    }
+    let segments = path_segments(&path.path)?;
+    str_method_name(&segments)?;
+    Some(segments.join("::"))
 }
 
 fn ascii_predicate(name: &str) -> Option<String> {

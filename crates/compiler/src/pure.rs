@@ -13,6 +13,7 @@ pub(crate) enum Helper {
     HexEncode,
     HexDecode,
     JsonPretty,
+    Memchr,
 }
 
 impl Helper {
@@ -21,6 +22,7 @@ impl Helper {
             Self::HexEncode => "__pure_encode_hex",
             Self::HexDecode => "__pure_decode_hex",
             Self::JsonPretty => "__pure_json_pretty",
+            Self::Memchr => "__pure_memchr",
         }
     }
 
@@ -159,6 +161,18 @@ impl Helper {
                 "  return __text, nil\n",
                 "end\n"
             ),
+            // The needle is one byte. Escape it when it is a Luau
+            // pattern magic character, then convert the 1-based
+            // `string.find` position to Rust's 0-based index.
+            Self::Memchr => concat!(
+                "local function __pure_memchr(__byte, __haystack)\n",
+                "  local __needle = string.char(__byte)\n",
+                "  if string.find(__needle, \"^[%^%$%(%)%%%.%[%]%*%+%-%?]$\") then __needle = \"%\" .. __needle end\n",
+                "  local __at = string.find(__haystack, __needle, 1, false)\n",
+                "  if __at then return __at - 1 end\n",
+                "  return nil\n",
+                "end\n"
+            ),
         }
     }
 }
@@ -231,12 +245,26 @@ static CALLS: &[(&str, Call)] = &[
             arity: 1,
         },
     ),
+    (
+        "memchr",
+        Call {
+            lowering: Lowering::Helper(Helper::Memchr),
+            arity: 2,
+        },
+    ),
+    (
+        "memchr::memchr",
+        Call {
+            lowering: Lowering::Helper(Helper::Memchr),
+            arity: 2,
+        },
+    ),
 ];
 
 /// Crate roots covered by this lowering table. Other roots keep the compiler's
 /// existing strict checks; serde derives and std time reads need no new call
 /// lowering.
-static ROOTS: &[&str] = &["serde_json", "noctalia_rs::bytes"];
+static ROOTS: &[&str] = &["serde_json", "noctalia_rs::bytes", "memchr"];
 
 pub(crate) fn call(name: &str) -> Option<Call> {
     CALLS

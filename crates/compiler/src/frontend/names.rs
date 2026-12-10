@@ -483,6 +483,24 @@ impl ItemIndex {
     fn imports_std_env_var_os(&self, unit: usize, name: &str) -> bool {
         self.imports_std_path(unit, name, &["std", "env", "var_os"])
     }
+    fn imports_memchr(&self, unit: usize, name: &str) -> bool {
+        self.imports_std_path(unit, name, &["memchr", "memchr"])
+    }
+    fn imports_memchr_crate(&self, unit: usize, name: &str) -> bool {
+        self.imports_std_path(unit, name, &["memchr"])
+    }
+    /// Proven `memchr` byte-search shapes. `Some(true)` is the one
+    /// function the corpus uses, `Some(false)` is a `memchr` crate shape
+    /// with no proof, and `None` is not a `memchr` path at all. Consulted
+    /// only after local resolution fails, so a crate module named
+    /// `memchr` keeps winning over the extern crate.
+    fn memchr_path(&self, unit: usize, segments: &[String]) -> Option<bool> {
+        let first = segments.first()?;
+        if first != "memchr" && !self.imports_memchr_crate(unit, first) {
+            return None;
+        }
+        Some(segments.len() == 2 && segments[1] == "memchr")
+    }
     fn imports_std_path(
         &self,
         unit: usize,
@@ -1568,11 +1586,17 @@ impl VisitMut for Resolver<'_> {
                 Ok(None) => {
                     let known = (self.known_external(&name)
                         && (name != "drop" || self.drop_allowed))
-                        || self.index.imports_std_env_var_os(self.unit, &name);
+                        || self.index.imports_std_env_var_os(self.unit, &name)
+                        || self.index.imports_memchr(self.unit, &name);
                     if name != "var_os"
                         && self.index.imports_std_env_var_os(self.unit, &name)
                     {
                         Self::rename_segment(&mut node.path, 0, "var_os");
+                    }
+                    if name != "memchr"
+                        && self.index.imports_memchr(self.unit, &name)
+                    {
+                        Self::rename_segment(&mut node.path, 0, "memchr");
                     }
                     if name == "drop" && !self.drop_allowed {
                         self.fail(
@@ -1690,7 +1714,23 @@ impl VisitMut for Resolver<'_> {
                     .chars()
                     .next()
                     .is_some_and(|character| character.is_ascii_uppercase());
-                if PRIMITIVE_TYPES.contains(&first.as_str())
+                if let Some(proven) =
+                    self.index.memchr_path(self.unit, &segments)
+                {
+                    if proven {
+                        if first != "memchr" {
+                            Self::rename_segment(&mut node.path, 0, "memchr");
+                        }
+                    } else {
+                        self.fail(
+                            span,
+                            format!(
+                                "unresolved name `{}` in typed frontend",
+                                segments.join("::")
+                            ),
+                        );
+                    }
+                } else if PRIMITIVE_TYPES.contains(&first.as_str())
                     || matches!(first.as_str(), "fs" | "json")
                 {
                     // Primitive and external roots keep the old behavior.
