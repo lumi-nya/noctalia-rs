@@ -279,6 +279,41 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
+fn strict_rejects_a_nested_oversized_integer_in_a_held_literal_map() {
+    let handler = r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let props = json!({ "fontSize": json!(9007199254740993_i64) });
+    let tree = ui::label(props);
+    Ok(vec![Op::BarRender { tree }])
+}
+"#;
+    let error =
+        compile_strict(handler).expect_err("nested oversized int must fail");
+    assert!(
+        error.contains("strict UI props must come from Props::new()"),
+        "{error}"
+    );
+}
+
+#[test]
+fn strict_rejects_a_byte_payload_in_a_held_marker_object() {
+    let handler = r#"
+use noctalia_rs::Bytes;
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    if ctx.event == "action" {
+        return Ok(vec![Op::log("action")]);
+    }
+    let props = json!({ "onClick": { "__call": Bytes::new(vec![255u8]) } });
+    let tree = ui::button(props);
+    Ok(vec![Op::BarRender { tree }])
+}
+"#;
+    let error =
+        compile_strict(handler).expect_err("byte marker payload must fail");
+    assert!(error.contains("Bytes cannot be placed in json!"), "{error}");
+}
+
+#[test]
 fn strict_json_prop_map_converts_ui_call_and_callback_markers() {
     let handler = r#"
 fn handler(ctx: &Context) -> Result<Vec<Op>> {

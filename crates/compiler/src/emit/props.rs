@@ -248,6 +248,7 @@ impl<'a> Emitter<'a> {
     /// invalidate it in its owning scope.
     pub(super) fn push_literal_json_scope(&mut self) {
         self.literal_json_props.push(HashMap::new());
+        self.kw_scopes.push(HashMap::new());
     }
 
     pub(super) fn pop_literal_json_scope(&mut self) {
@@ -256,6 +257,7 @@ impl<'a> Emitter<'a> {
                 .live_literal_json_props
                 .saturating_sub(popped.values().filter(|live| **live).count());
         }
+        self.kw_scopes.pop();
     }
 
     /// Whether the innermost binding for a name is a live validated literal
@@ -308,9 +310,7 @@ impl<'a> Emitter<'a> {
             .filter(|name| self.has_literal_json_props(name))
             .filter(|name| {
                 let lua = self.local_name(name);
-                (text.contains(name.as_str()) || text.contains(&lua))
-                    && (lua != *name && line_writes_to(text, &lua)
-                        || line_writes_to(text, name))
+                text.contains(&lua) && line_writes_to(text, &lua)
             })
             .collect();
         for name in written {
@@ -375,7 +375,18 @@ impl<'a> Emitter<'a> {
                 }
                 Ok(())
             }
-            JsonNode::Expr(expr) => self.exact_int_prop(expr),
+            JsonNode::Expr(expr) => {
+                // A nested `json!` leaf hides its literals from the check
+                // above, so walk it as its own node when it parses.
+                if let Expr::Macro(mac) = strip_reference(expr)
+                    && macro_name(mac) == "json"
+                    && let Ok(inner) =
+                        syn::parse2::<JsonNode>(mac.mac.tokens.clone())
+                {
+                    return self.validate_json_prop_ints(&inner);
+                }
+                self.exact_int_prop(expr)
+            }
         }
     }
 

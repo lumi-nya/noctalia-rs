@@ -177,6 +177,14 @@ impl<'a> Emitter<'a> {
         }
     }
 
+    fn is_shared_param_type(ty: &Type) -> bool {
+        match ty {
+            Type::Reference(reference) => reference.mutability.is_none(),
+            Type::Paren(paren) => Self::is_shared_param_type(&paren.elem),
+            Type::Group(group) => Self::is_shared_param_type(&group.elem),
+            _ => false,
+        }
+    }
     pub(super) fn binding(
         &mut self,
         pattern: &Pat,
@@ -290,7 +298,7 @@ impl<'a> Emitter<'a> {
         }
         // A by-value argument aliases the caller's table inside the body.
         // A shared reference cannot write through it, so it stays live.
-        let shared = matches!(ty, Type::Reference(reference) if reference.mutability.is_none());
+        let shared = Self::is_shared_param_type(ty);
         if !shared && let Some(source) = path_ident(strip_reference(argument)) {
             self.invalidate_literal_json_props(&source);
         }

@@ -1147,6 +1147,7 @@ impl<'a> Emitter<'a> {
         if let_condition_frame {
             self.push_let_frame();
         }
+        self.push_literal_json_scope();
         let condition_result = match condition {
             Expr::Let(item) => {
                 self.let_condition(item).map(|text| (text, Ty::BOOL))
@@ -1156,6 +1157,7 @@ impl<'a> Emitter<'a> {
         let (condition, _) = match condition_result {
             Ok(pair) => pair,
             Err(error) => {
+                self.pop_literal_json_scope();
                 if let_condition_frame {
                     self.pop_let_frame();
                 }
@@ -1165,7 +1167,6 @@ impl<'a> Emitter<'a> {
         let keyword = if elseif { "elseif" } else { "if" };
         self.line(&format!("{keyword} {condition} then"));
         self.indent = self.indent.saturating_add(1);
-        self.push_literal_json_scope();
         let block_result = self.block_inner(block, tail);
         self.pop_literal_json_scope();
         if let_condition_frame {
