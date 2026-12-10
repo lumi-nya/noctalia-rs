@@ -244,7 +244,7 @@ proptest! {
             "user_method" => ("struct S { v: i64 }\nimpl S { fn borrow_mut(&mut self) -> &mut i64 { &mut self.v } }\nstatic STATUS: S = S { v: 0 };", "*STATUS.borrow_mut() = 5;"),
             _ => ("static LOCK: Mutex<i64> = Mutex::new(0);", "*LOCK.lock().expect({ let _ = 1; \"x\" }) = 5;"),
         };
-        let proven = matches!(form, "module_static" | "qualified" | "lazy" | "block_local");
+        let proven = matches!(form, "module_static" | "qualified" | "block_local");
         let handler = format!(
             "use std::sync::{{LazyLock, Mutex}};\n{decl}\nfn handler(_ctx: &Context) -> Result<Vec<Op>> {{\n    {target}\n    Ok(vec![Op::log(\"done\")])\n}}\n"
         );

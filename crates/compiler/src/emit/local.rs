@@ -27,23 +27,6 @@ fn is_mut_ops_vec(ty: &Type) -> bool {
     matches!(ty, Type::Reference(reference) if reference.mutability.is_some() && is_ops_vec(&reference.elem))
 }
 
-/// A place whose lowering emits no statements and whose index keys are also
-/// statement-free. Nothing after it can change what it reads.
-pub(super) fn statement_free_place(expr: &Expr) -> bool {
-    match strip_reference(expr) {
-        Expr::Path(_) | Expr::Lit(_) => true,
-        Expr::Field(field) => statement_free_place(&field.base),
-        Expr::Index(index) => {
-            statement_free_place(&index.expr)
-                && statement_free_place(&index.index)
-        }
-        Expr::Unary(unary) if matches!(unary.op, UnOp::Deref(_)) => {
-            statement_free_place(&unary.expr)
-        }
-        _ => false,
-    }
-}
-
 /// A binding that cannot change an earlier place argument.
 fn quiet_place(binding: &Binding) -> bool {
     matches!(
@@ -485,6 +468,37 @@ fn context_name(helper: &Helper, fallback: &str) -> String {
 }
 
 impl<'a> Emitter<'a> {
+    /// A place whose lowering emits no statements and whose index keys are also
+    /// statement-free. Nothing after it can change what it reads. A path to a
+    /// static that is not registered yet emits its initializer statements on
+    /// first use, so it is not statement-free until registration.
+    pub(super) fn statement_free_place(&self, expr: &Expr) -> bool {
+        match strip_reference(expr) {
+            Expr::Path(path) => {
+                let Some(segments) = path_segments(&path.path) else {
+                    return true;
+                };
+                let Some((module, item)) =
+                    self.program.resolve_static(&self.module, &segments)
+                else {
+                    return true;
+                };
+                self.statics
+                    .contains_key(&format!("{}::{}", module, item.ident))
+            }
+            Expr::Lit(_) => true,
+            Expr::Field(field) => self.statement_free_place(&field.base),
+            Expr::Index(index) => {
+                self.statement_free_place(&index.expr)
+                    && self.statement_free_place(&index.index)
+            }
+            Expr::Unary(unary) if matches!(unary.op, UnOp::Deref(_)) => {
+                self.statement_free_place(&unary.expr)
+            }
+            _ => false,
+        }
+    }
+
     /// Emits one local function per strict helper before the handler body.
     pub(crate) fn emit_local_helpers(
         &mut self,
@@ -738,8 +752,11 @@ impl<'a> Emitter<'a> {
             let binding = self.binding(pattern, ty, argument)?;
             // A later argument that lowers statements can change a place, so
             // snapshot this one before that happens.
-            let keeps =
-                call.args.iter().skip(index + 1).all(statement_free_place);
+            let keeps = call
+                .args
+                .iter()
+                .skip(index + 1)
+                .all(|arg| self.statement_free_place(arg));
             match binding {
                 Binding::Context(_) | Binding::Ops(_) => {
                     args.push("nil".to_owned());

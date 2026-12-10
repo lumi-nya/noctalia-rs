@@ -2557,16 +2557,21 @@ impl<'a> Emitter<'a> {
 
     /// The storage behind a guard chain such as `MUTEX.lock().unwrap()`, so
     /// `*guard = value` and `guard.field = value` write the static instead of
-    /// the guard copy. Only a static is proven storage, and only the wrappers
+    /// the guard copy. Only a static is proven storage, and only the writable wrappers
     /// whose Luau mapping returns it are stripped.
     /// A lock static is storage a guard can alias, and only a std lock is
     /// proven. A crate type that happens to be named `Mutex` is not.
-    pub(super) fn guard_storage(&self, ty: &Type) -> bool {
+    pub(super) fn guard_storage(&self, ty: &Type, module: &str) -> bool {
         match static_kind(ty) {
-            StaticKind::Mutex | StaticKind::RwLock => self.lock_type(ty),
+            StaticKind::Mutex | StaticKind::RwLock => {
+                self.lock_type(ty, module)
+            }
             // A lazy or once static stores its inner value, so accept it only
-            // when that value is a lock.
+            // when that value is a lock and the wrapper itself is proven.
             StaticKind::Lazy | StaticKind::OnceLock => {
+                if !self.lock_type(ty, module) {
+                    return false;
+                }
                 let Type::Path(path) = ty else {
                     return false;
                 };
@@ -2580,7 +2585,7 @@ impl<'a> Emitter<'a> {
                 };
                 arguments.args.iter().any(|argument| match argument {
                     syn::GenericArgument::Type(inner) => {
-                        self.guard_storage(inner)
+                        self.guard_storage(inner, module)
                     }
                     _ => false,
                 })
@@ -2589,7 +2594,7 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    fn lock_type(&self, ty: &Type) -> bool {
+    fn lock_type(&self, ty: &Type, module: &str) -> bool {
         let Type::Path(path) = ty else {
             return false;
         };
@@ -2607,7 +2612,8 @@ impl<'a> Emitter<'a> {
             Some("std") | Some("core") | Some("alloc") => true,
             _ => {
                 path.path.segments.len() == 1
-                    && !self.program.has_type(&self.module, &name)
+                    && !self.program.has_type(module, &name)
+                    && self.program.imports_std_type(module, &name)
             }
         }
     }
@@ -2649,8 +2655,7 @@ impl<'a> Emitter<'a> {
         let mut locked = false;
         while let Expr::MethodCall(call) = current {
             match call.method.to_string().as_str() {
-                "lock" | "read" | "write" | "borrow" | "borrow_mut"
-                | "deref" => {
+                "lock" | "write" | "borrow_mut" => {
                     locked = true;
                     current = strip_reference(&call.receiver);
                 }
@@ -2676,14 +2681,29 @@ impl<'a> Emitter<'a> {
             return self
                 .program
                 .resolve_static(&self.module, std::slice::from_ref(&name))
-                .is_some_and(|(_, item)| self.guard_storage(&item.ty))
+                .is_some_and(|(decl, item)| self.guard_storage(&item.ty, &decl))
                 .then_some(current);
         }
         let segments = path_segments(&path.path)?;
         self.program
             .resolve_static(&self.module, &segments)
-            .is_some_and(|(_, item)| self.guard_storage(&item.ty))
+            .is_some_and(|(decl, item)| self.guard_storage(&item.ty, &decl))
             .then_some(current)
+    }
+
+    /// A lazy or once static emits `nil` for its slot, so writing that slot
+    /// directly would skip its initializer on first access.
+    fn reject_lazy_static_write(
+        kind: StaticKind,
+        span: proc_macro2::Span,
+    ) -> Result<(), Error> {
+        if matches!(kind, StaticKind::Lazy | StaticKind::OnceLock) {
+            return Err(Error::at(
+                span,
+                "assignment target is a `LazyLock` or `OnceLock` static whose initializer is not proven to have run",
+            ));
+        }
+        Ok(())
     }
 
     pub(super) fn assign_target(
@@ -2701,6 +2721,8 @@ impl<'a> Emitter<'a> {
                         .rev()
                         .find_map(|scope| scope.get(&name))
                     {
+                        let kind = local.kind;
+                        Self::reject_lazy_static_write(kind, expr.span())?;
                         let lua = local.name.clone();
                         *is_local = true;
                         return Ok(lua);
@@ -2720,6 +2742,7 @@ impl<'a> Emitter<'a> {
                         .map(|(module, item)| (module, item.ident.to_string()));
                     if let Some((module, canonical)) = resolved {
                         let def = self.register_static(&module, &canonical)?;
+                        Self::reject_lazy_static_write(def.kind, expr.span())?;
                         return Ok(def.name);
                     }
                     return Err(Error::at(
@@ -2734,6 +2757,7 @@ impl<'a> Emitter<'a> {
                 });
                 if let Some((module, name)) = resolved {
                     let def = self.register_static(&module, &name)?;
+                    Self::reject_lazy_static_write(def.kind, expr.span())?;
                     return Ok(def.name);
                 }
                 Err(Error::at(

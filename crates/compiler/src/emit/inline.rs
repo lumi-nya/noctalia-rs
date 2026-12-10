@@ -141,7 +141,7 @@ impl<'a> Emitter<'a> {
                 .args
                 .iter()
                 .skip(index + 1)
-                .all(super::local::statement_free_place);
+                .all(|arg| self.statement_free_place(arg));
             if let Binding::Local { text, place, .. } = &mut binding
                 && !keeps
             {
