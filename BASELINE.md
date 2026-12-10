@@ -804,7 +804,7 @@ different SHA is not reused.
 
 ### Rebase rerun at 5bf20af
 
-This branch rebased onto `5bf20af` (#76, #79, #80, #81, #82, and #83
+This branch rebased onto `5bf20af` (\#76, \#79, \#80, \#81, \#82, and \#83
 landed on main after `e195d75`). The same scan at `5bf20af` gives
 strict 144 generated and 144 / 144 parsing, auto 248 generated and
 248 / 248 parsing with 1,067 / 1,067 work OK, and off 1,067 / 1,067.
@@ -815,8 +815,8 @@ files, same snapshot md5 as above). Strict stage totals against
 unresolved names, 16 macro repetitions, and 2 ambiguous names.
 Against `e195d75`, strict gained 16 entries and lost 1 for a net of
 144: `screen-toolkit/shortcut[0]` stopped generating (the unproven
-`LazyLock` write from #76), and the dynamic config key routing from
-#79 let 16 entries generate, including
+`LazyLock` write from \#76), and the dynamic config key routing from
+\#79 let 16 entries generate, including
 `audio-switcher/launcher_provider[0]`, `currency-exchange/widget[0]`,
 `cursor/service[0]`, `ocr/widget[0]`, and `wfmu/service[0]`. Auto
 lost the same 6 compiled scripts against `e195d75` as at `9f5da6a`
@@ -827,3 +827,133 @@ bridge, and gained none. Raw output for this rerun is labelled
 `5bf20af` in `.tmp/corpus-scan/`: `results/5bf20af.json` and
 `md5/5bf20af-{before,after}.txt`. The `e195d75` section above stays
 as measured at that SHA and is not relabelled.
+
+## December additions corpus and DontBlameMe99 plugins at d45e809
+
+`noctalia-dev/community-plugins` gained 40 plugin directories between
+2026-11-23 and 2026-12-09, after the snapshot behind the 366 crate corpus.
+One older crate was also missing, `binance`, added upstream on
+2026-10-19 and skipped in the original round. The 41 missing directories
+dealt with here are `aerox5-wireless`, `ai-hub`, `ampere`,
+`beszel-desktop`, `binance`, `caffeinate-plus`, `clock`, `cookie-clock`,
+`cursor-effects`, `desktop-lyrics`, `discord-voice-controls`, `encobuds`,
+`flexa`, `habits`, `home-drawer`, `kanshi-profile`,
+`lamzu-mouse-battery`, `layout-workspaces`, `llkanban`,
+`medinhibitor`, `monkeytype-activity`, `motionpaper`, `nectarlink`,
+`net-indicator`, `openwrt-dhcp`, `ping-monitor`, `prompt-library`,
+`resurrect`, `screen-control`, `screenshot-menu`, `service-toggles`,
+`sleep_timer`, `storage-manager`, `tuxedo-control-center`,
+`umbriel-keybinds`, `umbriel-settings`, `unified-taskbar`, `vanish-cam`,
+`walleverything`, `wallpaper-station`, and `zellij-provider`.
+
+Each added plugin was ported to Rust in the corpus workspace at
+`/home/user/projects/community-plugins-rs/<plugin>/` following
+`REWRITE_PLAYBOOK.md` in that folder. The upstream clone used as the source
+was `noctalia-dev/community-plugins` at `7301e1a`. Ports keep the original
+algorithm, call order, repeated work, and allocation pattern. No port
+caches work the Luau source repeats and no port replaces a loop or a scorer
+with a faster one. Any performance gain on these plugins comes from
+noctalia-rs generation or the bridge. Translations and shipped assets were
+copied byte-for-byte. Each `plugin.toml` became a `noctalia.toml` with the
+same metadata, settings, and entries, plus `handler` fields and an `assets`
+list. The finished crates live in the corpus folder. They are not in this
+repository and not in `.tmp`.
+
+39 new crates were created. `umbriel-settings` and `wallpaper-station`
+have no crate. `umbriel-settings` is an execution blocker with about 6,989
+reachable Luau lines and no API gap found. `wallpaper-station` has a
+library gap because its custom notify action globals cannot be registered
+with the generated bridge callback table. `binance`, skipped in the
+original snapshot after provider rate limits, now has a crate with five
+entries. The corpus `SKIPPED.md` records both skips.
+
+Every new crate passes `cargo check` on its own. The first parent check
+passed 21 of the first 38 crates and failed 17, mostly on type, borrow, and
+API shape errors in code written without cargo feedback. Fix rounds
+cleared those errors, and a second check confirmed 14 of the 17. The last
+three needed one more round. Monkeytype-activity needed a parent fix
+because the compiler suggestion for its two lifetime errors did not
+resolve them. Every new crate also passes the manifest, translation, and
+asset comparison against its upstream `plugin.toml`. A full workspace
+check over all 405 members passes every new crate. Its only failures are
+the nine pre-existing crates `bangumi-progress`, `github-kanban`,
+`github-prs`, `keymap`, `mullvad`, `pixel-shift`, `settings-to-nix`,
+`terminal-widgets`, and `wallpaper-deck`.
+
+The corpus scan at `d45e809` covers 405 plugins and 1,178 entries. The old
+366 plugin subset reproduces the `5bf20af` rerun exactly, with strict 144
+generated and auto 248 generated, so the change in totals comes only from
+the new crates.
+
+| Mode | Entries enumerated | Scripts generated | Scripts parse | Work OK |
+| :-- | --: | --: | --: | --: |
+| strict | 1,178 | 156 | 156 / 156 | 156 |
+| auto | 1,178 | 271 | 271 / 271 | 1,178 |
+| off | 1,178 | 0 | 0 | 1,178 |
+
+The 39 new crates contribute 111 entries. Strict generates 12 of them and
+all 12 parse. Auto generates 23 of them and bridges the rest. The new
+strict entries are `ai-hub/widget[0]`, `cursor-effects/widget[0]`,
+`encobuds/widget[0]`, `kanshi-profile/widget[0]`,
+`monkeytype-activity/widget[0]`, `motionpaper/widget[0]`,
+`prompt-library/widget[0]`, `screenshot-menu/widget[0]`,
+`service-toggles/service[0]`, `umbriel-keybinds/widget[0]`,
+`walleverything/widget[0]`, and `walleverything/shortcut[0]`. Ten of the
+12 are widgets.
+
+Strict stage totals over the full corpus are compat 350 blockers in 59
+entries, effects 94 blockers in 70 entries, typed-frontend 1,164 blockers
+in 1,164 entries, emitter 900 blockers in 900 entries, and handler 14
+blockers in 14 entries. The largest strict emitter class is again the
+`Props::new()` requirement for typed UI props, at 253 blockers. Auto
+records 893 emitter blockers and 14 handler blockers, with no fatal
+errors in any mode.
+
+### DontBlameMe99 plugins
+
+The three Rust plugins from `github.com/DontBlameMe99` were scanned at
+`d45e809` with the same tool. Banki is at `1d8b2b8`, inkbit at `face175`,
+and timed at `0df7e48`. They already use noctalia-rs. The scan ran against
+scratch clones in `.tmp/dontblameme`, since removed. The plugins live in
+their own repositories and were not copied into the corpus folder.
+
+| Mode | Entries enumerated | Scripts generated | Scripts parse | Work OK |
+| :-- | --: | --: | --: | --: |
+| strict | 7 | 0 | 0 | 0 |
+| auto | 7 | 0 | 0 | 7 |
+| off | 7 | 0 | 0 | 7 |
+
+All 7 entries bridge in auto and run in off. None generates in strict.
+Six entries stop at handler lookup. Inkbit has one widget entry and timed
+has five entries, and all six report handler not found. Both crates put
+their handlers behind a thin `src/main.rs` shim and define them as `use`
+aliases in `src/lib.rs`, for example `use self::widget::update as widget`
+in inkbit and the same pattern for `service`, `widget`, `launcher`,
+`launcher_global`, and `panel` in timed. Handler site lookup in
+`crates/build` searches for a function with the handler name, so it never
+reaches the alias target. The compiler handler resolver does follow `use`
+aliases once a site resolves. That site lookup gap is the whole blocker
+for these six entries. No fix was applied in this change. Tracking it
+matters because these three plugins use the current noctalia-rs API and
+should work under strict someday.
+
+Banki resolves its one widget handler. Its strict blockers are one compat
+blocker for `Parts` in the `#[cfg(test)]` module `test_support.rs` at line
+7 and one typed-frontend blocker for the unresolved name `plugin`. Auto
+bridges banki on one emitter blocker.
+
+Exact commands, run from the repository root at `d45e809`:
+
+```sh
+(cd /home/user/projects/community-plugins-rs && find . -type f -not -path "*/target/*" -not -path "./.git/*" -not -path "./.tmp/*" -print0 | sort -z | xargs -0 md5sum) > .tmp/corpus-scan/md5/d45e809-before.txt
+flock "$(git rev-parse --path-format=absolute --git-common-dir)/global_flock" -c 'nix develop --command cargo run --quiet --manifest-path harness/Cargo.toml --release --bin corpus-scan -- /home/user/projects/community-plugins-rs --sha d45e809 --out .tmp/corpus-scan/results/d45e809.json'
+(cd /home/user/projects/community-plugins-rs && find . -type f -not -path "*/target/*" -not -path "./.git/*" -not -path "./.tmp/*" -print0 | sort -z | xargs -0 md5sum) > .tmp/corpus-scan/md5/d45e809-after.txt
+diff .tmp/corpus-scan/md5/d45e809-before.txt .tmp/corpus-scan/md5/d45e809-after.txt
+flock "$(git rev-parse --path-format=absolute --git-common-dir)/global_flock" -c 'nix develop --command cargo run --quiet --manifest-path harness/Cargo.toml --release --bin corpus-scan -- .tmp/dontblameme --sha d45e809 --out .tmp/corpus-scan/results/dontblameme-d45e809.json'
+```
+
+The corpus md5 snapshot covers 5,129 files and is identical before and
+after the scan. Raw output lives in `.tmp/corpus-scan/`, not committed,
+labelled with `d45e809`: `results/d45e809.json`,
+`results/dontblameme-d45e809.json`, and
+`md5/d45e809-{before,after}.txt`.
