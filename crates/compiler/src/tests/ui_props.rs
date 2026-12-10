@@ -134,25 +134,183 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn strict_rejects_a_variable_held_json_prop_map_with_a_location() {
+fn strict_held_literal_json_prop_map_emits_the_api57_constructor() {
     let handler = r#"
 fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let props = json!({ "text": "hi" });
+    let props = json!({ "text": "hi", "fontSize": 12 });
+    let tree = ui::label(props);
+    Ok(vec![Op::BarRender { tree }])
+}
+"#;
+    let output = compile_strict(handler).expect("compile");
+    assert!(
+        output.contains("{ text = \"hi\", fontSize = 12 }"),
+        "{output}"
+    );
+    assert!(output.contains("ui.label(__t"), "{output}");
+    assert!(!output.contains("kind ="), "{output}");
+}
+
+#[test]
+fn strict_rejects_a_mutated_held_literal_json_prop_map() {
+    let handler = r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let mut props = json!({ "text": "hi" });
+    props["text"] = json!("evil");
     let tree = ui::label(props);
     Ok(vec![Op::BarRender { tree }])
 }
 "#;
     let error =
-        compile_strict(handler).expect_err("variable-held map must fail");
+        compile_strict(handler).expect_err("mutated held map must fail");
     assert!(
         error.contains("strict UI props must come from Props::new()"),
         "{error}"
     );
-    assert!(error.contains("literal json!"), "{error}");
+}
+
+#[test]
+fn strict_rejects_an_index_write_to_a_held_literal_json_prop_map() {
+    let handler = r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let props = json!({ "text": "hi" });
+    props["text"] = json!("evil");
+    let tree = ui::label(props);
+    Ok(vec![Op::BarRender { tree }])
+}
+"#;
+    let error =
+        compile_strict(handler).expect_err("index-written held map must fail");
     assert!(
-        error.starts_with("widget.rs:7:"),
-        "the error must carry file, line and column: {error}"
+        error.contains("strict UI props must come from Props::new()"),
+        "{error}"
     );
+}
+
+#[test]
+fn strict_rejects_a_value_object_binding_passed_as_props() {
+    let handler = r#"
+use serde_json::Value;
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let value = json!({ "text": "hi" });
+    if let Value::Object(param) = value {
+        let tree = ui::label(param);
+        return Ok(vec![Op::BarRender { tree }]);
+    }
+    Ok(Vec::new())
+}
+"#;
+    let error =
+        compile_strict(handler).expect_err("destructured map must fail");
+    assert!(
+        error.contains("strict UI props must come from Props::new()"),
+        "{error}"
+    );
+}
+
+#[test]
+fn strict_rejects_an_alias_of_a_held_literal_json_prop_map() {
+    let handler = r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let props = json!({ "text": "hi" });
+    let q = props;
+    let tree = ui::label(q);
+    Ok(vec![Op::BarRender { tree }])
+}
+"#;
+    let error = compile_strict(handler).expect_err("alias must fail");
+    assert!(
+        error.contains("strict UI props must come from Props::new()"),
+        "{error}"
+    );
+}
+
+#[test]
+fn strict_keeps_branch_local_literal_props_inside_the_branch() {
+    let handler = r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let mut props = json!({ "text": "outer" });
+    if ctx.bar_vertical() {
+        let props = json!({ "text": "inner" });
+    }
+    let tree = ui::label(props);
+    Ok(vec![Op::BarRender { tree }])
+}
+"#;
+    let error = compile_strict(handler).expect_err("branch mark must not leak");
+    assert!(
+        error.contains("strict UI props must come from Props::new()"),
+        "{error}"
+    );
+}
+
+#[test]
+fn strict_keeps_ordinary_json_data_bindings_generic() {
+    let handler = r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let data = json!({ "meta": { "__call": { "name": "keep" } } });
+    Ok(vec![Op::state("k", data)])
+}
+"#;
+    let output = compile_strict(handler).expect("ordinary data must compile");
+    assert!(output.contains("\"keep\""), "{output}");
+}
+
+#[test]
+fn strict_clears_an_action_identity_shadowed_by_a_literal_map() {
+    let handler = r#"
+use noctalia_rs::{Action, Props};
+struct Save;
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    if ctx.event == "action" {
+        return Ok(vec![Op::log("action")]);
+    }
+    let action = Action::<Save>::new();
+    let action = json!({ "text": "x" });
+    let tree = ui::button(Props::new().action("onClick", &action));
+    Ok(vec![Op::BarRender { tree }])
+}
+"#;
+    let error = compile_strict(handler).expect_err("shadowed action must fail");
+    assert!(
+        error.contains("must resolve to one name at compile time"),
+        "{error}"
+    );
+}
+
+#[test]
+fn strict_rejects_a_nested_oversized_integer_in_a_held_literal_map() {
+    let handler = r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let props = json!({ "fontSize": json!(9007199254740993_i64) });
+    let tree = ui::label(props);
+    Ok(vec![Op::BarRender { tree }])
+}
+"#;
+    let error =
+        compile_strict(handler).expect_err("nested oversized int must fail");
+    assert!(
+        error.contains("strict UI props must come from Props::new()"),
+        "{error}"
+    );
+}
+
+#[test]
+fn strict_rejects_a_byte_payload_in_a_held_marker_object() {
+    let handler = r#"
+use noctalia_rs::Bytes;
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    if ctx.event == "action" {
+        return Ok(vec![Op::log("action")]);
+    }
+    let props = json!({ "onClick": { "__call": Bytes::new(vec![255u8]) } });
+    let tree = ui::button(props);
+    Ok(vec![Op::BarRender { tree }])
+}
+"#;
+    let error =
+        compile_strict(handler).expect_err("byte marker payload must fail");
+    assert!(error.contains("Bytes cannot be placed in json!"), "{error}");
 }
 
 #[test]

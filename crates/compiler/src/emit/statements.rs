@@ -367,6 +367,44 @@ impl<'a> Emitter<'a> {
             self.push(&name, ty);
             return Ok(());
         }
+        // A literal map held in an immutable binding keeps the validation
+        // from the call-site path. A mutable binding gets none, because a
+        // later write or a mutable capture can change its shape.
+        if self.strict()
+            && matches!(pattern, Pat::Ident(ident) if ident.mutability.is_none())
+            && name != "_"
+            && let Some(node) =
+                self.validated_literal_json_props(&init.expr, true)?
+        {
+            let (text, _) = self.json_node(&node)?;
+            let lua = self.bind_name(&name);
+            self.line(&format!("local {lua} = {text}"));
+            let mut ty = hint.map_or(Ty::VALUE, type_hint);
+            if hint.is_some_and(|hint| type_hint(hint).optional) {
+                ty.optional = true;
+            }
+            self.push(&name, ty);
+            if let Some(kind) = hint.map(static_kind)
+                && kind != StaticKind::Value
+            {
+                self.containers.insert(name.clone(), kind);
+            }
+            self.mark_literal_json_props(&name);
+            // A shadowed action binding loses its earlier identity, the
+            // same bookkeeping the generic path runs below.
+            let tracked_action = self
+                .action_ids
+                .iter()
+                .rev()
+                .any(|scope| scope.contains_key(&name));
+            if tracked_action && let Some(scope) = self.action_ids.last_mut() {
+                scope.insert(
+                    name.clone(),
+                    super::ops::UNRESOLVED_ACTION_ID.to_owned(),
+                );
+            }
+            return Ok(());
+        }
         let saved_value = self.value_needed;
         if !matches!(pattern, Pat::Wild(_)) {
             self.value_needed = true;
@@ -537,6 +575,13 @@ impl<'a> Emitter<'a> {
         }
         self.push(&name, ty);
         self.record_place_alias(&name, &init.expr, &text);
+        // A plain alias shares the source table. Writes through the alias
+        // must not leave the source binding live.
+        if let Some(source) = path_ident(strip_reference(&init.expr))
+            && source != name
+        {
+            self.invalidate_literal_json_props(&source);
+        }
         Ok(())
     }
 
@@ -1102,6 +1147,7 @@ impl<'a> Emitter<'a> {
         if let_condition_frame {
             self.push_let_frame();
         }
+        self.push_literal_json_scope();
         let condition_result = match condition {
             Expr::Let(item) => {
                 self.let_condition(item).map(|text| (text, Ty::BOOL))
@@ -1111,6 +1157,7 @@ impl<'a> Emitter<'a> {
         let (condition, _) = match condition_result {
             Ok(pair) => pair,
             Err(error) => {
+                self.pop_literal_json_scope();
                 if let_condition_frame {
                     self.pop_let_frame();
                 }
@@ -1121,6 +1168,7 @@ impl<'a> Emitter<'a> {
         self.line(&format!("{keyword} {condition} then"));
         self.indent = self.indent.saturating_add(1);
         let block_result = self.block_inner(block, tail);
+        self.pop_literal_json_scope();
         if let_condition_frame {
             self.pop_let_frame();
         }
@@ -1141,7 +1189,10 @@ impl<'a> Emitter<'a> {
             Some(Expr::Block(block)) => {
                 self.line("else");
                 self.indent = self.indent.saturating_add(1);
-                self.block_inner(&block.block, tail)?;
+                self.push_literal_json_scope();
+                let branch = self.block_inner(&block.block, tail);
+                self.pop_literal_json_scope();
+                branch?;
                 self.indent = self.indent.saturating_sub(1);
                 self.line("end");
                 Ok(())

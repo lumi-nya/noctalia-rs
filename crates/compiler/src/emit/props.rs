@@ -1,10 +1,11 @@
 //! Typed UI props and handlers.
 //!
 //! A strict entry builds node props with `Props::new()` and its typed methods,
-//! or with a literal `json!({...})` map at the node call. The emitter validates
-//! a literal map and writes a plain Luau table for it, the same table the typed
-//! builder produces, and passes it to the API 57 `ui.<kind>` constructor, so no
-//! generic `json!` map held in a variable and no bridge marker reaches the host.
+//! or with a literal `json!({...})` map at the node call or held in a variable
+//! bound to one literal map. The emitter validates a literal map and writes a
+//! plain Luau table for it, the same table the typed builder produces, and
+//! passes it to the API 57 `ui.<kind>` constructor, so no generic `json!` map
+//! held in an unproven variable and no bridge marker reaches the host.
 //! Auto and off keep their existing marker tables.
 
 use super::*;
@@ -187,14 +188,147 @@ impl<'a> Emitter<'a> {
     }
 
     /// The props argument at a node call site.
+    /// The validated literal prop map in an expression, with marker objects
+    /// converted and integer literals checked. `None` for anything that is
+    /// not a `json!({...})` object map, and for a sole marker object, which
+    /// is a handler value rather than a prop map. Byte values are left to
+    /// `json_node`, which rejects them in strict mode.
+    pub(super) fn validated_literal_json_props(
+        &self,
+        expr: &Expr,
+        lenient: bool,
+    ) -> Result<Option<JsonNode>, Error> {
+        let Expr::Macro(mac) = strip_reference(expr) else {
+            return Ok(None);
+        };
+        if macro_name(mac) != "json" {
+            return Ok(None);
+        }
+        let node: JsonNode = syn::parse2(mac.mac.tokens.clone())?;
+        let JsonNode::Object(entries) = &node else {
+            return Ok(None);
+        };
+        if entries.len() == 1
+            && matches!(entries[0].0.as_str(), "__call" | "__host_callback")
+        {
+            return Ok(None);
+        }
+        // At a `let` the binding may turn out to be ordinary data. A bad
+        // marker object or an inexact integer then only forfeits
+        // provenance, and the generic lowering runs instead. At the node
+        // call the same shapes are errors.
+        let node = if lenient {
+            let Some(node) = convert_json_markers_inner(node, false)? else {
+                return Ok(None);
+            };
+            node
+        } else {
+            convert_json_markers(node)?
+        };
+        if lenient && self.validate_json_prop_ints(&node).is_err() {
+            return Ok(None);
+        }
+        self.validate_json_prop_ints(&node)?;
+        Ok(Some(node))
+    }
+
+    /// Records that the binding in the current scope holds the validated
+    /// literal map from `validated_literal_json_props`.
+    pub(super) fn mark_literal_json_props(&mut self, name: &str) {
+        if let Some(scope) = self.literal_json_props.last_mut()
+            && scope.insert(name.to_owned(), true) != Some(true)
+        {
+            self.live_literal_json_props += 1;
+        }
+    }
+
+    /// Opens a provenance-only scope for a branch that lowering emits
+    /// without a full scope. Branch-local bindings then cannot mark the
+    /// enclosing binding live, while writes to an outer binding still
+    /// invalidate it in its owning scope.
+    pub(super) fn push_literal_json_scope(&mut self) {
+        self.literal_json_props.push(HashMap::new());
+        self.kw_scopes.push(HashMap::new());
+    }
+
+    pub(super) fn pop_literal_json_scope(&mut self) {
+        if let Some(popped) = self.literal_json_props.pop() {
+            self.live_literal_json_props = self
+                .live_literal_json_props
+                .saturating_sub(popped.values().filter(|live| **live).count());
+        }
+        self.kw_scopes.pop();
+    }
+
+    /// Whether the innermost binding for a name is a live validated literal
+    /// map. A `false` entry is a shadowing binding and blocks outer scopes.
+    pub(super) fn has_literal_json_props(&self, name: &str) -> bool {
+        self.literal_json_props
+            .iter()
+            .rev()
+            .find_map(|scope| scope.get(name).copied())
+            .unwrap_or(false)
+    }
+
+    /// Clears live provenance in the scope that owns the binding. Writes
+    /// from an inner block still clear the outer binding they mutate.
+    pub(super) fn invalidate_literal_json_props(&mut self, name: &str) {
+        for scope in self.literal_json_props.iter_mut().rev() {
+            if scope.contains_key(name) {
+                if scope.insert(name.to_owned(), false) == Some(true) {
+                    self.live_literal_json_props =
+                        self.live_literal_json_props.saturating_sub(1);
+                }
+                return;
+            }
+        }
+    }
+
+    /// Clears provenance for a binding that an emitted line writes to. Every
+    /// binding form goes through `push`, which already clears provenance for
+    /// the new binding. A plain assignment, an index or field assignment,
+    /// and a compound assignment reach `line` without a push, so they are
+    /// caught here, including writes inside a closure body, which lowers
+    /// through the same emitter.
+    pub(super) fn invalidate_literal_json_props_written(&mut self, text: &str) {
+        if self.live_literal_json_props == 0 {
+            return;
+        }
+        let mut names: Vec<String> = Vec::new();
+        for scope in &self.literal_json_props {
+            for (name, live) in scope {
+                if *live
+                    && self.has_literal_json_props(name)
+                    && !names.contains(name)
+                {
+                    names.push(name.clone());
+                }
+            }
+        }
+        let written: Vec<String> = names
+            .into_iter()
+            .filter(|name| self.has_literal_json_props(name))
+            .filter(|name| {
+                let lua = self.local_name(name);
+                text.contains(&lua) && line_writes_to(text, &lua)
+            })
+            .collect();
+        for name in written {
+            self.invalidate_literal_json_props(&name);
+        }
+    }
+
+    /// The props argument at a node call site.
     ///
     /// In strict mode a literal `json!({...})` map is validated and lowered
     /// through the same `json_node` path as any other map, then tagged
     /// `Props` so the node call emits the plain table. The lowered table is
     /// held in a fresh local at this point, so a child block cannot change
-    /// the values it reads. A map held in a
-    /// variable keeps its generic type and the node call rejects it, because
-    /// its keys and values cannot be validated at the call.
+    /// the values it reads. A plain identifier bound to one literal map by
+    /// an immutable `let` retags the same way while its provenance is live.
+    /// Any other map held in a variable keeps its generic type and the node
+    /// call rejects it, because its keys and values cannot be validated at
+    /// the call.
     pub(super) fn props_arg(
         &mut self,
         expr: &Expr,
@@ -202,23 +336,23 @@ impl<'a> Emitter<'a> {
         if !self.strict() {
             return self.expr(expr);
         }
-        let Expr::Macro(mac) = strip_reference(expr) else {
-            return self.expr(expr);
-        };
-        if macro_name(mac) != "json" {
+        if !matches!(strip_reference(expr), Expr::Macro(_)) {
+            let plain = path_ident(strip_reference(expr));
+            // A deferred closure body can run after a later write.
+            if self.deferred == 0
+                && !is_mut_reference(expr)
+                && plain
+                    .as_deref()
+                    .is_some_and(|name| self.has_literal_json_props(name))
+            {
+                let (text, _) = self.expr(expr)?;
+                return Ok((text, Ty::PROPS));
+            }
             return self.expr(expr);
         }
-        let node: JsonNode = syn::parse2(mac.mac.tokens.clone())?;
-        let JsonNode::Object(entries) = &node else {
+        let Some(node) = self.validated_literal_json_props(expr, false)? else {
             return self.expr(expr);
         };
-        if entries.len() == 1
-            && matches!(entries[0].0.as_str(), "__call" | "__host_callback")
-        {
-            return self.expr(expr);
-        }
-        let node = convert_json_markers(node)?;
-        self.validate_json_prop_ints(&node)?;
         let (text, _) = self.json_node(&node)?;
         let held = self.temp();
         self.line(&format!("local {held} = {text}"));
@@ -241,7 +375,18 @@ impl<'a> Emitter<'a> {
                 }
                 Ok(())
             }
-            JsonNode::Expr(expr) => self.exact_int_prop(expr),
+            JsonNode::Expr(expr) => {
+                // A nested `json!` leaf hides its literals from the check
+                // above, so walk it as its own node when it parses.
+                if let Expr::Macro(mac) = strip_reference(expr)
+                    && macro_name(mac) == "json"
+                    && let Ok(inner) =
+                        syn::parse2::<JsonNode>(mac.mac.tokens.clone())
+                {
+                    return self.validate_json_prop_ints(&inner);
+                }
+                self.exact_int_prop(expr)
+            }
         }
     }
 
@@ -289,7 +434,7 @@ impl<'a> Emitter<'a> {
         if ty.base != Base::Props {
             return Err(Error::at(
                 span,
-                "strict UI props must come from Props::new() or a literal json!({...}) map at the node call; a variable-held json map has no literal shape to validate",
+                "strict UI props must come from Props::new(), a literal json!({...}) map at the node call, or a variable bound to one literal map and not written since; any other variable-held json map has no literal shape to validate",
             ));
         }
         if !ui_children(kind) && children != "{}" && children != empty_array() {
@@ -515,6 +660,17 @@ fn ui_children(kind: &str) -> bool {
 /// of a marker table. Marker calls already written as expressions pass
 /// through unchanged and take the same path in `json_node`.
 fn convert_json_markers(node: JsonNode) -> Result<JsonNode, Error> {
+    Ok(convert_json_markers_inner(node, true)?
+        .expect("strict conversion reports bad markers as errors"))
+}
+
+/// With `fail` set, a marker object without a name value is an error. With
+/// it clear, the result is `None`, so a `let` binding holding ordinary data
+/// keeps the generic lowering instead.
+fn convert_json_markers_inner(
+    node: JsonNode,
+    fail: bool,
+) -> Result<Option<JsonNode>, Error> {
     match node {
         JsonNode::Object(entries) => {
             if entries.len() == 1
@@ -524,31 +680,195 @@ fn convert_json_markers(node: JsonNode) -> Result<JsonNode, Error> {
                     entries.into_iter().next().expect("one entry");
                 let span = value.span();
                 let JsonNode::Expr(inner) = value else {
-                    return Err(Error::at(
-                        span,
-                        "a __call or __host_callback marker object needs a name value",
-                    ));
+                    if fail {
+                        return Err(Error::at(
+                            span,
+                            "a __call or __host_callback marker object needs a name value",
+                        ));
+                    }
+                    return Ok(None);
                 };
                 let expr: Expr = if key == "__call" {
                     syn::parse_quote!(ui::call(#inner))
                 } else {
                     syn::parse_quote!(ui::callback(#inner))
                 };
-                return Ok(JsonNode::Expr(Box::new(expr)));
+                return Ok(Some(JsonNode::Expr(Box::new(expr))));
             }
             let mut converted = Vec::with_capacity(entries.len());
             for (key, value) in entries {
-                converted.push((key, convert_json_markers(value)?));
+                let Some(value) = convert_json_markers_inner(value, fail)?
+                else {
+                    return Ok(None);
+                };
+                converted.push((key, value));
             }
-            Ok(JsonNode::Object(converted))
+            Ok(Some(JsonNode::Object(converted)))
         }
         JsonNode::Array(values) => {
             let mut converted = Vec::with_capacity(values.len());
             for value in values {
-                converted.push(convert_json_markers(value)?);
+                let Some(value) = convert_json_markers_inner(value, fail)?
+                else {
+                    return Ok(None);
+                };
+                converted.push(value);
             }
-            Ok(JsonNode::Array(converted))
+            Ok(Some(JsonNode::Array(converted)))
         }
-        JsonNode::Expr(expr) => Ok(JsonNode::Expr(expr)),
+        JsonNode::Expr(expr) => Ok(Some(JsonNode::Expr(expr))),
     }
+}
+
+/// Whether an expression is a mutable reference at any nesting level through
+/// parentheses or groups. A shared reference to a provenanced binding is
+/// read only, so it may still retag at the node call.
+fn is_mut_reference(expr: &Expr) -> bool {
+    match expr {
+        Expr::Reference(reference) => reference.mutability.is_some(),
+        Expr::Paren(paren) => is_mut_reference(&paren.expr),
+        Expr::Group(group) => is_mut_reference(&group.expr),
+        _ => false,
+    }
+}
+
+/// Whether an expression is a shared reference at any nesting level through
+/// parentheses or groups.
+pub(super) fn is_shared_reference(expr: &Expr) -> bool {
+    match expr {
+        Expr::Reference(reference) => reference.mutability.is_none(),
+        Expr::Paren(paren) => is_shared_reference(&paren.expr),
+        Expr::Group(group) => is_shared_reference(&group.expr),
+        _ => false,
+    }
+}
+
+/// Whether an emitted line writes to `name` or to a field or index of it,
+/// together with the table mutations that take it as their table. A write
+/// can sit anywhere in the line, after `then` or `do` or as a `table.*`
+/// argument, so every use of the name outside a string is checked. The one
+/// exception is the name itself as a `local` declaration target, which the
+/// binding push that follows already handles.
+fn line_writes_to(text: &str, name: &str) -> bool {
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut brace_depth = 0usize;
+    let Some(first) = name.chars().next() else {
+        return false;
+    };
+    for (index, c) in text.char_indices() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        if c == '"' {
+            in_string = true;
+            continue;
+        }
+        match c {
+            '{' => brace_depth += 1,
+            '}' => brace_depth = brace_depth.saturating_sub(1),
+            _ => {}
+        }
+        if c != first || !text[index..].starts_with(name) {
+            continue;
+        }
+        let before = text[..index].chars().last();
+        if before
+            .is_some_and(|p| p.is_ascii_alphanumeric() || p == '_' || p == '.')
+        {
+            continue;
+        }
+        let mut rest = &text[index + name.len()..];
+        if rest
+            .chars()
+            .next()
+            .is_some_and(|next| next.is_ascii_alphanumeric() || next == '_')
+        {
+            continue;
+        }
+        let prefix = text[..index].trim_end();
+        if ["table.clear(", "table.insert(", "table.remove("]
+            .iter()
+            .any(|mutation| prefix.ends_with(mutation))
+        {
+            return true;
+        }
+        let plain_name = rest.is_empty()
+            || rest.starts_with(|next: char| {
+                !(next == '['
+                    || next == '.'
+                    || next.is_ascii_alphanumeric()
+                    || next == '_')
+            });
+        if plain_name && prefix.ends_with("local") {
+            continue;
+        }
+        loop {
+            if let Some(after) = rest.strip_prefix('[') {
+                let Some(end) = matching_bracket(after) else {
+                    break;
+                };
+                rest = &after[end..];
+            } else if let Some(after) = rest.strip_prefix('.') {
+                rest = after.trim_start_matches(|field: char| {
+                    field.is_ascii_alphanumeric() || field == '_'
+                });
+            } else {
+                break;
+            }
+        }
+        let rest = rest.trim_start();
+        // A field inside a table constructor is a new table entry, and a
+        // name read there is not a write to the binding.
+        if brace_depth == 0
+            && (rest
+                .strip_prefix('=')
+                .is_some_and(|after| !after.starts_with('='))
+                || ["+=", "-=", "*=", "/=", "%=", "^=", "..="]
+                    .iter()
+                    .any(|op| rest.starts_with(op)))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// The byte index just past the bracket matching an opening bracket at the
+/// start of `text`. String literals inside the index are skipped.
+fn matching_bracket(text: &str) -> Option<usize> {
+    let mut depth = 1usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (index, c) in text.char_indices() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match c {
+            '"' => in_string = true,
+            '[' => depth += 1,
+            ']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(index + c.len_utf8());
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }

@@ -177,6 +177,14 @@ impl<'a> Emitter<'a> {
         }
     }
 
+    fn is_shared_param_type(ty: &Type) -> bool {
+        match ty {
+            Type::Reference(reference) => reference.mutability.is_none(),
+            Type::Paren(paren) => Self::is_shared_param_type(&paren.elem),
+            Type::Group(group) => Self::is_shared_param_type(&group.elem),
+            _ => false,
+        }
+    }
     pub(super) fn binding(
         &mut self,
         pattern: &Pat,
@@ -250,6 +258,10 @@ impl<'a> Emitter<'a> {
             let target = mutable_lvalue(argument).then(|| text.clone());
             let operands = lvalue_operands(argument);
             let scalar = is_mut_scalar(&type_text(&reference.elem));
+            // A `&mut` argument can rewrite the caller's table.
+            if let Some(source) = path_ident(strip_reference(argument)) {
+                self.invalidate_literal_json_props(&source);
+            }
             return Ok(Binding::Mut {
                 name,
                 text,
@@ -283,6 +295,12 @@ impl<'a> Emitter<'a> {
             && let Some(name) = path.path.get_ident()
         {
             self.containers.insert(name.to_string(), kind);
+        }
+        // A by-value argument aliases the caller's table inside the body.
+        // A shared reference cannot write through it, so it stays live.
+        let shared = Self::is_shared_param_type(ty);
+        if !shared && let Some(source) = path_ident(strip_reference(argument)) {
+            self.invalidate_literal_json_props(&source);
         }
         Ok(Binding::Local {
             width,
@@ -972,12 +990,17 @@ impl<'a> Emitter<'a> {
         block: &syn::Block,
         tail: bool,
     ) -> Result<(), Error> {
+        self.push_literal_json_scope();
         if tail {
-            return self.block_inner(block, true);
+            let result = self.block_inner(block, true);
+            self.pop_literal_json_scope();
+            return result;
         }
         self.line("do");
         self.indent = self.indent.saturating_add(1);
-        self.block_inner(block, false)?;
+        let result = self.block_inner(block, false);
+        self.pop_literal_json_scope();
+        result?;
         self.indent = self.indent.saturating_sub(1);
         self.line("end");
         Ok(())
@@ -988,12 +1011,17 @@ impl<'a> Emitter<'a> {
         body: &Expr,
         tail: bool,
     ) -> Result<(), Error> {
+        self.push_literal_json_scope();
         if tail {
-            return self.arm_body(body, true);
+            let result = self.arm_body(body, true);
+            self.pop_literal_json_scope();
+            return result;
         }
         self.line("do");
         self.indent = self.indent.saturating_add(1);
-        self.arm_body(body, false)?;
+        let result = self.arm_body(body, false);
+        self.pop_literal_json_scope();
+        result?;
         self.indent = self.indent.saturating_sub(1);
         self.line("end");
         Ok(())

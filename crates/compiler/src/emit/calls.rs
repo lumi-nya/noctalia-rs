@@ -204,6 +204,15 @@ impl<'a> Emitter<'a> {
             {
                 let mut values = Vec::new();
                 for argument in &args {
+                    // A by-value or `&mut` argument aliases the caller's
+                    // table inside the callee. A shared reference stays live.
+                    let shared = is_shared_reference(argument);
+                    if !shared
+                        && let Some(source) =
+                            path_ident(strip_reference(argument))
+                    {
+                        self.invalidate_literal_json_props(&source);
+                    }
                     values.push(self.expr(argument)?.0);
                 }
                 return Ok((
@@ -1102,7 +1111,16 @@ impl<'a> Emitter<'a> {
                         "ui::callback needs a host_callback branch in strict mode",
                     ));
                 }
-                let id = self.expr(argument)?.0;
+                let (id, id_ty) = self.expr(argument)?;
+                if id_ty.base == Base::Bytes
+                    || id_ty.bytes
+                    || self.carries_bytes(argument)
+                {
+                    return Err(Error::at(
+                        argument.span(),
+                        "Bytes cannot be placed in json!; convert to Utf8Text first",
+                    ));
+                }
                 self.uses_callback_dispatch = true;
                 Ok((strict::closure(strict::CALLBACK_DISPATCH, &id), Ty::VALUE))
             }
@@ -1118,7 +1136,16 @@ impl<'a> Emitter<'a> {
                     let global = strict::action_global(&name);
                     return Ok((format!("\"{global}\""), Ty::VALUE));
                 }
-                let name = self.expr(argument)?.0;
+                let (name, name_ty) = self.expr(argument)?;
+                if name_ty.base == Base::Bytes
+                    || name_ty.bytes
+                    || self.carries_bytes(argument)
+                {
+                    return Err(Error::at(
+                        argument.span(),
+                        "Bytes cannot be placed in json!; convert to Utf8Text first",
+                    ));
+                }
                 self.uses_action_dispatch = true;
                 Ok((strict::closure(strict::ACTION_DISPATCH, &name), Ty::VALUE))
             }

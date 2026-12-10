@@ -78,6 +78,8 @@ impl<'a> Emitter<'a> {
             scopes: vec![HashMap::new()],
             callback_ids: vec![HashMap::new()],
             action_ids: vec![HashMap::new()],
+            literal_json_props: vec![HashMap::new()],
+            live_literal_json_props: 0,
             pending_action_id: None,
             events: BTreeSet::new(),
             negative_events: BTreeSet::new(),
@@ -339,6 +341,7 @@ impl<'a> Emitter<'a> {
     }
 
     pub(super) fn line(&mut self, text: &str) {
+        self.invalidate_literal_json_props_written(text);
         for _ in 0..self.indent {
             self.out.push_str("  ");
         }
@@ -349,6 +352,17 @@ impl<'a> Emitter<'a> {
     pub(super) fn push(&mut self, name: &str, ty: Ty) {
         if let Some(scope) = self.scopes.last_mut() {
             scope.insert(name.to_owned(), ty);
+        }
+        // A binding shadows any live outer provenance for the same name.
+        // Only the literal-map arm of `local()` marks a binding live, and
+        // it does so after this push. With nothing live, skip the entry
+        // and the lookup, and let lookup default the name to dead.
+        if self.live_literal_json_props > 0
+            && self.has_literal_json_props(name)
+            && let Some(scope) = self.literal_json_props.last_mut()
+            && scope.insert(name.to_owned(), false) == Some(true)
+        {
+            self.live_literal_json_props -= 1;
         }
     }
 
@@ -460,6 +474,7 @@ impl<'a> Emitter<'a> {
         self.scopes.push(HashMap::new());
         self.callback_ids.push(HashMap::new());
         self.action_ids.push(HashMap::new());
+        self.literal_json_props.push(HashMap::new());
         self.kw_scopes.push(HashMap::new());
         self.constant_scopes.push(HashMap::new());
         self.char_scopes.push(HashMap::new());
@@ -470,6 +485,11 @@ impl<'a> Emitter<'a> {
         self.scopes.pop();
         self.callback_ids.pop();
         self.action_ids.pop();
+        if let Some(popped) = self.literal_json_props.pop() {
+            self.live_literal_json_props = self
+                .live_literal_json_props
+                .saturating_sub(popped.values().filter(|live| **live).count());
+        }
         self.kw_scopes.pop();
         self.constant_scopes.pop();
         self.char_scopes.pop();
@@ -660,6 +680,8 @@ pub(crate) struct Emitter<'a> {
     scopes: Vec<HashMap<String, Ty>>,
     callback_ids: Vec<HashMap<String, String>>,
     action_ids: Vec<HashMap<String, String>>,
+    literal_json_props: Vec<HashMap<String, bool>>,
+    live_literal_json_props: usize,
     pending_action_id: Option<String>,
     events: BTreeSet<String>,
     negative_events: BTreeSet<String>,
