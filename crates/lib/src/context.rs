@@ -165,6 +165,9 @@ impl Context {
         {
             return None;
         }
+        // A leftover response from a crashed helper with a reused id must
+        // never be accepted as this query's answer.
+        let _ = fs::remove_file(&response);
         self.emit_op(&Op::query(
             &id,
             root,

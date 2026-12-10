@@ -189,7 +189,15 @@ pub fn generate() -> Result<(), BoxError> {
 }
 
 pub fn generate_to(manifest: &Path, out_dir: &Path) -> Result<(), BoxError> {
-    let env_override = std::env::var("NOCTALIA_RS_COMPILE").ok();
+    let env_override = match std::env::var_os("NOCTALIA_RS_COMPILE") {
+        Some(value) => Some(
+            value
+                .to_str()
+                .ok_or("NOCTALIA_RS_COMPILE must be valid UTF-8")?
+                .to_owned(),
+        ),
+        None => None,
+    };
     let report = std::env::var_os("NOCTALIA_RS_BOUNDARY_REPORT").is_some();
     let warnings = generate_with_report(
         manifest,
@@ -201,6 +209,84 @@ pub fn generate_to(manifest: &Path, out_dir: &Path) -> Result<(), BoxError> {
         println!("cargo:warning={warning}");
     }
     Ok(())
+}
+
+/// Deletes staged files this build did not write, so a removed entry,
+/// asset, or translation cannot linger in OUT_DIR. Runs after writing and
+/// only removes files outside the expected set, so unchanged outputs keep
+/// their copy-if-changed fast path.
+fn prune_stale(
+    out_dir: &Path,
+    source: &Path,
+    root: &toml::Table,
+    compiled_scripts: &std::collections::BTreeSet<String>,
+) {
+    let same_tree = match (out_dir.canonicalize(), source.canonicalize()) {
+        (Ok(out), Ok(src)) => out == src,
+        _ => out_dir == source,
+    };
+    if same_tree {
+        return;
+    }
+    let mut luau: std::collections::BTreeSet<String> =
+        compiled_scripts.iter().cloned().collect();
+    if let Ok(sources) = declared_luau_sources(root) {
+        for name in sources {
+            if let Ok(relative) = safe_relative_path(&name, "luau source") {
+                luau.insert(relative.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    let mut assets = std::collections::BTreeSet::new();
+    if let Ok(names) = optional_string_list(root, "assets") {
+        for name in names {
+            if let Ok(relative) = safe_relative_path(&name, "asset") {
+                assets.insert(relative.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+    let mut translations = std::collections::BTreeSet::new();
+    if let Ok(entries) = fs::read_dir(source.join("translations")) {
+        for entry in entries.flatten() {
+            if let Some(name) = entry.file_name().to_str()
+                && valid_translation(name)
+            {
+                translations.insert(name.to_owned());
+            }
+        }
+    }
+    prune_tree(&out_dir.join("luau"), &luau);
+    prune_tree(&out_dir.join("assets"), &assets);
+    prune_tree(&out_dir.join("translations"), &translations);
+}
+
+fn prune_tree(dir: &Path, expected: &std::collections::BTreeSet<String>) {
+    prune_tree_at(dir, dir, expected);
+}
+
+fn prune_tree_at(
+    root: &Path,
+    dir: &Path,
+    expected: &std::collections::BTreeSet<String>,
+) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            prune_tree_at(root, &path, expected);
+            let _ = fs::remove_dir(&path);
+            continue;
+        }
+        let relative = path
+            .strip_prefix(root)
+            .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_default();
+        if !expected.contains(&relative) {
+            let _ = fs::remove_file(&path);
+        }
+    }
 }
 
 fn generate_with_report(
@@ -285,6 +371,7 @@ fn generate_with_report(
         };
         write_files(&mut context).map_err(|error| format!("files: {error}"))?;
     }
+    prune_stale(out_dir, source, root, &compiled_scripts);
     let plugin = if natives.is_empty() {
         "    plugin\n}\n"
     } else {
@@ -410,12 +497,58 @@ fn qualify_types(source: &str) -> String {
     let mut out = String::with_capacity(source.len());
     let mut rest = source;
     loop {
-        let Some(index) = rest.find('"') else {
+        let quote_at = rest.find('"');
+        let limit = quote_at.unwrap_or(rest.len());
+        let comment_at = [rest[..limit].find("//"), rest[..limit].find("/*")]
+            .into_iter()
+            .flatten()
+            .min();
+        let index = match (quote_at, comment_at) {
+            (Some(quote), Some(comment)) => Some(quote.min(comment)),
+            (quote, comment) => quote.or(comment),
+        };
+        let Some(index) = index else {
             out.push_str(&qualify_code(rest, &replacements));
             break;
         };
         let (code, tail) = rest.split_at(index);
         out.push_str(&qualify_code(code, &replacements));
+        if let Some(line) = tail.strip_prefix("//") {
+            let end = line.find('\n').map_or(tail.len(), |at| at + 2);
+            out.push_str(&tail[..end]);
+            rest = &tail[end..];
+            continue;
+        }
+        if tail.starts_with("/*") {
+            let mut depth = 0_usize;
+            let mut end = 0_usize;
+            let mut chars = tail.char_indices().peekable();
+            while let Some((at, character)) = chars.next() {
+                if character == '/'
+                    && chars.peek().is_some_and(|(_, next)| *next == '*')
+                {
+                    depth += 1;
+                    chars.next();
+                } else if character == '*'
+                    && chars.peek().is_some_and(|(_, next)| *next == '/')
+                {
+                    depth -= 1;
+                    chars.next();
+                    end = at + 2;
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
+                    end = at + character.len_utf8();
+                }
+            }
+            if depth > 0 {
+                end = tail.len();
+            }
+            out.push_str(&tail[..end]);
+            rest = &tail[end..];
+            continue;
+        }
         let mut quoted = String::from("\"");
         let mut chars = tail[1..].chars();
         let mut consumed = 1usize;
@@ -503,34 +636,165 @@ pub(crate) fn safe_relative_path(
 ///
 /// The compiler only sees source strings, so it cannot resolve those paths itself.
 fn resolve_includes(source: &str, file: &Path) -> Result<String, BoxError> {
-    const NEEDLE: &str = "include_str!(\"";
+    const NEEDLE: &str = "include_str!";
+    let bytes = source.as_bytes();
     let mut out = String::with_capacity(source.len());
-    let mut rest = source;
-    while let Some(index) = rest.find(NEEDLE) {
-        out.push_str(&rest[..index]);
-        let after = &rest[index + NEEDLE.len()..];
-        let Some(end) = after.find('"') else {
-            let before = &source[..source.len() - rest.len() + index];
-            let line = before.bytes().filter(|byte| *byte == b'\n').count() + 1;
-            let column = before
-                .rfind('\n')
-                .map_or(before.len() + 1, |at| before.len() - at);
-            return Err(format!(
-                "{}:{line}:{column}: unterminated include_str! path",
-                file.display()
-            )
-            .into());
-        };
-        let path = &after[..end];
-        let target = file.parent().unwrap_or_else(|| Path::new(".")).join(path);
-        let text = fs::read_to_string(&target).map_err(|error| {
-            format!("{}: include_str!({path}): {error}", file.display())
-        })?;
-        out.push_str(&format!("{text:?}"));
-        let remaining = &after[end + 1..];
-        rest = remaining.strip_prefix(')').unwrap_or(remaining);
+    let mut copied = 0_usize;
+    let mut index = 0_usize;
+    while index < bytes.len() {
+        match bytes.get(index) {
+            Some(b'/') if bytes.get(index + 1) == Some(&b'/') => {
+                while bytes.get(index).is_some_and(|byte| *byte != b'\n') {
+                    index += 1;
+                }
+            }
+            Some(b'/') if bytes.get(index + 1) == Some(&b'*') => {
+                let mut depth = 0_usize;
+                while index < bytes.len() {
+                    if bytes.get(index..index.saturating_add(2)) == Some(b"/*")
+                    {
+                        depth += 1;
+                        index += 2;
+                    } else if bytes.get(index..index.saturating_add(2))
+                        == Some(b"*/")
+                    {
+                        depth -= 1;
+                        index += 2;
+                        if depth == 0 {
+                            break;
+                        }
+                    } else {
+                        index += 1;
+                    }
+                }
+            }
+            Some(b'"') => {
+                index += 1;
+                while let Some(byte) = bytes.get(index) {
+                    match byte {
+                        b'\\' => index = index.saturating_add(2),
+                        b'"' => {
+                            index += 1;
+                            break;
+                        }
+                        _ => index += 1,
+                    }
+                }
+            }
+            Some(b'\'') => {
+                let mut end = index + 1;
+                if bytes.get(end) == Some(&b'\\') {
+                    end += 2;
+                } else {
+                    end += 1;
+                }
+                if bytes.get(end) == Some(&b'\'') {
+                    index = end + 1;
+                } else {
+                    index += 1;
+                }
+            }
+            Some(&byte) if byte.is_ascii_alphabetic() || byte == b'_' => {
+                let boundary = index == 0
+                    || bytes.get(index - 1).is_none_or(|previous| {
+                        !(previous.is_ascii_alphanumeric() || *previous == b'_')
+                    });
+                if boundary && source[index..].starts_with(NEEDLE) {
+                    let mut cursor = index + NEEDLE.len();
+                    while bytes
+                        .get(cursor)
+                        .is_some_and(|byte| byte.is_ascii_whitespace())
+                    {
+                        cursor += 1;
+                    }
+                    if bytes.get(cursor) == Some(&b'(') {
+                        cursor += 1;
+                        while bytes
+                            .get(cursor)
+                            .is_some_and(|byte| byte.is_ascii_whitespace())
+                        {
+                            cursor += 1;
+                        }
+                        if bytes.get(cursor) == Some(&b'"') {
+                            cursor += 1;
+                            let mut path: Vec<u8> = Vec::new();
+                            let mut closed = false;
+                            while let Some(&byte) = bytes.get(cursor) {
+                                match byte {
+                                    b'\\' => {
+                                        if let Some(&next) =
+                                            bytes.get(cursor + 1)
+                                        {
+                                            path.push(next);
+                                            cursor += 2;
+                                        } else {
+                                            cursor += 1;
+                                        }
+                                    }
+                                    b'"' => {
+                                        closed = true;
+                                        cursor += 1;
+                                        break;
+                                    }
+                                    _ => {
+                                        path.push(byte);
+                                        cursor += 1;
+                                    }
+                                }
+                            }
+                            if !closed {
+                                let before = &source[..index];
+                                let line = before
+                                    .bytes()
+                                    .filter(|byte| *byte == b'\n')
+                                    .count()
+                                    + 1;
+                                let column = before
+                                    .rfind('\n')
+                                    .map_or(before.len() + 1, |at| {
+                                        before.len() - at
+                                    });
+                                return Err(format!(
+                                    "{}:{line}:{column}: unterminated include_str! path",
+                                    file.display()
+                                )
+                                .into());
+                            }
+                            let path =
+                                String::from_utf8_lossy(&path).into_owned();
+                            while bytes
+                                .get(cursor)
+                                .is_some_and(|byte| byte.is_ascii_whitespace())
+                            {
+                                cursor += 1;
+                            }
+                            if bytes.get(cursor) == Some(&b')') {
+                                let target = file
+                                    .parent()
+                                    .unwrap_or_else(|| Path::new("."))
+                                    .join(&path);
+                                let text = fs::read_to_string(&target)
+                                    .map_err(|error| {
+                                        format!(
+                                            "{}: include_str!({path}): {error}",
+                                            file.display()
+                                        )
+                                    })?;
+                                out.push_str(&source[copied..index]);
+                                out.push_str(&format!("{text:?}"));
+                                copied = cursor + 1;
+                                index = copied;
+                                continue;
+                            }
+                        }
+                    }
+                }
+                index += 1;
+            }
+            _ => index += 1,
+        }
     }
-    out.push_str(rest);
+    out.push_str(&source[copied..]);
     Ok(out)
 }
 
@@ -562,11 +826,21 @@ fn integer(value: &Value, label: &str) -> Result<i64, BoxError> {
 
 fn number(value: &Value, label: &str) -> Result<f64, BoxError> {
     if let Some(inner) = value.as_integer() {
+        if inner.unsigned_abs() > (1_u64 << 53) {
+            return Err(format!(
+                "{label} integer {inner} is not exactly representable as a double"
+            )
+            .into());
+        }
         return Ok(inner as f64);
     }
-    value
+    let number = value
         .as_float()
-        .ok_or_else(|| format!("{label} must be a number").into())
+        .ok_or_else(|| format!("{label} must be a number"))?;
+    if !number.is_finite() {
+        return Err(format!("{label} must be finite").into());
+    }
+    Ok(number)
 }
 
 fn table<'a>(
@@ -872,6 +1146,22 @@ fn write_entries(
     root: &toml::Table,
     context: &mut CompileContext<'_>,
 ) -> Result<(), BoxError> {
+    for (key, value) in root {
+        let entries_shaped = value.as_array().is_some_and(|items| {
+            !items.is_empty() && items.iter().all(Value::is_table)
+        });
+        if entries_shaped
+            && !ENTRY_KINDS.contains(&key.as_str())
+            && key != "setting"
+        {
+            return Err(format!(
+                "unknown entry kind `{key}` in noctalia.toml; expected one of {}",
+                ENTRY_KINDS.join(", ")
+            )
+            .into());
+        }
+    }
+    let mut ids = std::collections::BTreeSet::new();
     for &kind in ENTRY_KINDS {
         let Some(value) = root.get(kind) else {
             continue;
@@ -879,6 +1169,14 @@ fn write_entries(
         for (index, item) in array(value, kind)?.iter().enumerate() {
             let label = format!("{kind}[{index}]");
             let row = table(item, &label)?;
+            if let Some(entry_id) = row.get("id") {
+                let entry_id = text(entry_id, &format!("{label}.id"))?;
+                if !ids.insert(entry_id.to_owned()) {
+                    return Err(
+                        format!("duplicate entry id `{entry_id}`").into()
+                    );
+                }
+            }
             let expression = entry_expression(row, kind, &label, context)?;
             let _ = writeln!(out, "    plugin = plugin.entry({expression});");
         }
@@ -1385,17 +1683,130 @@ pub(crate) fn walk_all(root: &Path) -> Result<Vec<ModuleFile>, BoxError> {
     Ok(files)
 }
 
+fn cfg_enabled(function: &syn::ItemFn) -> bool {
+    function.attrs.iter().all(|attr| {
+        if !attr.path().is_ident("cfg") {
+            return true;
+        }
+        let syn::Meta::List(list) = &attr.meta else {
+            return true;
+        };
+        let tokens: String = list
+            .tokens
+            .to_string()
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        eval_cfg(&tokens) != Some(false)
+    })
+}
+
+fn eval_cfg(tokens: &str) -> Option<bool> {
+    match tokens {
+        "unix" => Some(cfg!(unix)),
+        "windows" => Some(cfg!(windows)),
+        "false" | "any()" | "test" => Some(false),
+        "true" | "all()" => Some(true),
+        _ => {
+            if let Some(inner) = tokens
+                .strip_prefix("any(")
+                .and_then(|text| text.strip_suffix(')'))
+            {
+                let mut unknown = false;
+                for part in split_cfg(inner) {
+                    match eval_cfg(&part) {
+                        Some(true) => return Some(true),
+                        None => unknown = true,
+                        Some(false) => {}
+                    }
+                }
+                if unknown { None } else { Some(false) }
+            } else if let Some(inner) = tokens
+                .strip_prefix("all(")
+                .and_then(|text| text.strip_suffix(')'))
+            {
+                let mut unknown = false;
+                for part in split_cfg(inner) {
+                    match eval_cfg(&part) {
+                        Some(false) => return Some(false),
+                        None => unknown = true,
+                        Some(true) => {}
+                    }
+                }
+                if unknown { None } else { Some(true) }
+            } else if let Some(inner) = tokens
+                .strip_prefix("not(")
+                .and_then(|text| text.strip_suffix(')'))
+            {
+                eval_cfg(inner).map(|value| !value)
+            } else if let Some(value) = tokens.strip_prefix("target_os=") {
+                Some(std::env::consts::OS == value.trim_matches('"'))
+            } else if let Some(value) = tokens.strip_prefix("target_arch=") {
+                Some(std::env::consts::ARCH == value.trim_matches('"'))
+            } else if tokens == "target_family=\"unix\"" {
+                Some(cfg!(unix))
+            } else if tokens == "target_family=\"windows\"" {
+                Some(cfg!(windows))
+            } else {
+                None
+            }
+        }
+    }
+}
+
+fn split_cfg(inner: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut depth = 0_i32;
+    let mut current = String::new();
+    for character in inner.chars() {
+        match character {
+            '(' => {
+                depth += 1;
+                current.push(character);
+            }
+            ')' => {
+                depth -= 1;
+                current.push(character);
+            }
+            ',' if depth == 0 => {
+                parts.push(std::mem::take(&mut current));
+            }
+            _ => current.push(character),
+        }
+    }
+    if !current.is_empty() {
+        parts.push(current);
+    }
+    parts
+}
+
 fn find_handler(
     items: &[syn::Item],
     module: &str,
     is_root: bool,
     handler: &str,
-) -> Option<String> {
+) -> Result<Option<String>, BoxError> {
+    let mut direct = 0_usize;
     for item in items {
         if let syn::Item::Fn(function) = item
             && function.sig.ident == handler
+            && cfg_enabled(function)
         {
-            return Some(module.to_owned());
+            direct += 1;
+        }
+    }
+    if direct > 1 {
+        return Err(format!(
+            "multiple `{handler}` handlers in module `{module}`; cfg-gate all but the active one or rename them"
+        )
+        .into());
+    }
+    for item in items {
+        if let syn::Item::Fn(function) = item
+            && function.sig.ident == handler
+            && cfg_enabled(function)
+        {
+            return Ok(Some(module.to_owned()));
         }
         if let syn::Item::Mod(item_mod) = item
             && let Some((_, inner)) = &item_mod.content
@@ -1406,12 +1817,12 @@ fn find_handler(
             } else {
                 format!("{module}::{name}")
             };
-            if let Some(found) = find_handler(inner, &child, false, handler) {
-                return Some(found);
+            if let Some(found) = find_handler(inner, &child, false, handler)? {
+                return Ok(Some(found));
             }
         }
     }
-    None
+    Ok(None)
 }
 
 fn handler_module(
@@ -1420,7 +1831,8 @@ fn handler_module(
 ) -> Result<Option<String>, BoxError> {
     let parsed = syn::parse_file(&file.source)
         .map_err(|error| format!("parse {}: {error}", file.file.display()))?;
-    Ok(find_handler(&parsed.items, &file.module, true, handler))
+    let is_root = file.module == "main";
+    find_handler(&parsed.items, &file.module, is_root, handler)
 }
 
 fn handler_site(
@@ -1454,6 +1866,25 @@ fn handler_site(
             break;
         }
     }
+    if found.is_none() {
+        let main = context.source.join("src/main.rs");
+        let lib = context.source.join("src/lib.rs");
+        if main.is_file() && lib.is_file() {
+            let mut lib_files = Vec::new();
+            module_files(&lib, "main", true, false, &mut lib_files)?;
+            let mut lib_found = None;
+            for (index, file) in lib_files.iter().enumerate() {
+                if let Some(module) = handler_module(file, handler)? {
+                    lib_found = Some((index, module));
+                    break;
+                }
+            }
+            if let Some((index, module)) = lib_found {
+                files = lib_files;
+                found = Some((index, module));
+            }
+        }
+    }
     let Some((index, module)) = found else {
         return Ok(None);
     };
@@ -1475,6 +1906,29 @@ fn compile_failure(
     }
     warnings.push(message);
     Ok(None)
+}
+
+/// The registry key for a compiled script: path components without `.`
+/// segments, so `./widget` and `widget` name the same file.
+fn normalize_script_key(key: &str) -> String {
+    let mut parts = Vec::new();
+    for part in Path::new(key).components() {
+        match part {
+            Component::Normal(part) => {
+                parts.push(part.to_string_lossy().into_owned())
+            }
+            Component::CurDir => {}
+            Component::ParentDir => parts.push("..".to_owned()),
+            Component::RootDir => parts.push("/".to_owned()),
+            Component::Prefix(_) => {}
+        }
+    }
+    let joined = parts.join("/");
+    if joined.is_empty() {
+        key.to_owned()
+    } else {
+        joined
+    }
 }
 
 /// Compiles the entry handler, writing the script next to `generated.rs` and
@@ -1609,7 +2063,15 @@ fn compile_entry(
     };
 
     let key = script.unwrap_or(id);
+    let key = normalize_script_key(key);
     let name = format!("{key}.luau");
+    if context.compiled_scripts.contains(&name) {
+        return Err(format!(
+            "entries `{}` and `{}` both write the compiled script `{name}`; give one a distinct script path",
+            id, key
+        )
+        .into());
+    }
     let target = context.out_dir.join("luau").join(&name);
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent)?;
@@ -1633,7 +2095,7 @@ fn compile_entry(
         context.warnings.push(line);
     }
 
-    let constant = format!("LUAU_{}", identifier(key).to_uppercase());
+    let constant = format!("LUAU_{}", identifier(&key).to_uppercase());
     let _ = writeln!(
         context.constants,
         "pub const {constant}: &str = include_str!(concat!(env!(\"OUT_DIR\"), \"/luau/{name}\"));"
@@ -2999,5 +3461,184 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
                 }
             }
         }
+    }
+    #[test]
+    fn a_staged_source_cannot_replace_a_dot_slash_compiled_entry()
+    -> Result<(), BoxError> {
+        let manifest = "id = \"me/test\"\nname = \"Test\"\nluau_sources = [\"widget.luau\"]\n\n[[widget]]\nid = \"widget\"\nentry = \"./widget\"\nhandler = \"handler\"\n";
+        let (manifest, dir) =
+            compile_fixture("staged-dot-slash", manifest, COMPILED_HANDLER)?;
+        fs::write(dir.join("widget.luau"), "return {}\n")?;
+        let result = generate_with_report(&manifest, &dir, None, false);
+        fs::remove_dir_all(&dir)?;
+
+        let message = result.expect_err("overlap").to_string();
+        assert!(
+            message.contains("luau_sources lists `widget.luau`"),
+            "{message}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn unknown_entry_kinds_are_rejected() -> Result<(), BoxError> {
+        let manifest = "id = \"me/test\"\nname = \"Test\"\n\n[[bogus]]\nid = \"x\"\nentry = \"x.luau\"\nhandler = \"handler\"\n";
+        let (manifest, dir) =
+            compile_fixture("unknown-kind", manifest, COMPILED_HANDLER)?;
+        let result = generate_with_report(&manifest, &dir, None, false);
+        fs::remove_dir_all(&dir)?;
+
+        let message = result.expect_err("unknown kind").to_string();
+        assert!(message.contains("unknown entry kind `bogus`"), "{message}");
+        Ok(())
+    }
+
+    #[test]
+    fn duplicate_entry_ids_are_rejected() -> Result<(), BoxError> {
+        let manifest = "id = \"me/test\"\nname = \"Test\"\n\n[[widget]]\nid = \"dup\"\nentry = \"a.luau\"\n\n[[widget]]\nid = \"dup\"\nentry = \"b.luau\"\n";
+        let (manifest, dir) =
+            compile_fixture("dup-ids", manifest, COMPILED_HANDLER)?;
+        let result = generate_with_report(&manifest, &dir, None, false);
+        fs::remove_dir_all(&dir)?;
+
+        let message = result.expect_err("duplicate id").to_string();
+        assert!(message.contains("duplicate entry id `dup`"), "{message}");
+        Ok(())
+    }
+
+    #[test]
+    fn non_finite_setting_defaults_are_rejected() -> Result<(), BoxError> {
+        let manifest = "id = \"me/test\"\nname = \"Test\"\n\n[[setting]]\nkey = \"level\"\ntype = \"double\"\nlabel_key = \"settings.level.label\"\ndefault = inf\n\n[[widget]]\nid = \"widget\"\nentry = \"widget.luau\"\nhandler = \"handler\"\n";
+        let (manifest, dir) =
+            compile_fixture("inf-default", manifest, COMPILED_HANDLER)?;
+        let result = generate_with_report(&manifest, &dir, None, false);
+        fs::remove_dir_all(&dir)?;
+
+        let message = result.expect_err("inf default").to_string();
+        assert!(message.contains("finite"), "{message}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_cfg_disabled_handler_does_not_win_over_the_submodule_one()
+    -> Result<(), BoxError> {
+        let disabled = "use noctalia_rs::{Context, Op, Result};\n\n#[cfg(any())]\nfn handler(ctx: &Context) -> Result<Vec<Op>> {\n    let _ = ctx;\n    Ok(vec![Op::BarText { text: \"CFG_DISABLED\".to_owned() }])\n}\n\nmod sub;\npub use sub::handler;\n";
+        let (manifest, dir) =
+            compile_fixture("cfg-handler", DISCOVERED_MANIFEST, disabled)?;
+        fs::write(
+            dir.join("src/sub.rs"),
+            "use noctalia_rs::{Context, Op, Result};\n\npub fn handler(ctx: &Context) -> Result<Vec<Op>> {\n    if ctx.event == \"render\" {\n        Ok(vec![Op::BarText { text: \"REAL_SUB\".to_owned() }])\n    } else {\n        Ok(Vec::new())\n    }\n}\n",
+        )?;
+        let warnings = generate_with_report(&manifest, &dir, None, false)?;
+        let script = fs::read_to_string(dir.join("luau/widget.luau"))?;
+        fs::remove_dir_all(&dir)?;
+
+        assert!(script.contains("REAL_SUB"), "{script}");
+        assert!(!script.contains("CFG_DISABLED"), "{script}");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn inline_module_in_a_submodule_keeps_its_full_path() {
+        let file = ModuleFile {
+            module: "panel".to_owned(),
+            file: PathBuf::from("src/panel.rs"),
+            source: "pub mod inner {\n    pub fn handler() {}\n}\n".to_owned(),
+        };
+        let found = handler_module(&file, "handler").expect("lookup");
+        assert_eq!(found.as_deref(), Some("panel::inner"));
+    }
+
+    #[test]
+    fn lib_handler_is_found_when_main_also_exists() -> Result<(), BoxError> {
+        let (manifest, dir) = compile_fixture(
+            "main-and-lib",
+            DISCOVERED_MANIFEST,
+            "fn main() {}\n",
+        )?;
+        fs::write(dir.join("src/lib.rs"), COMPILED_HANDLER)?;
+        generate_with_report(&manifest, &dir, None, false)?;
+        let generated = fs::read_to_string(dir.join("generated.rs"))?;
+        fs::remove_dir_all(&dir)?;
+
+        assert!(generated.contains(".with_luau(LUAU_WIDGET)"), "{generated}");
+        Ok(())
+    }
+
+    #[test]
+    fn strict_translations_reject_case_colliding_files() -> Result<(), BoxError>
+    {
+        let manifest_text =
+            format!("compile = \"strict\"\n{DISCOVERED_MANIFEST}");
+        let (manifest, dir) = compile_fixture(
+            "translation-case",
+            &manifest_text,
+            COMPILED_HANDLER,
+        )?;
+        fs::create_dir_all(dir.join("translations"))?;
+        fs::write(dir.join("translations/en.json"), "{\"a\":\"lower\"}")?;
+        fs::write(dir.join("translations/en.JSON"), "{\"a\":\"upper\"}")?;
+        let result = generate_with_report(&manifest, &dir, None, false);
+        fs::remove_dir_all(&dir)?;
+
+        let message = result.expect_err("duplicate language").to_string();
+        assert!(
+            message.contains("duplicate translation language `en`"),
+            "{message}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn qualify_types_ignores_quotes_inside_comments() {
+        let qualified = qualify_types("let x = 1; /* \" */\nSetting::double()");
+        assert!(qualified.contains("/* \" */"), "{qualified}");
+        assert!(qualified.contains("noctalia_rs::Setting::"), "{qualified}");
+    }
+
+    #[test]
+    fn resolve_includes_skips_comments_and_tolerates_spacing()
+    -> Result<(), BoxError> {
+        let (manifest, dir) = compile_fixture(
+            "include-scan",
+            DISCOVERED_MANIFEST,
+            COMPILED_HANDLER,
+        )?;
+        let file = dir.join("src/main.rs");
+        fs::write(dir.join("src/data.txt"), "DATA")?;
+        let source = "// include_str!(\"nope.txt\")\nfn f() { include_str! (\"data.txt\") }\n";
+        let resolved = resolve_includes(source, &file)?;
+        fs::remove_dir_all(&dir)?;
+
+        assert!(resolved.contains("DATA"), "{resolved}");
+        assert!(
+            resolved.contains("include_str!(\"nope.txt\")"),
+            "{resolved}"
+        );
+        let _ = manifest;
+        Ok(())
+    }
+
+    #[test]
+    fn staging_trees_are_pruned_on_regenerate() -> Result<(), BoxError> {
+        let (manifest, dir) = compile_fixture(
+            "prune-staging",
+            DISCOVERED_MANIFEST,
+            COMPILED_HANDLER,
+        )?;
+        let out_dir = dir.join("out");
+        fs::create_dir_all(out_dir.join("luau"))?;
+        fs::create_dir_all(out_dir.join("assets"))?;
+        fs::write(out_dir.join("luau/stale.luau"), "stale")?;
+        fs::write(out_dir.join("assets/stale.svg"), "stale")?;
+        generate_with_report(&manifest, &out_dir, None, false)?;
+        let stale_script = out_dir.join("luau/stale.luau").exists();
+        let stale_asset = out_dir.join("assets/stale.svg").exists();
+        fs::remove_dir_all(&dir)?;
+
+        assert!(!stale_script);
+        assert!(!stale_asset);
+        Ok(())
     }
 }

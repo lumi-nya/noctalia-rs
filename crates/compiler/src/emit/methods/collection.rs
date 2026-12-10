@@ -556,6 +556,9 @@ impl<'a> Emitter<'a> {
             }
             "iter" | "into_iter" | "values" => Ok((receiver.to_owned(), ty)),
             "next" => {
+                let staged = self.temp();
+                self.line(&format!("local {staged} = {receiver}"));
+                let receiver = staged.clone();
                 let value = self.temp();
                 let meta = self.temp();
                 let cursor = self.temp();
@@ -605,9 +608,7 @@ impl<'a> Emitter<'a> {
                     "insert",
                     self.strict(),
                 )?;
-                if ty.base != Base::Table
-                    && key.chars().all(|character| character.is_ascii_digit())
-                {
+                if ty.base != Base::Table {
                     self.line(&format!(
                         "table.insert({receiver}, ({key}) + 1, {value})"
                     ));

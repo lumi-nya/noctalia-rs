@@ -269,8 +269,8 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 "#;
     let compiled = compile_ok(handler, "handler", EntryKind::Service);
     assert!(
-        compiled.source.contains("parts[__t3]")
-            && compiled.source.contains("parts.__next = __t3"),
+        compiled.source.contains("__t1[__t4]")
+            && compiled.source.contains("__t1.__next = __t4"),
         "{}",
         compiled.source
     );
@@ -1812,4 +1812,24 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     let clean = compile(&source(good), &options("handler", EntryKind::Service))
         .expect("clean compile follows failed compile");
     assert!(!clean.source.contains("then break end"), "{}", clean.source);
+}
+
+#[test]
+fn vec_insert_with_a_computed_index_inserts() {
+    let handler = r#"
+fn widget(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut v = vec![1i64, 2, 3];
+    let pos: usize = 1;
+    v.insert(pos, 99);
+    Ok(vec![Op::log(format!("{},{},{}", v[0], v[1], v[2]))])
+}
+"#;
+    let compiled =
+        compile(&source(handler), &options("widget", EntryKind::Widget))
+            .expect("compiles");
+    assert!(
+        compiled.source.contains("table.insert(v, (pos) + 1, 99)"),
+        "{}",
+        compiled.source
+    );
 }

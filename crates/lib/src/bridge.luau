@@ -211,13 +211,15 @@ local function materialize(value)
   if type(value) ~= "table" then
     return value
   end
-  if type(value.__call) == "string" then
+  local only_key = next(value)
+  local sole_key = only_key ~= nil and next(value, only_key) == nil
+  if sole_key and type(value.__call) == "string" then
     local name = value.__call
     return function(...)
       M.call("action", { name = name, args = { ... } })
     end
   end
-  if type(value.__host_callback) == "string" then
+  if sole_key and type(value.__host_callback) == "string" then
     local name = value.__host_callback
     return function(...)
       M.call("host_callback", { id = name, args = { ... } })
@@ -500,6 +502,8 @@ local function onLine(line)
   local handler = handlers[message.op]
   if handler then
     handler(message)
+  else
+    print("noctalia-rs: dropping unknown op " .. message.op)
   end
 end
 

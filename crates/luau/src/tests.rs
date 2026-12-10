@@ -190,6 +190,16 @@ fn ordinary_tables_that_carry_the_marker_key_stay_tables() {
 }
 
 #[test]
+fn tables_with_other_fields_survive_marker_encoding() {
+    let values =
+        run(r#"noctalia.log(json.encode({ __call = "x", payload = 1 }))"#);
+    let log = find(&values, "log");
+    let message = log["message"].as_str().expect("message");
+    assert!(message.contains("payload"), "{message}");
+    assert!(message.contains("__call"), "{message}");
+}
+
+#[test]
 fn json_encode_and_decode_round_trip() {
     let source = r#"
 local encoded = json.encode({ a = 1, b = { "x", "y" }, c = true })

@@ -288,6 +288,14 @@ impl<'a> Emitter<'a> {
         }
     }
 
+    /// `take` gates adaptor closures: once its counter is exhausted the
+    /// loop must stop before an upstream `map` or `filter` closure runs.
+    fn emit_guard_breaks(&mut self, guards: &[String]) {
+        for guard in guards {
+            self.line(&format!("if not ({guard}) then break end"));
+        }
+    }
+
     fn with_done<T>(
         &mut self,
         name: Option<String>,
@@ -648,6 +656,8 @@ impl<'a> Emitter<'a> {
         let args = call.args.iter().collect::<Vec<_>>();
         if method == "nth" {
             let wanted = self.expr(arg(&args, 0, call)?)?.0;
+            let wanted_local = self.temp();
+            self.line(&format!("local {wanted_local} = ({wanted})"));
             let result = self.temp();
             let seen = self.temp();
             let done = self.temp();
@@ -656,7 +666,7 @@ impl<'a> Emitter<'a> {
             ));
             let body = |emitter: &mut Self, value: &str| -> Result<(), Error> {
                 emitter.line(&format!("if {done} then break end"));
-                emitter.line(&format!("if {seen} == ({wanted}) then"));
+                emitter.line(&format!("if {seen} == ({wanted_local}) then"));
                 emitter.indent = emitter.indent.saturating_add(1);
                 emitter.line(&format!("{result} = {value}"));
                 emitter.line(&format!("{done} = true"));
@@ -834,10 +844,12 @@ impl<'a> Emitter<'a> {
                     let skip_nil = call.method == "filter_map";
                     let closure =
                         arg(&call.args.iter().collect::<Vec<_>>(), 0, call)?;
+                    let guards = self.iter_guards.clone();
                     let inner = |emitter: &mut Self,
                                  value: &str|
                      -> Result<(), Error> {
                         emitter.emit_done_break();
+                        emitter.emit_guard_breaks(&guards);
                         let (text, _) = if pair {
                             emitter.invoke_pair_arg(
                                 closure, value, key_ty, value_ty,
@@ -870,10 +882,12 @@ impl<'a> Emitter<'a> {
                     let (key_ty, value_ty) = self.pair_types(&call.receiver);
                     let closure =
                         arg(&call.args.iter().collect::<Vec<_>>(), 0, call)?;
+                    let guards = self.iter_guards.clone();
                     let inner = |emitter: &mut Self,
                                  value: &str|
                      -> Result<(), Error> {
                         emitter.emit_done_break();
+                        emitter.emit_guard_breaks(&guards);
                         let (condition, _) = if pair {
                             emitter.invoke_pair_arg(
                                 closure, value, key_ty, value_ty,
@@ -916,13 +930,12 @@ impl<'a> Emitter<'a> {
                     let args = call.args.iter().collect::<Vec<_>>();
                     let (text, _) = self.expr(&call.receiver)?;
                     let separator = self.expr(arg(&args, 0, call)?)?.0;
-                    return self.emit_table(
-                        &format!("string.split({text}, {separator})"),
-                        false,
-                        false,
-                        None,
-                        body,
-                    );
+                    let list = if separator == "\"\"" {
+                        super::methods::string::empty_split(&text)
+                    } else {
+                        format!("string.split({text}, {separator})")
+                    };
+                    return self.emit_table(&list, false, false, None, body);
                 }
                 "split_whitespace" => {
                     let (text, _) = self.expr(&call.receiver)?;
@@ -936,10 +949,20 @@ impl<'a> Emitter<'a> {
                     );
                     return self.emit_table(&pairs, false, false, None, body);
                 }
-                "chars" | "bytes" => {
+                "bytes" => {
                     let (text, _) = self.expr(&call.receiver)?;
                     return self.emit_table(
-                        &format!("string.split({text}, \"\")"),
+                        &super::methods::string::byte_table(&text),
+                        false,
+                        false,
+                        None,
+                        body,
+                    );
+                }
+                "chars" => {
+                    let (text, _) = self.expr(&call.receiver)?;
+                    return self.emit_table(
+                        &super::methods::string::char_table(&text),
                         false,
                         false,
                         None,
@@ -1015,7 +1038,10 @@ impl<'a> Emitter<'a> {
                         emitter.line(&format!("{left} = {left} - 1"));
                         body(emitter, value)
                     };
-                    return self.emit_iter(&call.receiver, pair, &inner);
+                    self.iter_guards.push(format!("{left} > 0"));
+                    let result = self.emit_iter(&call.receiver, pair, &inner);
+                    self.iter_guards.pop();
+                    return result;
                 }
                 "rev" => {
                     if Self::has_deferred_callback(&call.receiver) {
@@ -1076,6 +1102,7 @@ impl<'a> Emitter<'a> {
                 "take_while" | "skip_while" => {
                     let args = call.args.iter().collect::<Vec<_>>();
                     let closure = arg(&args, 0, call)?;
+                    let guards = self.iter_guards.clone();
                     let active = self.temp();
                     self.line(&format!("local {active} = true"));
                     let taking = call.method == "take_while";
@@ -1087,6 +1114,8 @@ impl<'a> Emitter<'a> {
                      -> Result<(), Error> {
                         emitter.line(&format!("if {active} then"));
                         emitter.indent = emitter.indent.saturating_add(1);
+                        emitter.emit_done_break();
+                        emitter.emit_guard_breaks(&guards);
                         let (condition, _) = emitter.invoke_arg(
                             closure,
                             std::slice::from_ref(&value.to_owned()),
@@ -1122,9 +1151,12 @@ impl<'a> Emitter<'a> {
                 "flat_map" => {
                     let args = call.args.iter().collect::<Vec<_>>();
                     let closure = arg(&args, 0, call)?;
+                    let guards = self.iter_guards.clone();
                     let inner = |emitter: &mut Self,
                                  value: &str|
                      -> Result<(), Error> {
+                        emitter.emit_done_break();
+                        emitter.emit_guard_breaks(&guards);
                         let (text, _) = emitter.invoke_arg(
                             closure,
                             std::slice::from_ref(&value.to_owned()),

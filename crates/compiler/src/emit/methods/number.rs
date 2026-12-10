@@ -825,7 +825,17 @@ impl<'a> Emitter<'a> {
             "is_nan" => Ok((format!("({receiver} ~= {receiver})"), Ty::BOOL)),
             "div_euclid" => {
                 let other = self.expr(arg(args, 0, call)?)?.0;
-                Ok((format!("math.floor({receiver} / {other})"), Ty::INT))
+                let ty = if ty.base == Base::Int {
+                    Ty::INT
+                } else {
+                    Ty::FLOAT
+                };
+                Ok((
+                    format!(
+                        "(function() local __a, __b = {receiver}, {other}; if __b == 0 then error(\"attempt to divide by zero\") end; if __b < 0 then return math.ceil(__a / __b) end; return math.floor(__a / __b) end)()"
+                    ),
+                    ty,
+                ))
             }
             "sin" | "cos" => {
                 Ok((format!("math.{method}({receiver})"), Ty::FLOAT))
@@ -859,7 +869,9 @@ impl<'a> Emitter<'a> {
                 Ok((format!("math.{method}({receiver})"), Ty::FLOAT))
             }
             "fract" => Ok((
-                format!("({receiver} - math.floor({receiver}))"),
+                format!(
+                    "(function() local __x = {receiver}; return __x - ((__x >= 0) and math.floor(__x) or math.ceil(__x)) end)()"
+                ),
                 Ty::FLOAT,
             )),
             "clamp" => {
@@ -883,8 +895,10 @@ impl<'a> Emitter<'a> {
             "rem_euclid" => {
                 let other = self.expr(arg(args, 0, call)?)?.0;
                 Ok((
-                    format!("(({receiver} % {other}) + {other}) % {other}"),
-                    Ty::FLOAT,
+                    format!(
+                        "(function() local __a, __b = {receiver}, {other}; if __b == 0 then error(\"attempt to calculate the remainder with a divisor of zero\") end; local __r = __a % __b; if __r < 0 then return __r + math.abs(__b) end; return __r end)()"
+                    ),
+                    ty,
                 ))
             }
             "duration_since" | "as_millis" => {

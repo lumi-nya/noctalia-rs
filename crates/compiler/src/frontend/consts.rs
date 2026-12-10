@@ -27,6 +27,7 @@ pub(super) enum IntType {
     U64,
     Usize,
     U128,
+    I128,
 }
 
 impl IntType {
@@ -37,6 +38,7 @@ impl IntType {
             Self::I32 => i32::MIN.into(),
             Self::I64 => i64::MIN.into(),
             Self::Isize => i64::MIN.into(),
+            Self::I128 => i128::MIN,
             _ => 0,
         }
     }
@@ -51,14 +53,19 @@ impl IntType {
             Self::U16 => u16::MAX.into(),
             Self::U32 => u32::MAX.into(),
             Self::U64 | Self::Usize => u64::MAX.into(),
-            Self::U128 => i128::MAX,
+            Self::U128 | Self::I128 => i128::MAX,
         }
     }
 
     fn signed(self) -> bool {
         matches!(
             self,
-            Self::I8 | Self::I16 | Self::I32 | Self::I64 | Self::Isize
+            Self::I8
+                | Self::I16
+                | Self::I32
+                | Self::I64
+                | Self::Isize
+                | Self::I128
         )
     }
 
@@ -68,7 +75,7 @@ impl IntType {
             Self::I16 | Self::U16 => 16,
             Self::I32 | Self::U32 => 32,
             Self::I64 | Self::Isize | Self::U64 | Self::Usize => 64,
-            Self::U128 => 128,
+            Self::U128 | Self::I128 => 128,
         }
     }
 }
@@ -375,7 +382,7 @@ impl ConstEnv {
                 let number = value.int().ok_or_else(|| {
                     Error::at(expr.span(), "const cast needs an integer value")
                 })?;
-                checked(number.0, ty, true, expr)
+                wrap_cast(number.0, ty, expr)
             }
             _ => Err(Error::at(
                 expr.span(),
@@ -543,6 +550,7 @@ fn parse_int(text: &str, suffix: &str) -> Option<(i128, IntType, bool)> {
         "u64" => IntType::U64,
         "usize" => IntType::Usize,
         "u128" => IntType::U128,
+        "i128" => IntType::I128,
         _ => return None,
     };
     let number = if let Some(hex) = text.strip_prefix("0x") {
@@ -569,7 +577,41 @@ fn checked(
             format!("const `{value}` overflows {}", type_name(ty)),
         ));
     }
+    if value.unsigned_abs() > (1_u128 << 53) {
+        return Err(Error::at(
+            node.span(),
+            format!(
+                "const `{value}` exceeds the exact Luau number range; the typed frontend cannot fold it exactly"
+            ),
+        ));
+    }
     Ok(ConstValue::Int(value, ty, explicit))
+}
+
+/// Rust `as` casts truncate modulo the target width instead of overflowing.
+fn wrap_cast(
+    value: i128,
+    ty: IntType,
+    node: impl Spanned,
+) -> Result<ConstValue, Error> {
+    if ty == IntType::U128 && value < 0 {
+        return Err(Error::at(
+            node.span(),
+            "const cast to u128 of a negative value is not supported by the typed frontend",
+        ));
+    }
+    let bits = ty.bits();
+    let wrapped = if bits >= 128 {
+        value
+    } else {
+        let modulus = 1_i128 << bits;
+        let mut remainder = value.rem_euclid(modulus);
+        if ty.signed() && remainder >= (1_i128 << (bits - 1)) {
+            remainder -= modulus;
+        }
+        remainder
+    };
+    checked(wrapped, ty, true, node)
 }
 
 fn type_name(ty: IntType) -> &'static str {
@@ -585,6 +627,7 @@ fn type_name(ty: IntType) -> &'static str {
         IntType::U64 => "u64",
         IntType::Usize => "usize",
         IntType::U128 => "u128",
+        IntType::I128 => "i128",
     }
 }
 
@@ -661,6 +704,7 @@ pub(super) fn int_type(ty: &Type) -> Option<IntType> {
         "u64" => Some(IntType::U64),
         "usize" => Some(IntType::Usize),
         "u128" => Some(IntType::U128),
+        "i128" => Some(IntType::I128),
         _ => None,
     }
 }
@@ -725,23 +769,40 @@ fn has_suffixed_int(expr: &Expr) -> bool {
 }
 
 impl Folder<'_> {
+    /// A compound expression that mentions a shadowed local const or a
+    /// const parameter must not fold through the global environment.
+    fn mentions_shadowed_const(&self, expr: &Expr) -> bool {
+        let mut stack = vec![expr.to_token_stream()];
+        while let Some(stream) = stack.pop() {
+            for token in stream {
+                match token {
+                    proc_macro2::TokenTree::Ident(ident) => {
+                        let name = ident.to_string();
+                        if self.const_params.contains(&name)
+                            || self
+                                .local_consts
+                                .iter()
+                                .any(|scope| scope.contains(&name))
+                        {
+                            return true;
+                        }
+                    }
+                    proc_macro2::TokenTree::Group(group) => {
+                        stack.push(group.stream());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        false
+    }
+
     fn fold(&mut self, expr: &Expr) -> Option<Expr> {
         if has_suffixed_int(expr) {
             return None;
         }
-        if let Expr::Path(path) = expr
-            && let Some(ident) = path.path.get_ident()
-        {
-            if self.const_params.iter().any(|name| ident == name) {
-                return None;
-            }
-            if self
-                .local_consts
-                .iter()
-                .any(|scope| scope.contains(ident.to_string().as_str()))
-            {
-                return None;
-            }
+        if self.mentions_shadowed_const(expr) {
+            return None;
         }
         let substitutions = BTreeMap::new();
         let value = match self.env.eval(expr, &substitutions) {
@@ -835,6 +896,32 @@ mod tests {
             .expect_err("overflow");
         assert!(error.message.contains("overflows u8"), "{error:?}");
         assert!(error.line > 0);
+    }
+
+    #[test]
+    fn evaluates_i128_consts() {
+        let source = "const N: i128 = 2147483647 + 1;";
+        assert_eq!(
+            evaluate(source, "N").expect("value"),
+            ConstValue::Int(2147483648, IntType::I128, true)
+        );
+    }
+
+    #[test]
+    fn const_casts_wrap_like_rust_as() {
+        let source = "const N: u8 = 300i32 as u8;";
+        assert_eq!(
+            evaluate(source, "N").expect("value"),
+            ConstValue::Int(44, IntType::U8, true)
+        );
+    }
+    #[test]
+    fn validates_the_declared_width_of_an_initializer() {
+        let file = syn::parse_file("const X: u8 = 255 + 1;").expect("parse");
+        let env = ConstEnv::new(std::slice::from_ref(&file)).expect("env");
+        let error = validate_file(&file, &env).expect_err("direct overflow");
+        assert!(error.message.contains("overflows u8"), "{error:?}");
+        assert_eq!(error.line, 1);
     }
 
     #[test]

@@ -88,3 +88,39 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
         compiled.source
     );
 }
+
+#[test]
+fn static_names_do_not_collide_across_modules() {
+    let modules = [
+        crate::Module {
+            path: "a::b",
+            source: "pub static C: i64 = 1;",
+        },
+        crate::Module {
+            path: "a",
+            source: "pub static b__C: i64 = 2;",
+        },
+    ];
+    let handler = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let x = a::b::C;
+    let y = a::b__C;
+    Ok(vec![Op::log(format!("{x},{y}"))])
+}
+"#;
+    let compiled = compile(
+        &source(handler),
+        &module_options("handler", EntryKind::Service, &modules),
+    )
+    .expect("compiles");
+    assert!(
+        compiled.source.contains("__static_a__b__C"),
+        "{}",
+        compiled.source
+    );
+    assert!(
+        compiled.source.contains("__static_a__b____C"),
+        "{}",
+        compiled.source
+    );
+}

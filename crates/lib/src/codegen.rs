@@ -26,7 +26,98 @@ fn script_file(entry: &Entry) -> String {
     format!("{}.luau", script_name(entry))
 }
 
+/// Checks every shape `emit` would otherwise write invalid or ambiguous
+/// output for, before any file is touched.
+fn validate(plugin: &Plugin) -> io::Result<()> {
+    use std::collections::BTreeSet;
+    let invalid =
+        |message: String| io::Error::new(io::ErrorKind::InvalidInput, message);
+    let mut ids = BTreeSet::new();
+    for entry in &plugin.entries {
+        if !ids.insert(&*entry.id) {
+            return Err(invalid(format!("duplicate entry id: {}", entry.id)));
+        }
+        safe_path(&script_file(entry))?;
+    }
+    for path in plugin.assets.keys() {
+        let relative = safe_path(path)?;
+        let text = relative.to_string_lossy();
+        if text == "plugin.toml"
+            || text.starts_with("lib/")
+            || text.starts_with("translations/")
+            || text.ends_with(".luau")
+        {
+            return Err(invalid(format!("reserved asset path: {path}")));
+        }
+    }
+    for language in plugin.translation_files.keys() {
+        if language.contains('/')
+            || language.to_ascii_lowercase().ends_with(".json")
+        {
+            return Err(invalid(format!(
+                "invalid translation language: {language}"
+            )));
+        }
+    }
+    let settings = plugin.settings.iter().chain(
+        plugin
+            .entries
+            .iter()
+            .flat_map(|entry| entry.settings.iter()),
+    );
+    for setting in settings {
+        if let Some(step) = setting.step
+            && !step.is_finite()
+        {
+            return Err(invalid(format!(
+                "setting {} step is not finite",
+                setting.key
+            )));
+        }
+        let (config, is_int) = match &setting.kind {
+            SettingKind::Int(config) => (config, true),
+            SettingKind::Double(config) => (config, false),
+            SettingKind::Bool(_)
+            | SettingKind::String(_)
+            | SettingKind::StringList(_)
+            | SettingKind::StringMap(_)
+            | SettingKind::Select { .. }
+            | SettingKind::File { .. }
+            | SettingKind::Folder(_)
+            | SettingKind::Glyph(_)
+            | SettingKind::Color(_) => continue,
+        };
+        let (default, minimum, maximum) = *config;
+        for value in [Some(default), minimum, maximum].into_iter().flatten() {
+            validate_number(setting, value, is_int)?;
+        }
+    }
+    Ok(())
+}
+fn validate_number(
+    setting: &Setting,
+    value: f64,
+    is_int: bool,
+) -> io::Result<()> {
+    let invalid =
+        |message: String| io::Error::new(io::ErrorKind::InvalidInput, message);
+    if !value.is_finite() {
+        return Err(invalid(format!(
+            "setting {} has a non-finite number, which TOML cannot represent",
+            setting.key
+        )));
+    }
+    if is_int && value.fract() != 0.0 {
+        return Err(invalid(format!(
+            "setting {} is an int setting with a fractional value {value}",
+            setting.key
+        )));
+    }
+    Ok(())
+}
+
 pub fn emit(plugin: &Plugin, dir: &Path, helper: &str) -> io::Result<()> {
+    validate(plugin)?;
     fs::create_dir_all(dir.join("translations"))?;
 
     fs::write(dir.join("plugin.toml"), manifest(plugin))?;
@@ -41,14 +132,6 @@ pub fn emit(plugin: &Plugin, dir: &Path, helper: &str) -> io::Result<()> {
 
     for (language, content) in &plugin.translation_files {
         safe_path(language)?;
-        if language.contains('/')
-            || language.to_ascii_lowercase().ends_with(".json")
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("invalid translation language: {language}"),
-            ));
-        }
         fs::write(
             dir.join(format!("translations/{language}.json")),
             format!("{content}\n"),
@@ -57,17 +140,6 @@ pub fn emit(plugin: &Plugin, dir: &Path, helper: &str) -> io::Result<()> {
 
     for (path, content) in &plugin.assets {
         let relative = safe_path(path)?;
-        let text = relative.to_string_lossy();
-        let reserved = text == "plugin.toml"
-            || text.starts_with("lib/")
-            || text.starts_with("translations/")
-            || text.ends_with(".luau");
-        if reserved {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("reserved asset path: {path}"),
-            ));
-        }
         let target = dir.join(relative);
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent)?;
@@ -89,6 +161,8 @@ pub fn emit(plugin: &Plugin, dir: &Path, helper: &str) -> io::Result<()> {
             .replace("{{HELPER}}", helper)
             .replace("{{PREFIX}}", &plugin.state_key());
         fs::write(dir.join("lib/bridge.luau"), bridge)?;
+    } else {
+        let _ = fs::remove_file(dir.join("lib/bridge.luau"));
     }
 
     for entry in &plugin.entries {
@@ -109,7 +183,42 @@ pub fn emit(plugin: &Plugin, dir: &Path, helper: &str) -> io::Result<()> {
 }
 
 fn quote(value: &str) -> String {
-    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+    quoted(value, true)
+}
+
+fn lua_quote(value: &str) -> String {
+    quoted(value, false)
+}
+
+fn quoted(value: &str, toml: bool) -> String {
+    let mut out = String::with_capacity(value.len().saturating_add(2));
+    out.push('"');
+    for character in value.chars() {
+        match character {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            other if other.is_control() => {
+                escape_control(other, &mut out, toml);
+            }
+            other => out.push(other),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn escape_control(character: char, out: &mut String, toml: bool) {
+    if toml {
+        let _ = write!(out, "\\u{:04X}", character as u32);
+        return;
+    }
+    let mut bytes = [0_u8; 4];
+    for byte in character.encode_utf8(&mut bytes).as_bytes() {
+        let _ = write!(out, "\\{byte:03}");
+    }
 }
 
 fn toml_key(value: &str) -> String {
@@ -223,7 +332,7 @@ fn write_entry(out: &mut String, entry: &Entry) {
     if !config.action_map.is_empty() {
         let _ = writeln!(out, "[{table}.actions]");
         for (key, value) in &config.action_map {
-            let _ = writeln!(out, "{key} = {}", quote(value));
+            let _ = writeln!(out, "{} = {}", toml_key(key), quote(value));
         }
     }
 
@@ -300,6 +409,14 @@ fn write_entry_config(out: &mut String, entry: &Entry) {
         ("persistent", config.persistent),
     ];
     for (key, selected) in bools {
+        // The text and list forms above already wrote these keys. Emitting
+        // the bool form too would produce a duplicate TOML key.
+        if key == "keyboard_focus" && config.keyboard_focus_text.is_some() {
+            continue;
+        }
+        if key == "capture_keys" && !config.capture_keys_list.is_empty() {
+            continue;
+        }
         if let Some(item) = selected {
             let _ = writeln!(out, "{key} = {item}");
         }
@@ -606,7 +723,7 @@ fn entry_script(
     let keys = plugin_settings
         .iter()
         .chain(entry.settings.iter())
-        .map(|setting| quote(&setting.key))
+        .map(|setting| lua_quote(&setting.key))
         .collect::<Vec<_>>()
         .join(", ");
     let depth = script.split('/').count().saturating_sub(1);
@@ -617,7 +734,7 @@ fn entry_script(
     };
     let mut out = format!(
         "--!nonstrict\n\nlocal bridge = require(\"{bridge_prefix}lib/bridge.luau\")\nbridge.setup({}, {{ {} }})\n\n",
-        quote(&entry.id),
+        lua_quote(&entry.id),
         keys
     );
 

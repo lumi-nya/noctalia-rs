@@ -118,6 +118,18 @@ fn strict_timers_fire_once_and_repeat_from_the_update_tick() {
 }
 
 #[test]
+fn strict_timers_fire_at_epoch_milliseconds() {
+    let source = compiled(TIMERS, true);
+    let base = 1_700_000_000_000_i64;
+    let startup = run(&source, true, "update", base);
+    assert!(messages(&startup).is_empty(), "{startup:?}");
+    let first_tick = tick(&source, true, base + 300);
+    assert_eq!(messages(&first_tick), ["tick"], "{first_tick:?}");
+    let both = tick(&source, true, base + 1600);
+    assert_eq!(messages(&both), ["finish", "tick"], "{both:?}");
+}
+
+#[test]
 fn auto_timers_match_strict_callbacks_and_ticks() {
     let strict = compiled(TIMERS, true);
     let auto = compiled(TIMERS, false);

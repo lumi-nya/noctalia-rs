@@ -199,11 +199,7 @@ impl<'p, 'm> Scanner<'p, 'm> {
         let Expr::Path(path) = func else {
             return None;
         };
-        if path.path.leading_colon.is_some()
-            || path.path.segments.iter().any(|segment| {
-                !matches!(segment.arguments, syn::PathArguments::None)
-            })
-        {
+        if path.path.leading_colon.is_some() {
             return None;
         }
         Some(
@@ -342,7 +338,14 @@ impl<'p, 'm> Scanner<'p, 'm> {
                 }
             }
             Expr::Cast(cast) => self.expr(&cast.expr),
-            Expr::Closure(closure) => self.expr(&closure.body),
+            Expr::Closure(closure) => {
+                let saved = self.bound.len();
+                for input in &closure.inputs {
+                    push_pattern_bindings(input, &mut self.bound);
+                }
+                self.expr(&closure.body);
+                self.bound.truncate(saved);
+            }
             Expr::Continue(_)
             | Expr::Lit(_)
             | Expr::Path(_)
@@ -350,7 +353,10 @@ impl<'p, 'm> Scanner<'p, 'm> {
             Expr::Field(field) => self.expr(&field.base),
             Expr::ForLoop(run) => {
                 self.expr(&run.expr);
+                let saved = self.bound.len();
+                push_pattern_bindings(&run.pat, &mut self.bound);
                 self.block(&run.body);
+                self.bound.truncate(saved);
             }
             Expr::Group(group) => self.expr(&group.expr),
             Expr::If(run) => {
@@ -369,7 +375,13 @@ impl<'p, 'm> Scanner<'p, 'm> {
             Expr::Match(run) => {
                 self.expr(&run.expr);
                 for arm in &run.arms {
+                    let saved = self.bound.len();
+                    push_pattern_bindings(&arm.pat, &mut self.bound);
+                    if let syn::Pat::Guard(guard) = &arm.pat {
+                        self.expr(&guard.guard);
+                    }
                     self.expr(&arm.body);
+                    self.bound.truncate(saved);
                 }
             }
             Expr::Paren(paren) => self.expr(&paren.expr),
@@ -422,16 +434,19 @@ impl<'p, 'm> Scanner<'p, 'm> {
                 if let Some(init) = &local.init {
                     self.expr(&init.expr);
                 }
+                push_pattern_bindings(&local.pat, &mut self.bound);
             }
             Stmt::Item(item) => {
-                if let Item::Fn(function) = item
-                    && matches!(function.sig.safety, syn::Safety::Unsafe(_))
-                {
-                    self.findings.push(Finding {
-                        span: function.sig.ident.span(),
-                        reason: "unsafe functions have no Luau equivalent"
-                            .to_owned(),
-                    });
+                if let Item::Fn(function) = item {
+                    self.signature(function);
+                    let saved = std::mem::take(&mut self.bound);
+                    for input in &function.sig.inputs {
+                        if let syn::FnArg::Typed(typed) = input {
+                            push_pattern_bindings(&typed.pat, &mut self.bound);
+                        }
+                    }
+                    self.block(&function.block);
+                    self.bound = saved;
                 }
             }
             Stmt::Expr(expr, _) => self.expr(expr),
@@ -456,9 +471,11 @@ impl<'p, 'm> Scanner<'p, 'm> {
     }
 
     fn block(&mut self, block: &syn::Block) {
+        let saved = self.bound.len();
         for stmt in &block.stmts {
             self.stmt(stmt);
         }
+        self.bound.truncate(saved);
     }
 
     fn signature(&mut self, function: &ItemFn) {
@@ -515,98 +532,55 @@ fn has_raw_pointer(ty: &Type) -> bool {
 }
 
 fn local_bindings(function: &ItemFn) -> Bindings {
-    use syn::spanned::Spanned as _;
-
-    fn pattern(pat: &syn::Pat, out: &mut Bindings) {
-        match pat {
-            syn::Pat::Ident(ident) => {
-                let start = ident.span().start();
-                out.push((ident.ident.to_string(), (start.line, start.column)));
-            }
-            syn::Pat::Tuple(tuple) => {
-                for element in &tuple.elems {
-                    pattern(element, out);
-                }
-            }
-            syn::Pat::TupleStruct(tuple) => {
-                for element in &tuple.elems {
-                    pattern(element, out);
-                }
-            }
-            syn::Pat::Struct(item) => {
-                for field in &item.fields {
-                    pattern(&field.pat, out);
-                }
-            }
-            syn::Pat::Reference(reference) => pattern(&reference.pat, out),
-            syn::Pat::Slice(slice) => {
-                for element in &slice.elems {
-                    pattern(element, out);
-                }
-            }
-            syn::Pat::Type(typed) => pattern(&typed.pat, out),
-            syn::Pat::Or(item) => {
-                for case in &item.cases {
-                    pattern(case, out);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn block(block: &syn::Block, out: &mut Bindings) {
-        for statement in &block.stmts {
-            match statement {
-                syn::Stmt::Local(local) => {
-                    pattern(&local.pat, out);
-                    if let Some(init) = &local.init {
-                        block_of(&init.expr, out);
-                    }
-                }
-                syn::Stmt::Expr(expr, _) => block_of(expr, out),
-                _ => {}
-            }
-        }
-    }
-
-    fn block_of(expr: &syn::Expr, out: &mut Bindings) {
-        match expr {
-            syn::Expr::Block(inner) => block(&inner.block, out),
-            syn::Expr::If(item) => {
-                block(&item.then_branch, out);
-                if let Some((_, other)) = &item.else_branch {
-                    block_of(other, out);
-                }
-            }
-            syn::Expr::Match(item) => {
-                for arm in &item.arms {
-                    block_of(&arm.body, out);
-                }
-            }
-            syn::Expr::ForLoop(item) => {
-                pattern(&item.pat, out);
-                block(&item.body, out);
-            }
-            syn::Expr::While(item) => block(&item.body, out),
-            syn::Expr::Loop(item) => block(&item.body, out),
-            syn::Expr::Closure(closure) => {
-                for input in &closure.inputs {
-                    pattern(input, out);
-                }
-                block_of(&closure.body, out);
-            }
-            _ => {}
-        }
-    }
-
     let mut out = Vec::new();
     for input in &function.sig.inputs {
         if let syn::FnArg::Typed(typed) = input {
-            pattern(&typed.pat, &mut out);
+            push_pattern_bindings(&typed.pat, &mut out);
         }
     }
-    block(&function.block, &mut out);
     out
+}
+
+fn push_pattern_bindings(pat: &syn::Pat, out: &mut Bindings) {
+    use syn::spanned::Spanned as _;
+
+    match pat {
+        syn::Pat::Ident(ident) => {
+            let start = ident.span().start();
+            out.push((ident.ident.to_string(), (start.line, start.column)));
+        }
+        syn::Pat::Tuple(tuple) => {
+            for element in &tuple.elems {
+                push_pattern_bindings(element, out);
+            }
+        }
+        syn::Pat::TupleStruct(tuple) => {
+            for element in &tuple.elems {
+                push_pattern_bindings(element, out);
+            }
+        }
+        syn::Pat::Struct(item) => {
+            for field in &item.fields {
+                push_pattern_bindings(&field.pat, out);
+            }
+        }
+        syn::Pat::Reference(reference) => {
+            push_pattern_bindings(&reference.pat, out);
+        }
+        syn::Pat::Slice(slice) => {
+            for element in &slice.elems {
+                push_pattern_bindings(element, out);
+            }
+        }
+        syn::Pat::Type(typed) => push_pattern_bindings(&typed.pat, out),
+        syn::Pat::Or(item) => {
+            for case in &item.cases {
+                push_pattern_bindings(case, out);
+            }
+        }
+        syn::Pat::Guard(guard) => push_pattern_bindings(&guard.pat, out),
+        _ => {}
+    }
 }
 
 struct Analysis<'a> {

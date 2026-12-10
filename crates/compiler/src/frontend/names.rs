@@ -262,10 +262,6 @@ impl VisitMut for Resolver<'_> {
     }
 
     fn visit_pat_ident_mut(&mut self, node: &mut syn::PatIdent) {
-        if node.by_ref.is_some() || node.subpat.is_some() {
-            visit_mut::visit_pat_ident_mut(self, node);
-            return;
-        }
         self.declare(&mut node.ident);
         visit_mut::visit_pat_ident_mut(self, node);
     }

@@ -129,8 +129,38 @@ impl<'a> Emitter<'a> {
             ));
         }
         let mut bindings = Vec::new();
-        for ((pattern, ty), argument) in params.iter().zip(call.args.iter()) {
-            bindings.push(self.binding(pattern, ty, argument)?);
+        for (index, ((pattern, ty), argument)) in
+            params.iter().zip(call.args.iter()).enumerate()
+        {
+            let mut binding = self.binding(pattern, ty, argument)?;
+            // Arguments lower in source order, but their texts evaluate
+            // later at the parameter locals. Snapshot each earlier
+            // argument before a later one can emit statements or mutate
+            // what its text reads, mirroring `local_invoke`.
+            let keeps = call
+                .args
+                .iter()
+                .skip(index + 1)
+                .all(super::local::statement_free_place);
+            if let Binding::Local { text, place, .. } = &mut binding
+                && !keeps
+            {
+                let local = self.temp();
+                self.line(&format!("local {local} = {text}"));
+                self.staged_args = self.staged_args.saturating_add(1);
+                if let Some(shape) = self.tuple_expr_shapes.get(text).cloned() {
+                    self.tuple_expr_shapes.insert(local.clone(), shape);
+                }
+                if let Some(types) = self.tuple_types.get(text).cloned() {
+                    self.tuple_types.insert(local.clone(), types);
+                }
+                if let Some(origin) = self.tuple_expr_text.get(text).cloned() {
+                    self.tuple_expr_text.insert(local.clone(), origin);
+                }
+                *text = local;
+                *place = false;
+            }
+            bindings.push(binding);
         }
         Ok(bindings)
     }
@@ -583,6 +613,8 @@ impl<'a> Emitter<'a> {
                 _ => None,
             })
             .collect();
+        self.inline_mut_params
+            .push(mut_names.iter().cloned().collect());
         let mut_spans: Vec<(String, proc_macro2::Span)> = bindings
             .iter()
             .filter_map(|binding| match binding {
@@ -660,6 +692,9 @@ impl<'a> Emitter<'a> {
                     let local_name = if target.as_deref() == Some(name.as_str())
                     {
                         let fresh = self.temp();
+                        // The fresh temp is this binding's own name, so
+                        // `bind_name` must not rename it away.
+                        self.allocated_temps.remove(&fresh);
                         renames.push((name.clone(), fresh.clone(), span));
                         fresh
                     } else {
@@ -807,6 +842,11 @@ impl<'a> Emitter<'a> {
             }
             rename_paths(&mut block, from, to);
         }
+        if let Some(frame) = self.inline_mut_params.last_mut() {
+            for (_, to, _) in &renames {
+                frame.insert(to.clone());
+            }
+        }
         self.value_helper = mode == Inline::Value;
         let key = format!("{}::{}", helper.module, helper.name);
         let stack_key = if write_backs.is_empty() {
@@ -851,6 +891,7 @@ impl<'a> Emitter<'a> {
             self.line(FRAME_END);
         }
         self.inline_stack.pop();
+        self.inline_mut_params.pop();
         super::methods::pop_param_width_scope();
         self.value_helper = saved_value_helper;
         self.self_class = saved_class;

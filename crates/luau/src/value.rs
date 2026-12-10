@@ -184,6 +184,17 @@ fn display_key(lua: &Lua, key: LuaValue) -> String {
 }
 
 fn table_marker(table: &Table) -> LuaResult<Option<JsonValue>> {
+    // Only a sole-key table is a generated marker. A table that merely
+    // carries a `__call` field among others is ordinary data and must
+    // encode with every field intact.
+    let mut entries = 0_usize;
+    for pair in table.pairs::<LuaValue, LuaValue>() {
+        let _ = pair?;
+        entries = entries.saturating_add(1);
+        if entries > 1 {
+            return Ok(None);
+        }
+    }
     for (key, field) in
         [("__call", "__call"), ("__host_callback", "__host_callback")]
     {
