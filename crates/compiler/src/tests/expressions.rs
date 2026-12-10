@@ -14,16 +14,20 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     }
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
 
-    assert!(compiled.source.contains("local function body_"));
-    assert!(compiled.source.contains("function update() body_"));
-    assert!(compiled.source.contains("noctalia.getConfig(\"message\")"));
-    assert!(compiled.source.contains("== nil then __t"));
-    assert!(compiled.source.contains("barWidget.setText(message)"));
-    assert!(compiled.source.contains("function onClick() body_"));
+    assert_all(
+        &compiled.source,
+        &["local function body_", "function update() body_"],
+    );
+    assert_all(
+        &compiled.source,
+        &["noctalia.getConfig(\"message\")", "== nil then __t"],
+    );
+    assert_all(
+        &compiled.source,
+        &["barWidget.setText(message)", "function onClick() body_"],
+    );
     assert!(!compiled.source.contains("require("));
     assert!(!compiled.source.contains("bridge."));
     assert_eq!(compiled.events, vec!["click", "render"]);
@@ -56,27 +60,35 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(format!("{} {} {} {} {} {} {} {}", exists, command, contents, home, path, clock, stamp, now))])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
-    assert!(compiled.source.contains("noctalia.fileExists("));
-    assert!(compiled.source.contains("noctalia.commandExists("));
-    assert!(compiled.source.contains("noctalia.readFile("));
-    assert!(compiled.source.contains("noctalia.writeFile("));
-    assert!(compiled.source.contains("noctalia.getenv("));
-    assert!(compiled.source.contains("noctalia.expandPath("));
-    assert!(compiled.source.contains("noctalia.listDir("));
-    assert!(compiled.source.contains("noctalia.mkdirAll("));
-    assert!(compiled.source.contains("noctalia.removeFile("));
-    assert!(compiled.source.contains("noctalia.formatTime("));
-    assert!(
-        compiled
-            .source
-            .contains("noctalia.formatTime(\"%Y\", (0), (\"UTC\"))")
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
+    assert_all(
+        &compiled.source,
+        &["noctalia.fileExists(", "noctalia.commandExists("],
     );
-    assert!(compiled.source.contains("os.time()"));
-    assert!(compiled.source.contains("noctalia.pluginDataDir()"));
-    assert!(compiled.source.contains("noctalia.pluginDir()"));
+    assert_all(
+        &compiled.source,
+        &["noctalia.readFile(", "noctalia.writeFile("],
+    );
+    assert_all(
+        &compiled.source,
+        &["noctalia.getenv(", "noctalia.expandPath("],
+    );
+    assert_all(
+        &compiled.source,
+        &["noctalia.listDir(", "noctalia.mkdirAll("],
+    );
+    assert_all(
+        &compiled.source,
+        &["noctalia.removeFile(", "noctalia.formatTime("],
+    );
+    assert_all(
+        &compiled.source,
+        &["noctalia.formatTime(\"%Y\", (0), (\"UTC\"))", "os.time()"],
+    );
+    assert_all(
+        &compiled.source,
+        &["noctalia.pluginDataDir()", "noctalia.pluginDir()"],
+    );
 }
 
 #[test]
@@ -89,9 +101,7 @@ fn widget(_ctx: &Context) -> Result<Vec<Op>> {
     ])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
     assert!(
         compiled
             .source
@@ -155,15 +165,22 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(format!("done {}", total))])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("handler", EntryKind::Service))
-            .expect("compiles");
-    assert!(compiled.source.contains("for index = 0, (3) - 1 do"));
-    assert!(compiled.source.contains("for index = 0, 3 do"));
-    assert!(compiled.source.contains("irem(index, 2)"));
-    assert!(compiled.source.contains("local function irem(a, b)"));
-    assert!(compiled.source.contains("unwrap(payload.args[(0) + 1])"));
-    assert!(compiled.source.contains("local function unwrap(value)"));
+    let compiled = compile_ok(handler, "handler", EntryKind::Service);
+    assert_all(
+        &compiled.source,
+        &["for index = 0, (3) - 1 do", "for index = 0, 3 do"],
+    );
+    assert_all(
+        &compiled.source,
+        &["irem(index, 2)", "local function irem(a, b)"],
+    );
+    assert_all(
+        &compiled.source,
+        &[
+            "unwrap(payload.args[(0) + 1])",
+            "local function unwrap(value)",
+        ],
+    );
 }
 
 #[test]
@@ -185,16 +202,14 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(format!("{} {} {} {} {} {} {} {}", first, present, absent, cloned.unwrap_or_default(), cast, empty, chosen, ctx.state_value::<String>("x").unwrap()))])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("handler", EntryKind::Widget))
-            .expect("compiles");
-    assert!(compiled.source.contains("string.trim(\"  x  \")"));
-    assert!(compiled.source.contains("string.upper("));
-    assert!(compiled.source.contains("string.lower("));
-    assert!(compiled.source.contains("string.find("));
-    assert!(compiled.source.contains("#lowered"));
-    assert!(compiled.source.contains("local __t1"));
-    assert!(compiled.source.contains("if hit then"));
+    let compiled = compile_ok(handler, "handler", EntryKind::Widget);
+    assert_all(
+        &compiled.source,
+        &["string.trim(\"  x  \")", "string.upper("],
+    );
+    assert_all(&compiled.source, &["string.lower(", "string.find("]);
+    assert_all(&compiled.source, &["#lowered", "local __t1"]);
+    assert_all(&compiled.source, &["if hit then"]);
 }
 
 #[test]
@@ -216,10 +231,8 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     Ok(ops)
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
-    assert!(compiled.source.contains("== nil then return end"));
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
+    assert_all(&compiled.source, &["== nil then return end"]);
 }
 
 #[test]
@@ -249,10 +262,8 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     }
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
-    assert!(compiled.source.contains("noctalia.getConfig"));
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
+    assert_all(&compiled.source, &["noctalia.getConfig"]);
 }
 
 #[test]
@@ -284,10 +295,8 @@ fn widget(_ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
-    assert!(compiled.source.contains("local a, b ="));
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
+    assert_all(&compiled.source, &["local a, b ="]);
 }
 
 #[test]
@@ -303,12 +312,12 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(ctx.tr("key", &[("first", json!(first)), ("second", json!(second)), ("third", json!(third))]))])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
-    assert!(compiled.source.contains("function(value)"));
-    assert!(compiled.source.contains("function(left, right)"));
-    assert!(compiled.source.contains("double(2)"));
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
+    assert_all(
+        &compiled.source,
+        &["function(value)", "function(left, right)"],
+    );
+    assert_all(&compiled.source, &["double(2)"]);
 }
 
 #[test]
@@ -349,10 +358,8 @@ fn mut_helper(state: &mut State, _ctx: &Context) {
         assert!(error.line > 0);
     }
 
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
-    assert!(compiled.source.contains("noctalia.getConfig"));
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
+    assert_all(&compiled.source, &["noctalia.getConfig"]);
 }
 
 #[test]
@@ -376,10 +383,8 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(format!("{}{}{}{}{}{}{}{}{}{}", a, b, c, d, e, now, dark, outputs, focused, pair.len() + upper.len()))])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
-    assert!(compiled.source.contains("noctalia.nowMs()"));
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
+    assert_all(&compiled.source, &["noctalia.nowMs()"]);
 }
 
 #[test]
@@ -393,11 +398,8 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(format!("{}{}{}{}", wild.unwrap_or_default(), block.unwrap_or_default(), empty.unwrap_or_default(), fold))])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("handler", EntryKind::Service))
-            .expect("compiles");
-    assert!(compiled.source.contains("if __t1 ~= nil then"));
-    assert!(compiled.source.contains("nil"));
+    let compiled = compile_ok(handler, "handler", EntryKind::Service);
+    assert_all(&compiled.source, &["if __t1 ~= nil then", "nil"]);
 }
 
 #[test]
@@ -410,9 +412,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(format!("{value}"))])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("handler", EntryKind::Service))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "handler", EntryKind::Service);
     let generated = &compiled.source;
     assert!(generated.contains("local score = 3"), "{generated}");
     assert!(generated.contains("local value = score"), "{generated}");
@@ -446,9 +446,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(format!("{end}"))])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("handler", EntryKind::Service))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "handler", EntryKind::Service);
     assert!(
         compiled.source.contains("local __kw_end = 1"),
         "{}",
@@ -487,9 +485,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(format!("{cloned}{now}{larger}{path}"))])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("handler", EntryKind::Service))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "handler", EntryKind::Service);
     assert!(compiled.source.contains("math.max"), "{}", compiled.source);
     assert!(
         compiled.source.contains("noctalia.nowMs()"),
@@ -507,9 +503,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(format!("{empty}{floored}"))])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("handler", EntryKind::Service))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "handler", EntryKind::Service);
     assert!(
         compiled.source.contains("math.floor(__value)"),
         "{}",
@@ -525,9 +519,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(text)])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("handler", EntryKind::Service))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "handler", EntryKind::Service);
     assert!(
         compiled.source.contains("table.concat"),
         "{}",
@@ -548,9 +540,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::BarRender { tree }, Op::state_watch("k", id)])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("handler", EntryKind::Service))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "handler", EntryKind::Service);
     assert!(
         compiled.source.contains("__host_callback"),
         "{}",
@@ -661,9 +651,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("handler", EntryKind::Widget))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "handler", EntryKind::Widget);
     assert!(
         !compiled.source.lines().any(|line| {
             let line = line.trim();

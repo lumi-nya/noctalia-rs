@@ -1,6 +1,6 @@
 use crate::{EntryKind, compile};
 
-use super::{options, source};
+use super::{compile_ok, options, source};
 
 #[test]
 fn typed_match_dispatches_every_variant_and_decodes_payload() {
@@ -16,9 +16,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     }
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("handler", EntryKind::Widget))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "handler", EntryKind::Widget);
     assert_eq!(compiled.events, vec!["click", "scroll"]);
     for needle in [
         "local function body_scroll(payload)",
@@ -47,9 +45,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     }
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("handler", EntryKind::Widget))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "handler", EntryKind::Widget);
     assert!(
         compiled.source.contains("local scroll = payload"),
         "{}",
@@ -69,9 +65,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     Ok(Vec::new())
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("handler", EntryKind::Widget))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "handler", EntryKind::Widget);
     assert!(
         compiled.source.contains("local name = \"mystery\""),
         "{}",
@@ -95,9 +89,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     }
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("handler", EntryKind::Widget))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "handler", EntryKind::Widget);
     assert!(compiled.events.contains(&"click".to_owned()));
     assert!(
         compiled
@@ -119,9 +111,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     }
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("handler", EntryKind::Widget))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "handler", EntryKind::Widget);
     assert!(
         compiled.source.contains("if (false) then"),
         "{}",

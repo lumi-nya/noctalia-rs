@@ -15,27 +15,29 @@ fn panel(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::PanelRender { tree }])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("panel", EntryKind::Panel))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "panel", EntryKind::Panel);
 
-    assert!(
-        compiled
-            .source
-            .contains("local plugin_state = state.get(STATE_KEY) or {}")
+    assert_all(
+        &compiled.source,
+        &[
+            "local plugin_state = state.get(STATE_KEY) or {}",
+            "plugin_state[\"label\"]",
+        ],
     );
-    assert!(compiled.source.contains("plugin_state[\"label\"]"));
-    assert!(compiled.source.contains("== nil then __t"));
-    assert!(compiled.source.contains(
-        "{ kind = \"column\", props = { id = \"root\", gap = 4 }, children = {"
-    ));
-    assert!(compiled.source.contains("kind = \"label\""));
-    assert!(compiled.source.contains("id = \"value\""));
-    assert!(compiled.source.contains("text = label"));
-    assert!(compiled.source.contains("children = {}"));
-    assert!(compiled.source.contains("panel.render(tree)"));
-    assert!(compiled.source.contains("panel.setWantsSecondTicks(true)"));
-    assert!(compiled.source.contains("--!nonstrict"));
+    assert_all(
+        &compiled.source,
+        &[
+            "== nil then __t",
+            "{ kind = \"column\", props = { id = \"root\", gap = 4 }, children = {",
+        ],
+    );
+    assert_all(&compiled.source, &["kind = \"label\"", "id = \"value\""]);
+    assert_all(&compiled.source, &["text = label", "children = {}"]);
+    assert_all(
+        &compiled.source,
+        &["panel.render(tree)", "panel.setWantsSecondTicks(true)"],
+    );
+    assert_all(&compiled.source, &["--!nonstrict"]);
 }
 
 #[test]
@@ -50,16 +52,15 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(value)])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("handler", EntryKind::Service))
-            .expect("compiles");
-    assert!(
-        compiled
-            .source
-            .contains("local __t1 = plugin_state[\"value\"]")
+    let compiled = compile_ok(handler, "handler", EntryKind::Service);
+    assert_all(
+        &compiled.source,
+        &[
+            "local __t1 = plugin_state[\"value\"]",
+            "if __t1 == nil then",
+        ],
     );
-    assert!(compiled.source.contains("if __t1 == nil then"));
-    assert!(compiled.source.contains("if __t3 == nil then"));
+    assert_all(&compiled.source, &["if __t3 == nil then"]);
     assert!(
         !compiled
             .source
@@ -75,9 +76,7 @@ fn widget(_ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::BarRender { tree: ui::button(props) }])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
     assert!(
         compiled.source.contains("{ __call = \"onRefresh\" }"),
         "{}",
@@ -104,9 +103,7 @@ fn widget(_ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::BarRender { tree: ui::button(props) }])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
     assert!(
         compiled.source.contains("{ __call = \"Refresh\" }"),
         "{}",
@@ -138,9 +135,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(format!("{named} {empty} {fallback} {owned}"))])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("handler", EntryKind::Service))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "handler", EntryKind::Service);
     let generated = &compiled.source;
     assert!(generated.contains("local value = __t"), "{generated}");
     assert!(generated.contains("#__value == 0"), "{generated}");

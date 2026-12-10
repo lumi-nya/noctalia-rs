@@ -14,15 +14,14 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     ])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("handler", EntryKind::Service))
-            .expect("compiles");
-    assert!(
-        compiled
-            .source
-            .contains("state.set(\"example.state\", { retry = 5000 })")
+    let compiled = compile_ok(handler, "handler", EntryKind::Service);
+    assert_all(
+        &compiled.source,
+        &[
+            "state.set(\"example.state\", { retry = 5000 })",
+            "noctalia.setUpdateInterval(5000)",
+        ],
     );
-    assert!(compiled.source.contains("noctalia.setUpdateInterval(5000)"));
 }
 
 #[test]
@@ -38,20 +37,15 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     }
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("handler", EntryKind::Service))
-            .expect("compiles");
-    assert!(compiled.source.contains("function update() end"));
-    assert!(
-        compiled
-            .source
-            .contains("function onActivate(id) body_activate(id) end")
+    let compiled = compile_ok(handler, "handler", EntryKind::Service);
+    assert_all(
+        &compiled.source,
+        &[
+            "function update() end",
+            "function onActivate(id) body_activate(id) end",
+        ],
     );
-    assert!(
-        compiled
-            .source
-            .contains("local function body_activate(arg_id)")
-    );
+    assert_all(&compiled.source, &["local function body_activate(arg_id)"]);
 
     let unmapped = r#"
 fn handler(ctx: &Context) -> Result<Vec<Op>> {
@@ -64,25 +58,24 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     }
 }
 "#;
-    let compiled =
-        compile(&source(unmapped), &options("handler", EntryKind::Service))
-            .expect("compiles");
-    assert!(compiled.source.contains("local PAYLOAD_UPDATE"));
-    assert!(compiled.source.contains("local PAYLOAD_LOAD"));
-    assert!(compiled.source.contains("body_activate(payload)"));
+    let compiled = compile_ok(unmapped, "handler", EntryKind::Service);
+    assert_all(
+        &compiled.source,
+        &["local PAYLOAD_UPDATE", "local PAYLOAD_LOAD"],
+    );
+    assert_all(&compiled.source, &["body_activate(payload)"]);
 
     let escaping = r#"
 fn handler(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::state("payload", ctx.payload.clone())])
 }
 "#;
-    let compiled =
-        compile(&source(escaping), &options("handler", EntryKind::Service))
-            .expect("compiles");
+    let compiled = compile_ok(escaping, "handler", EntryKind::Service);
     assert!(!compiled.source.contains("PAYLOAD_UPDATE"));
-    assert!(compiled.source.contains(
-        "function update() body_update({ source = \"update\" }) end"
-    ));
+    assert_all(
+        &compiled.source,
+        &["function update() body_update({ source = \"update\" }) end"],
+    );
 }
 
 #[test]
@@ -101,17 +94,21 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     Ok(ops)
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
-    assert!(compiled.source.contains("local __static_main__VALUE"));
-    assert!(
-        compiled
-            .source
-            .contains("if __static_main__VALUE == nil then")
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
+    assert_all(
+        &compiled.source,
+        &[
+            "local __static_main__VALUE",
+            "if __static_main__VALUE == nil then",
+        ],
     );
-    assert!(compiled.source.contains("if not __static_main__ONCE then"));
-    assert!(compiled.source.contains("__static_main__ONCE = true"));
+    assert_all(
+        &compiled.source,
+        &[
+            "if not __static_main__ONCE then",
+            "__static_main__ONCE = true",
+        ],
+    );
 }
 
 #[test]
@@ -142,10 +139,8 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     Ok(ops)
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
-    assert!(compiled.source.contains("__static_main__CELL"));
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
+    assert_all(&compiled.source, &["__static_main__CELL"]);
 }
 
 #[test]
@@ -175,10 +170,8 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(format!("{}{}{}{}{}{}{}{}{}{}{}", value, cell, shared, enabled, config.enabled, inserted, parsed.unwrap_or(0.0), expected, map.len(), set.len(), list.len()))])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
-    assert!(compiled.source.contains("local __static_main__CONFIG"));
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
+    assert_all(&compiled.source, &["local __static_main__CONFIG"]);
 }
 
 #[test]
@@ -206,9 +199,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(format!("{total} {} {} {} {} {}", state.items, capacity.len(), biggest, ceiling, smallest, empty))])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("handler", EntryKind::Service))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "handler", EntryKind::Service);
     let source = &compiled.source;
     assert!(source.contains("380.0"), "{source}");
     assert!(source.contains("(-1.0)"), "{source}");
@@ -241,9 +232,7 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(out.to_string())])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
     assert!(
         !compiled.source.contains("__s6_frame"),
         "{}",
@@ -279,9 +268,7 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(out.to_string())])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
     assert!(
         !compiled.source.contains("__s6_frame"),
         "{}",

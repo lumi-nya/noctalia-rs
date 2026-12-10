@@ -26,15 +26,14 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     }
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("handler", EntryKind::Service))
-            .expect("compiles");
-    assert!(
-        compiled
-            .source
-            .contains("function update() body_update() end")
+    let compiled = compile_ok(handler, "handler", EntryKind::Service);
+    assert_all(
+        &compiled.source,
+        &[
+            "function update() body_update() end",
+            "noctalia.log(\"tick\")",
+        ],
     );
-    assert!(compiled.source.contains("noctalia.log(\"tick\")"));
 }
 
 #[test]
@@ -54,12 +53,9 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     Ok(ops)
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
-    assert!(compiled.source.contains("(function()"));
-    assert!(compiled.source.contains("end)()"));
-    assert!(compiled.source.contains("for index = 0, (3) - 1 do"));
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
+    assert_all(&compiled.source, &["(function()", "end)()"]);
+    assert_all(&compiled.source, &["for index = 0, (3) - 1 do"]);
 }
 
 #[test]
@@ -78,13 +74,13 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(fallback)])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
-    assert!(compiled.source.contains("local first, second ="));
-    assert!(compiled.source.contains("local value = __t"));
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
+    assert_all(
+        &compiled.source,
+        &["local first, second =", "local value = __t"],
+    );
     assert!(!compiled.source.contains("if __static"));
-    assert!(compiled.source.contains("if (((value ~= nil)))"));
+    assert_all(&compiled.source, &["if (((value ~= nil)))"]);
     assert!(!compiled.source.contains("if __static"));
 }
 
@@ -127,10 +123,8 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(format!("{}{}{}{}", label, known, object, other))])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
-    assert!(compiled.source.contains("type("));
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
+    assert_all(&compiled.source, &["type("]);
 }
 
 #[test]
@@ -148,10 +142,8 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(format!("{}{}{}{}", label, tuple.0, tuple.1, flag))])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
-    assert!(compiled.source.contains("tuple[1]"));
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
+    assert_all(&compiled.source, &["tuple[1]"]);
 }
 
 #[test]
@@ -167,10 +159,8 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(format!("{}{}{}", ready, mapped, kept.unwrap_or_default()))])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("widget", EntryKind::Widget))
-            .expect("compiles");
-    assert!(compiled.source.contains("~= nil"));
+    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
+    assert_all(&compiled.source, &["~= nil"]);
 
     for handler in [
         "fn widget(ctx: &Context) -> Result<Vec<Op>> { let value = ctx.config_str(\"message\").map(|a: i64, b: i64| a + b); let _ = value; Ok(vec![]) }",
@@ -193,11 +183,11 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     Ok(Vec::new())
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("handler", EntryKind::Service))
-            .expect("compiles");
-    assert!(compiled.source.contains("state.inner.value = 1"));
-    assert!(compiled.source.contains("state.rows[(0) + 1] ="));
+    let compiled = compile_ok(handler, "handler", EntryKind::Service);
+    assert_all(
+        &compiled.source,
+        &["state.inner.value = 1", "state.rows[(0) + 1] ="],
+    );
 }
 
 #[test]
@@ -215,12 +205,9 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(format!("{}{}{}{}{}", fast, text, typed, object, none))])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("handler", EntryKind::Service))
-            .expect("compiles");
-    assert!(compiled.source.contains("type("));
-    assert!(compiled.source.contains(" or "));
-    assert!(compiled.source.contains(" == nil"));
+    let compiled = compile_ok(handler, "handler", EntryKind::Service);
+    assert_all(&compiled.source, &["type(", " or "]);
+    assert_all(&compiled.source, &[" == nil"]);
 }
 
 #[test]
@@ -240,11 +227,8 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(format!("{}{}{}{}{}{}{}{}{}", literal, reference, paren, path, inner, number, array, boolean, object))])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("handler", EntryKind::Service))
-            .expect("compiles");
-    assert!(compiled.source.contains("type("));
-    assert!(compiled.source.contains("~= nil"));
+    let compiled = compile_ok(handler, "handler", EntryKind::Service);
+    assert_all(&compiled.source, &["type(", "~= nil"]);
 
     for pattern in [
         "crate::Other",
@@ -284,9 +268,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     Ok(Vec::new())
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("handler", EntryKind::Service))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "handler", EntryKind::Service);
     assert!(
         compiled.source.contains("table.clear(values)"),
         "{}",
@@ -310,9 +292,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(text)])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("handler", EntryKind::Service))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "handler", EntryKind::Service);
     let source = &compiled.source;
     assert!(source.contains("local value = __t"), "{source}");
     assert!(source.contains("if (not (#value == 0)) then"), "{source}");
@@ -331,9 +311,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(format!("{kind} {table}"))])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("handler", EntryKind::Service))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "handler", EntryKind::Service);
     assert!(compiled.source.contains("\"table\""), "{}", compiled.source);
 }
 
@@ -350,9 +328,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(format!("{count}"))])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("handler", EntryKind::Service))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "handler", EntryKind::Service);
     assert!(compiled.source.contains("if not ("), "{}", compiled.source);
 }
 
@@ -367,9 +343,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(format!("{found}"))])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("handler", EntryKind::Service))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "handler", EntryKind::Service);
     assert!(
         compiled.source.contains("string.find"),
         "{}",
@@ -389,9 +363,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(format!("{total}"))])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("handler", EntryKind::Service))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "handler", EntryKind::Service);
     let generated = &compiled.source;
     assert!(
         generated.contains("in pairs(type(__t1) == \"table\" and __t1 or {})"),
@@ -429,9 +401,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 "#,
     ] {
-        let compiled =
-            compile(&source(handler), &options("handler", EntryKind::Service))
-                .expect("compiles");
+        let compiled = compile_ok(handler, "handler", EntryKind::Service);
         assert!(compiled.source.contains("__kw_end"), "{}", compiled.source);
     }
 }
@@ -448,9 +418,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     }
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("handler", EntryKind::Service))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "handler", EntryKind::Service);
     assert!(
         compiled.source.contains("noctalia.log(\"ready\")"),
         "{}",
@@ -470,9 +438,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     }
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("handler", EntryKind::Service))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "handler", EntryKind::Service);
     assert!(
         compiled.source.contains("local number"),
         "{}",
@@ -498,9 +464,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(text)])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("handler", EntryKind::Service))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "handler", EntryKind::Service);
     assert!(compiled.source.contains(" >= "), "{}", compiled.source);
     assert!(
         compiled.source.contains("local first"),
@@ -521,9 +485,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(text)])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("handler", EntryKind::Service))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "handler", EntryKind::Service);
     assert!(
         compiled.source.contains("local whole"),
         "{}",
@@ -540,9 +502,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(format!("{left}{right}"))])
 }
 "#;
-    let compiled =
-        compile(&source(handler), &options("handler", EntryKind::Service))
-            .expect("compiles");
+    let compiled = compile_ok(handler, "handler", EntryKind::Service);
     assert!(
         compiled.source.contains("local left, right"),
         "{}",
