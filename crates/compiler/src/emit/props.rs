@@ -235,8 +235,10 @@ impl<'a> Emitter<'a> {
     /// Records that the binding in the current scope holds the validated
     /// literal map from `validated_literal_json_props`.
     pub(super) fn mark_literal_json_props(&mut self, name: &str) {
-        if let Some(scope) = self.literal_json_props.last_mut() {
-            scope.insert(name.to_owned(), true);
+        if let Some(scope) = self.literal_json_props.last_mut()
+            && scope.insert(name.to_owned(), true) != Some(true)
+        {
+            self.live_literal_json_props += 1;
         }
     }
 
@@ -249,7 +251,11 @@ impl<'a> Emitter<'a> {
     }
 
     pub(super) fn pop_literal_json_scope(&mut self) {
-        self.literal_json_props.pop();
+        if let Some(popped) = self.literal_json_props.pop() {
+            self.live_literal_json_props = self
+                .live_literal_json_props
+                .saturating_sub(popped.values().filter(|live| **live).count());
+        }
     }
 
     /// Whether the innermost binding for a name is a live validated literal
@@ -267,7 +273,10 @@ impl<'a> Emitter<'a> {
     pub(super) fn invalidate_literal_json_props(&mut self, name: &str) {
         for scope in self.literal_json_props.iter_mut().rev() {
             if scope.contains_key(name) {
-                scope.insert(name.to_owned(), false);
+                if scope.insert(name.to_owned(), false) == Some(true) {
+                    self.live_literal_json_props =
+                        self.live_literal_json_props.saturating_sub(1);
+                }
                 return;
             }
         }
@@ -280,11 +289,7 @@ impl<'a> Emitter<'a> {
     /// caught here, including writes inside a closure body, which lowers
     /// through the same emitter.
     pub(super) fn invalidate_literal_json_props_written(&mut self, text: &str) {
-        if !self
-            .literal_json_props
-            .iter()
-            .any(|scope| scope.values().any(|live| *live))
-        {
+        if self.live_literal_json_props == 0 {
             return;
         }
         let mut names: Vec<String> = Vec::new();
@@ -303,8 +308,9 @@ impl<'a> Emitter<'a> {
             .filter(|name| self.has_literal_json_props(name))
             .filter(|name| {
                 let lua = self.local_name(name);
-                lua != *name && line_writes_to(text, &lua)
-                    || line_writes_to(text, name)
+                (text.contains(name.as_str()) || text.contains(&lua))
+                    && (lua != *name && line_writes_to(text, &lua)
+                        || line_writes_to(text, name))
             })
             .collect();
         for name in written {
@@ -736,6 +742,9 @@ fn line_writes_to(text: &str, name: &str) -> bool {
     let mut in_string = false;
     let mut escaped = false;
     let mut brace_depth = 0usize;
+    let Some(first) = name.chars().next() else {
+        return false;
+    };
     for (index, c) in text.char_indices() {
         if in_string {
             if escaped {
@@ -756,7 +765,7 @@ fn line_writes_to(text: &str, name: &str) -> bool {
             '}' => brace_depth = brace_depth.saturating_sub(1),
             _ => {}
         }
-        if !text[index..].starts_with(name) {
+        if c != first || !text[index..].starts_with(name) {
             continue;
         }
         let before = text[..index].chars().last();

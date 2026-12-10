@@ -79,6 +79,7 @@ impl<'a> Emitter<'a> {
             callback_ids: vec![HashMap::new()],
             action_ids: vec![HashMap::new()],
             literal_json_props: vec![HashMap::new()],
+            live_literal_json_props: 0,
             pending_action_id: None,
             events: BTreeSet::new(),
             negative_events: BTreeSet::new(),
@@ -354,12 +355,14 @@ impl<'a> Emitter<'a> {
         }
         // A binding shadows any live outer provenance for the same name.
         // Only the literal-map arm of `local()` marks a binding live, and
-        // it does so after this push. Names with no live provenance skip
-        // the entry, and lookup defaults them to dead.
-        if self.has_literal_json_props(name)
+        // it does so after this push. With nothing live, skip the entry
+        // and the lookup, and let lookup default the name to dead.
+        if self.live_literal_json_props > 0
+            && self.has_literal_json_props(name)
             && let Some(scope) = self.literal_json_props.last_mut()
+            && scope.insert(name.to_owned(), false) == Some(true)
         {
-            scope.insert(name.to_owned(), false);
+            self.live_literal_json_props -= 1;
         }
     }
 
@@ -482,7 +485,11 @@ impl<'a> Emitter<'a> {
         self.scopes.pop();
         self.callback_ids.pop();
         self.action_ids.pop();
-        self.literal_json_props.pop();
+        if let Some(popped) = self.literal_json_props.pop() {
+            self.live_literal_json_props = self
+                .live_literal_json_props
+                .saturating_sub(popped.values().filter(|live| **live).count());
+        }
         self.kw_scopes.pop();
         self.constant_scopes.pop();
         self.char_scopes.pop();
@@ -674,6 +681,7 @@ pub(crate) struct Emitter<'a> {
     callback_ids: Vec<HashMap<String, String>>,
     action_ids: Vec<HashMap<String, String>>,
     literal_json_props: Vec<HashMap<String, bool>>,
+    live_literal_json_props: usize,
     pending_action_id: Option<String>,
     events: BTreeSet<String>,
     negative_events: BTreeSet<String>,
