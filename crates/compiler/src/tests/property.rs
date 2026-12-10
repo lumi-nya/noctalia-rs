@@ -185,29 +185,30 @@ proptest! {
     }
 }
 
-// An escape (`?` or `return`) anywhere inside a value-position match in a
-// strict helper fails closed. Positions cover the scrutinee, arm bodies,
-// macro arguments, and loop bounds.
+// An escape (`?`) anywhere inside a match bound by a statement runs in
+// the current function. Positions cover the scrutinee, arm bodies, macro
+// arguments, and loop bounds. A match nested in a larger expression still
+// fails closed, covered by the return test below.
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(96))]
 
     #[test]
-    fn escapes_anywhere_in_a_value_match_fail_closed(
+    fn escapes_in_a_binding_match_stay_in_the_current_function(
         position in prop::sample::select(vec!["scrutinee", "receiver", "macro", "range", "arm"]),
     ) {
         let value_fn = match position {
             "scrutinee" => "fn value(ctx: &Context) -> Result<i64> {\n    let n = match read(ctx)? { _ => 7 };\n    Ok(n)\n}",
             "receiver" => "fn value(ctx: &Context) -> Result<String> {\n    let text = match true { true => ctx.read_file(\"x\")?.trim().to_owned(), false => String::new() };\n    Ok(text)\n}",
             "macro" => "fn value(ctx: &Context) -> Result<String> {\n    let text = match true { true => format!(\"{}\", read_str(ctx)?), false => String::new() };\n    Ok(text)\n}",
-            "range" => "fn value(ctx: &Context) -> Result<i64> {\n    let v = match true { true => { let mut t = 0; for i in 0..bound(ctx)? { t += i; } t }, false => 0 };\n    Ok(v)\n}",
+            "range" => "fn value(ctx: &Context) -> Result<i64> {\n    let v = match true { true => { let mut t = 0; for i in 0..bound(ctx)? { t = t + i; } t }, false => 0 };\n    Ok(v)\n}",
             _ => "fn value(ctx: &Context) -> Result<i64> {\n    let n = match true { true => read(ctx)?, false => 0 };\n    Ok(n)\n}",
         };
         let handler = format!(
             "fn read(_ctx: &Context) -> Result<i64> {{ return Ok(1); }}\nfn read_str(_ctx: &Context) -> Result<String> {{ return Ok(String::new()); }}\nfn bound(_ctx: &Context) -> Result<i64> {{ return Ok(2); }}\n{value_fn}\nfn handler(ctx: &Context) -> Result<Vec<Op>> {{\n    let value = value(ctx);\n    Ok(vec![Op::log(format!(\"{{:?}}\", value.is_ok()))])\n}}\n"
         );
-        let error = compile_strict(&handler).expect_err("escape in value match");
-        prop_assert!(error.contains("widget.rs:"), "{error}");
-        prop_assert!(error.contains("used as a value"), "{error}");
+        let output = compile_strict(&handler).expect("escape in binding match");
+        let parsed = crate::luau_ast::parse_script(&output, "generated.luau");
+        prop_assert!(!parsed.opaque, "generated script did not parse:\n{output}");
     }
 
     #[test]

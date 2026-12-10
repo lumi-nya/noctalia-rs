@@ -860,6 +860,12 @@ impl<'a> Emitter<'a> {
                 Returns::Ops => Ok(Some((call, Ty::result(Base::Ops)))),
             },
             Inline::Tail => {
+                if self.tail_return_exits && has_result_return(helper) {
+                    return Err(Error::at(
+                        span,
+                        "a Result value cannot be bound by a statement match; unwrap it or return it instead",
+                    ));
+                }
                 let target = self.tail_target.clone();
                 match returns {
                     Returns::Ops => {

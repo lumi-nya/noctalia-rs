@@ -1251,7 +1251,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn rejects_inclusive_range_contains() {
+fn accepts_inclusive_range_contains() {
     let handler = r#"
 fn handler(ctx: &Context) -> Result<Vec<Op>> {
     let value = 2;
@@ -1261,15 +1261,14 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     Ok(Vec::new())
 }
 "#;
-    let error =
+    let compiled =
         compile(&source(handler), &options("handler", EntryKind::Service))
-            .expect_err("inclusive range is rejected");
-    let rendered = error.render("main.rs");
+            .expect("inclusive range contains");
     assert!(
-        rendered.contains("inclusive ranges are not supported"),
-        "{rendered}"
+        compiled.source.contains("__v <= __end"),
+        "{}",
+        compiled.source
     );
-    assert!(error.line > 0 && error.column > 0, "{rendered}");
 }
 
 #[test]

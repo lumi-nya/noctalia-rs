@@ -217,6 +217,12 @@ impl<'a> Emitter<'a> {
                 Ok(Some((String::new(), Ty::VOID)))
             }
             Inline::Tail => {
+                if item.result && self.tail_return_exits {
+                    return Err(Error::at(
+                        span,
+                        "a Result value cannot be bound by a statement match; unwrap it or return it instead",
+                    ));
+                }
                 if item.result {
                     // The stub returns `value, error`, so a tail call must not
                     // drop the error on the way to the parent's value.

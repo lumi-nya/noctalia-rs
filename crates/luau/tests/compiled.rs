@@ -1967,8 +1967,8 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn value_match_return_fails_closed() {
-    let error = compile_err(
+fn value_match_return_runs_in_the_current_function() {
+    let messages = log_messages(
         "match_return",
         r#"
 fn handler(_ctx: &Context) -> Result<Vec<Op>> {
@@ -1982,7 +1982,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 "#,
     );
-    assert!(error.contains("cannot leave"), "{error}");
+    assert_eq!(messages, ["early"], "{messages:?}");
 }
 
 #[test]

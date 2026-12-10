@@ -1102,6 +1102,58 @@ impl<'a> Emitter<'a> {
                 return Ok((text, Ty::VALUE));
             }
         }
+        if let Some(segments) = path_segments(&path.path)
+            && segments.len() > 1
+        {
+            if segments.iter().any(|name| name == "Ordering")
+                && let Some(last) = segments.last()
+                && matches!(last.as_str(), "Less" | "Equal" | "Greater")
+            {
+                return Ok((quote(last), Ty::STR));
+            }
+            if let Some(found) =
+                std_fn_value(&segments, &mut self.uses_array_shape)
+            {
+                return Ok(found);
+            }
+            if let Some(resolved) =
+                self.program.resolve(&self.module, &segments)
+            {
+                let helper = Helper {
+                    module: resolved.module.clone(),
+                    name: segments.join("::"),
+                    function: resolved.function.clone(),
+                    class: None,
+                };
+                let generic = !helper.function.sig.generics.params.is_empty();
+                let context = typed_args(&helper.function)
+                    .iter()
+                    .any(|(_, ty)| is_context(ty));
+                if !generic
+                    && !context
+                    && let Some(name) = self.local_helper_name(&helper)
+                {
+                    let key = format!("{}::{}", helper.module, helper.name);
+                    let mut ty = match return_kind(&helper.function)? {
+                        Returns::Value(ty) => ty,
+                        Returns::VecOps | Returns::Ops | Returns::Unit => {
+                            Ty::VALUE
+                        }
+                    };
+                    if let syn::ReturnType::Type(_, output) =
+                        &helper.function.sig.output
+                        && is_result(output)
+                    {
+                        ty.result = true;
+                    }
+                    if !(ty.base == Base::Value
+                        && self.helper_null.contains(&key))
+                    {
+                        return Ok((name, ty));
+                    }
+                }
+            }
+        }
         let segments = &path.path.segments;
         let bare_none = segments.len() == 1
             && segments
@@ -1441,29 +1493,57 @@ impl<'a> Emitter<'a> {
     ) -> Result<(String, Ty), Error> {
         if let Expr::Range(range) = strip_reference(&index.index) {
             let (base, base_ty) = self.expr(&index.expr)?;
-            if base_ty.base != Base::Str {
-                return Err(Error::at(
-                    range.span(),
-                    "range indexes need a string receiver, and this one is not a string",
+            if base_ty.base == Base::Str {
+                let start = match &range.start {
+                    Some(start) => {
+                        let (text, _) = self.expr(strip_reference(start))?;
+                        format!("({text}) + 1")
+                    }
+                    None => "1".to_owned(),
+                };
+                let stop = match &range.end {
+                    Some(end) => {
+                        let (text, _) = self.expr(strip_reference(end))?;
+                        if matches!(range.limits, syn::RangeLimits::Closed(_)) {
+                            format!("({text}) + 1")
+                        } else {
+                            text
+                        }
+                    }
+                    None => format!("#{base}"),
+                };
+                return Ok((
+                    format!("string.sub({base}, {start}, {stop})"),
+                    Ty::STR,
                 ));
             }
-            let start = match &range.start {
-                Some(start) => {
-                    let (text, _) = self.expr(strip_reference(start))?;
-                    format!("({text}) + 1")
-                }
-                None => "1".to_owned(),
-            };
-            let stop = match &range.end {
-                Some(end) => {
-                    let (text, _) = self.expr(strip_reference(end))?;
-                    text
-                }
-                None => format!("#{base}"),
-            };
-            return Ok((
-                format!("string.sub({base}, {start}, {stop})"),
-                Ty::STR,
+            if base_ty.base == Base::List && slice_receiver_allowed(&index.expr)
+            {
+                let start = match &range.start {
+                    Some(start) => self.expr(strip_reference(start))?.0,
+                    None => "0".to_owned(),
+                };
+                let stop = match &range.end {
+                    Some(end) => {
+                        let (text, _) = self.expr(strip_reference(end))?;
+                        if matches!(range.limits, syn::RangeLimits::Closed(_)) {
+                            format!("({text}) + 1")
+                        } else {
+                            text
+                        }
+                    }
+                    None => "#__list".to_owned(),
+                };
+                return Ok((
+                    format!(
+                        "(function(__list) local __out = {{}}; for __i = ({start}) + 1, math.min({stop}, #__list) do __out[#__out + 1] = __list[__i] end; return __out end)({base})"
+                    ),
+                    base_ty,
+                ));
+            }
+            return Err(Error::at(
+                range.span(),
+                "range indexes need a string receiver or a proven list receiver from a literal or a read-only method, and this one is not proven",
             ));
         }
         let (key, key_ty) = self.expr(&index.index)?;
@@ -1513,6 +1593,46 @@ impl<'a> Emitter<'a> {
         } else {
             Ok((format!("{base}[{key}]"), element))
         }
+    }
+
+    pub(super) fn statementisable_match(
+        &self,
+        item: &syn::ExprMatch,
+        result_hint: bool,
+    ) -> bool {
+        if result_hint {
+            return false;
+        }
+        // An Ok or Err tail is a Result pair. One temp cannot hold it.
+        if item.arms.iter().any(|arm| expr_is_result_pair(&arm.body)) {
+            return false;
+        }
+        let mut escape = Escape::default();
+        escape.match_value(item);
+        escape.span.is_some()
+    }
+
+    pub(super) fn statement_match(
+        &mut self,
+        item: &syn::ExprMatch,
+    ) -> Result<(String, Ty), Error> {
+        let temp = self.temp();
+        self.line(&format!("local {temp}"));
+        let saved_target = self.tail_target.take();
+        let saved_exits = self.tail_return_exits;
+        self.tail_target = Some(temp.clone());
+        self.tail_return_exits = true;
+        let result = self.match_stmt(item, true);
+        self.tail_target = saved_target;
+        self.tail_return_exits = saved_exits;
+        result?;
+        self.last_value_ty = None;
+        let ty = if match_returns_string(item) {
+            Ty::STR
+        } else {
+            Ty::VALUE
+        };
+        Ok((temp, ty))
     }
 
     fn cast(&mut self, cast: &syn::ExprCast) -> Result<(String, Ty), Error> {
@@ -2135,6 +2255,148 @@ pub(super) fn lua_member(base: &str, key: &str) -> String {
     } else {
         format!("{base}.{name}")
     }
+}
+
+/// Receivers a range index may copy without widening the proven-list step.
+/// A literal is built fresh, and a read-only method runs once for the copy.
+fn slice_receiver_allowed(expr: &Expr) -> bool {
+    match strip_reference(expr) {
+        Expr::Array(_) => true,
+        Expr::Macro(item) => macro_name(item) == "vec",
+        Expr::MethodCall(call) => matches!(
+            call.method.to_string().as_str(),
+            "as_array"
+                | "as_slice"
+                | "clone"
+                | "cloned"
+                | "collect"
+                | "copied"
+                | "flatten"
+                | "into_iter"
+                | "into_vec"
+                | "iter"
+                | "rev"
+                | "skip"
+                | "split"
+                | "take"
+                | "to_owned"
+                | "to_vec"
+                | "unwrap"
+                | "values"
+        ),
+        _ => false,
+    }
+}
+
+/// Std paths used as function values, with the same semantics as their
+/// direct calls. Generic paths such as Option::as_ref and Clone::clone
+/// stay rejected.
+fn std_fn_value(
+    segments: &[String],
+    uses_array_shape: &mut bool,
+) -> Option<(String, Ty)> {
+    let owner = segments.get(segments.len().wrapping_sub(2))?;
+    let last = segments.last()?;
+    let found = match (owner.as_str(), last.as_str()) {
+        ("Number", "from_f64") => (
+            "(function(__value) if __value == __value and __value ~= math.huge and __value ~= -math.huge then return __value end end)"
+                .to_owned(),
+            Ty::OPT_FLOAT,
+        ),
+        ("Value", "from") => (
+            "(function(__value) return __value end)".to_owned(),
+            Ty::VALUE,
+        ),
+        ("Value", "as_array_mut") => {
+            *uses_array_shape = true;
+            (
+                "(function(__value) if is_array(__value) then return __value end end)"
+                    .to_owned(),
+                Ty::OPT_LIST,
+            )
+        }
+        ("Value", "as_object_mut") => {
+            *uses_array_shape = true;
+            (
+                "(function(__value) if type(__value) == \"table\" and not is_array(__value) then return __value end end)"
+                    .to_owned(),
+                Ty::OPT_VALUE,
+            )
+        }
+        ("Instant", "now") => (
+            "(function() return noctalia.nowMs() end)".to_owned(),
+            Ty::INT,
+        ),
+        ("u8" | "char", name) => {
+            let predicate = ascii_predicate(name)?;
+            (
+                format!(
+                    "(function(__value) local __byte = __value; if type(__byte) == \"string\" then __byte = string.byte(__byte, 1) or -1 end; return {predicate} end)"
+                ),
+                Ty::BOOL,
+            )
+        }
+        _ => return None,
+    };
+    Some(found)
+}
+
+fn ascii_predicate(name: &str) -> Option<String> {
+    let byte = "__byte";
+    let between =
+        |low: u32, high: u32| format!("({byte} >= {low} and {byte} <= {high})");
+    let any = |parts: &[String]| parts.join(" or ");
+    Some(match name {
+        "is_ascii_digit" => between(48, 57),
+        "is_ascii_hexdigit" => {
+            any(&[between(48, 57), between(65, 70), between(97, 102)])
+        }
+        "is_ascii_lowercase" => between(97, 122),
+        "is_ascii_uppercase" => between(65, 90),
+        "is_ascii_alphabetic" => any(&[between(65, 90), between(97, 122)]),
+        "is_ascii_alphanumeric" => {
+            any(&[between(48, 57), between(65, 90), between(97, 122)])
+        }
+        "is_ascii_whitespace" => {
+            format!(
+                "({byte} == 32 or {byte} == 9 or {byte} == 10 or {byte} == 12 or {byte} == 13)"
+            )
+        }
+        "is_ascii_control" => format!("({byte} < 32 or {byte} == 127)"),
+        "is_ascii_graphic" => between(33, 126),
+        "is_ascii_punctuation" => format!(
+            "({} and not {})",
+            between(33, 126),
+            any(&[between(48, 57), between(65, 90), between(97, 122)])
+        ),
+        _ => return None,
+    })
+}
+
+/// Whether an arm tail produces an Ok or Err pair, through block, if, and
+/// match tails. A `return Ok` tail is not a pair here: it exits correctly.
+fn expr_is_result_pair(expr: &Expr) -> bool {
+    match strip_reference(expr) {
+        Expr::Call(call) => is_ok_call(call) || is_err_call(call),
+        Expr::Block(block) => block_is_result_pair(&block.block),
+        Expr::If(item) => {
+            block_is_result_pair(&item.then_branch)
+                || item
+                    .else_branch
+                    .as_ref()
+                    .is_some_and(|(_, branch)| expr_is_result_pair(branch))
+        }
+        Expr::Match(item) => {
+            item.arms.iter().any(|arm| expr_is_result_pair(&arm.body))
+        }
+        _ => false,
+    }
+}
+
+fn block_is_result_pair(block: &syn::Block) -> bool {
+    block.stmts.last().is_some_and(
+        |stmt| matches!(stmt, Stmt::Expr(expr, _) if expr_is_result_pair(expr)),
+    )
 }
 
 pub(super) fn strip_reference(expr: &Expr) -> &Expr {
