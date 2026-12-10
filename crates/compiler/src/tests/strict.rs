@@ -1991,6 +1991,87 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     assert!(error.contains("assignment target"), "{error}");
 }
 
+/// A read guard yields `&T`, so assigning through `RwLock::read`, `borrow`,
+/// or `deref` must fail closed instead of writing the backing static. This
+/// covers dereference, field, and index targets, including the
+/// `unwrap_or_else` poison recovery shape.
+#[test]
+fn strict_rejects_writes_through_an_rwlock_read_guard() {
+    let targets = [
+        "*RW.read().unwrap() = Status { ready: true, items: Vec::new() };",
+        "RW.read().unwrap().ready = true;",
+        "RW.read().unwrap().items[0] = true;",
+        "*RW.read().unwrap_or_else(|error| error.into_inner()) = \
+         Status { ready: true, items: Vec::new() };",
+        "*RW.borrow() = Status { ready: true, items: Vec::new() };",
+        "*RW.write().unwrap().deref() = Status { ready: true, items: Vec::new() };",
+    ];
+    for target in targets {
+        let handler = format!(
+            "use std::sync::RwLock;\n\
+             struct Status {{ ready: bool, items: Vec<bool> }}\n\
+             static RW: RwLock<Status> = \
+             RwLock::new(Status {{ ready: false, items: Vec::new() }});\n\
+             fn handler(_ctx: &Context) -> Result<Vec<Op>> {{\n    {target}\n    \
+             Ok(vec![Op::log(\"done\")])\n}}\n"
+        );
+        let error = compile_strict_assets(&handler, &[])
+            .expect_err("write through a read guard");
+        assert!(error.contains("widget.rs:"), "{target}: {error}");
+        assert!(error.contains("assignment target"), "{target}: {error}");
+    }
+}
+
+/// Write guards still write the backing static, and a read guard or
+/// `borrow()` in a read expression still compiles.
+#[test]
+fn strict_writes_through_an_rwlock_write_guard_and_reads_through_a_read_guard()
+{
+    let handler = r#"
+use std::sync::RwLock;
+struct Status { ready: bool, items: Vec<bool> }
+static RW: RwLock<Status> = RwLock::new(Status { ready: false, items: Vec::new() });
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    *RW.write().unwrap() = Status { ready: true, items: vec![false] };
+    RW.write().unwrap().ready = false;
+    let ready = RW.read().unwrap().ready;
+    let borrowed = RW.borrow().ready;
+    Ok(vec![Op::log(format!("{ready} {borrowed}"))])
+}
+"#;
+    let output = compile_strict_assets(handler, &[]).expect("compile");
+    assert!(
+        output.contains(
+            "__static_main__RW = { items = { false }, ready = true }"
+        ),
+        "{output}"
+    );
+    assert!(
+        output.contains("__static_main__RW.ready = false"),
+        "{output}"
+    );
+}
+
+/// `borrow_mut` on proven lock storage is a write chain and still writes
+/// the backing static.
+#[test]
+fn strict_writes_through_a_proven_static_borrow_mut_guard() {
+    let handler = r#"
+use std::sync::Mutex;
+struct Status { ready: bool }
+static LOCK: Mutex<Status> = Mutex::new(Status { ready: false });
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    *LOCK.borrow_mut() = Status { ready: true };
+    Ok(vec![Op::log("done")])
+}
+"#;
+    let output = compile_strict_assets(handler, &[]).expect("compile");
+    assert!(
+        output.contains("__static_main__LOCK = { ready = true }"),
+        "{output}"
+    );
+}
+
 /// A later argument that lowers statements can change an earlier place, so
 /// the earlier argument is snapshotted before that happens.
 #[test]

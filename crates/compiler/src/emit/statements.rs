@@ -2557,7 +2557,7 @@ impl<'a> Emitter<'a> {
 
     /// The storage behind a guard chain such as `MUTEX.lock().unwrap()`, so
     /// `*guard = value` and `guard.field = value` write the static instead of
-    /// the guard copy. Only a static is proven storage, and only the wrappers
+    /// the guard copy. Only a static is proven storage, and only the writable wrappers
     /// whose Luau mapping returns it are stripped.
     /// A lock static is storage a guard can alias, and only a std lock is
     /// proven. A crate type that happens to be named `Mutex` is not.
@@ -2649,8 +2649,7 @@ impl<'a> Emitter<'a> {
         let mut locked = false;
         while let Expr::MethodCall(call) = current {
             match call.method.to_string().as_str() {
-                "lock" | "read" | "write" | "borrow" | "borrow_mut"
-                | "deref" => {
+                "lock" | "write" | "borrow_mut" => {
                     locked = true;
                     current = strip_reference(&call.receiver);
                 }
