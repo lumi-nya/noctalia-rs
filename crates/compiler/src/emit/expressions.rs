@@ -841,6 +841,133 @@ impl<'a> Emitter<'a> {
         }
     }
 
+    /// Lowers an associated function used as a value to a closure over its
+    /// inlined body. Only plain, non-generic, receiver-free functions with
+    /// plain identifier parameters lower. Anything else stays unsupported.
+    pub(super) fn assoc_function_value(
+        &mut self,
+        class: &str,
+        name: &str,
+    ) -> Result<OptionalValue, Error> {
+        let Some((module, function)) =
+            self.program.resolve_method(&self.module, class, name)
+        else {
+            return Ok(None);
+        };
+        let function = function.clone();
+        if !function.sig.generics.params.is_empty()
+            || function
+                .sig
+                .inputs
+                .iter()
+                .any(|arg| matches!(arg, syn::FnArg::Receiver(_)))
+        {
+            return Ok(None);
+        }
+        let returns = return_kind(&function)?;
+        if matches!(returns, Returns::VecOps | Returns::Ops) {
+            return Ok(None);
+        }
+        let params = typed_args(&function);
+        let mut names = Vec::new();
+        for (pattern, ty) in &params {
+            let syn::Pat::Ident(pattern) = pattern else {
+                return Ok(None);
+            };
+            if is_context(ty) {
+                return Ok(None);
+            }
+            if let syn::Type::Reference(reference) = &**ty
+                && reference.mutability.is_some()
+            {
+                return Ok(None);
+            }
+            names.push(pattern.ident.to_string());
+        }
+        let guard = format!("{module}::{class}::{name}");
+        if self.inline_stack.iter().any(|key| key == &guard) {
+            return Ok(None);
+        }
+        let result_return = matches!(
+            &function.sig.output,
+            syn::ReturnType::Type(_, ty) if is_result(ty)
+        );
+        let saved_out = std::mem::take(&mut self.out);
+        let saved_indent = self.indent;
+        let saved_target = self.tail_target.clone();
+        let saved_tail_exits = self.tail_return_exits;
+        let saved_deferred = self.deferred;
+        let saved_result = self.helper_result;
+        let saved_pair = self.helper_pair;
+        let saved_value_helper = self.value_helper;
+        let saved_pending_class = self.pending_class.clone();
+        let saved_pending_null = self.pending_null_fields.clone();
+        let saved_class = self.self_class.clone();
+        let saved_module = std::mem::replace(&mut self.module, module.clone());
+        self.helper_result = result_return;
+        self.helper_pair = result_return;
+        self.value_helper = matches!(returns, Returns::Value(_));
+        self.pending_class = None;
+        self.pending_null_fields = None;
+        self.inline_stack.push(guard);
+        super::methods::push_param_width_scope();
+        self.deferred = self.deferred.saturating_add(1);
+        self.indent = 0;
+        self.tail_target = None;
+        self.tail_return_exits = false;
+        self.self_class = Some(class.to_owned());
+        self.push_scope();
+        self.local_statics.push(HashMap::new());
+        self.constant_scopes.push(self.module_constants(&module));
+        let mut lua_params = Vec::new();
+        for ((_, ty), name) in params.iter().zip(names.iter()) {
+            let lua = self.bind_name(name);
+            self.push(name, type_hint(ty));
+            if let Some(width) = super::methods::shape_from_type(ty) {
+                super::methods::add_param_width(name, width);
+            }
+            lua_params.push(lua);
+        }
+        self.out
+            .push_str(&format!("function({})\n", lua_params.join(", ")));
+        self.indent = 1;
+        let result = match returns {
+            Returns::Unit => self.statement_block(&function.block),
+            Returns::Value(_) => self.block_inner(&function.block, true),
+            Returns::VecOps | Returns::Ops => Ok(()),
+        };
+        self.indent = 0;
+        self.line("end");
+        let text = std::mem::replace(&mut self.out, saved_out);
+        self.constant_scopes.pop();
+        self.local_statics.pop();
+        self.pop_scope();
+        self.module = saved_module;
+        self.self_class = saved_class;
+        self.indent = saved_indent;
+        self.tail_target = saved_target;
+        self.deferred = saved_deferred;
+        self.tail_return_exits = saved_tail_exits;
+        super::methods::pop_param_width_scope();
+        self.helper_result = saved_result;
+        self.helper_pair = saved_pair;
+        self.value_helper = saved_value_helper;
+        self.pending_class = saved_pending_class;
+        self.pending_null_fields = saved_pending_null;
+        self.inline_stack.pop();
+        result?;
+        let mut ty = match returns {
+            Returns::Value(ty) => ty,
+            Returns::VecOps | Returns::Ops | Returns::Unit => Ty::VALUE,
+        };
+        if let syn::ReturnType::Type(_, output) = &function.sig.output
+            && is_result(output)
+        {
+            ty.result = true;
+        }
+        Ok(Some((text, ty)))
+    }
+
     pub(super) fn path(
         &mut self,
         expr: &Expr,
@@ -1187,6 +1314,49 @@ impl<'a> Emitter<'a> {
         if bare_none || qualified_none {
             let ty = if self.strict() { Ty::ABSENT } else { Ty::NULL };
             return Ok(("nil".to_owned(), ty));
+        }
+        if let Some(segments) = path_segments(&path.path)
+            && segments.len() == 2
+        {
+            let class = if segments[0] == "Self" {
+                self.self_class.clone()
+            } else {
+                Some(segments[0].clone())
+            };
+            if let Some(class) = class {
+                let assoc = segments[1].clone();
+                if segments[0] == "Self" {
+                    let rewritten = vec![class.clone(), assoc.clone()];
+                    if let Some(variant) =
+                        self.program.enum_variant(&self.module, &rewritten)
+                    {
+                        return Ok((quote(&variant), Ty::STR));
+                    }
+                    if let Some(value) = self.program.associated_const(
+                        &self.module,
+                        &class,
+                        &assoc,
+                    ) {
+                        let value = value.clone();
+                        if let Some((text, ty)) = constant(&value) {
+                            return Ok((text, ty));
+                        }
+                        let text = self.static_value(&value)?;
+                        return Ok((text, Ty::VALUE));
+                    }
+                }
+                if let Some(found) =
+                    self.assoc_function_value(&class, &assoc)?
+                {
+                    return Ok(found);
+                }
+                if segments[0] == "Self" {
+                    return Err(Error::at(
+                        expr.span(),
+                        "unsupported path expression",
+                    ));
+                }
+            }
         }
         let Some(name) = path.path.get_ident() else {
             return Err(Error::at(expr.span(), "unsupported path expression"));

@@ -2828,3 +2828,101 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
         compile_strict_assets(_context, &[]).expect_err("context fn pointer");
     assert!(error.contains("unsupported path expression"), "{error}");
 }
+
+#[test]
+fn strict_self_assoc_paths_lower_in_the_source_frontend() {
+    let handler = r#"
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Kind {
+    Markdown,
+    Typst,
+    Plain,
+}
+
+impl Kind {
+    fn of(markdown: bool) -> Self {
+        if markdown {
+            Self::Markdown
+        } else {
+            Self::Plain
+        }
+    }
+}
+
+struct Widget;
+
+impl Widget {
+    const LIMIT: i64 = 3;
+    fn label() -> &'static str {
+        "w"
+    }
+    fn limit() -> i64 {
+        Self::LIMIT
+    }
+    fn via() -> &'static str {
+        let f = Self::label;
+        f()
+    }
+}
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let label = match Kind::of(true) {
+        Kind::Markdown => "m",
+        _ => "p",
+    };
+    Ok(vec![Op::log(format!(
+        "{}:{}:{}",
+        label,
+        Widget::limit(),
+        Widget::via()
+    ))])
+}
+"#;
+    let output = compile_strict_assets(handler, &[]).expect("Self assoc paths");
+    let parsed = crate::luau_ast::parse_script(&output, "generated.luau");
+    assert!(!parsed.opaque, "generated script did not parse:\n{output}");
+    assert!(output.contains("Markdown"), "{output}");
+    assert!(output.contains("noctalia.log"), "{output}");
+}
+
+#[test]
+fn strict_self_assoc_path_outside_an_impl_stays_rejected() {
+    let handler = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let _value = Self::Markdown;
+    Ok(vec![Op::log("x")])
+}
+"#;
+    let error =
+        compile_strict_assets(handler, &[]).expect_err("Self outside impl");
+    assert!(error.contains("unsupported path expression"), "{error}");
+}
+
+#[test]
+fn strict_self_assoc_result_fn_value_lowers() {
+    let handler = r#"
+struct Widget;
+
+impl Widget {
+    fn make() -> Result<i64, String> {
+        Ok(3)
+    }
+    fn via() -> i64 {
+        let f = Self::make;
+        match f() {
+            Ok(value) => value,
+            Err(_) => 0,
+        }
+    }
+}
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    Ok(vec![Op::log(format!("{}", Widget::via()))])
+}
+"#;
+    let output =
+        compile_strict_assets(handler, &[]).expect("Result assoc fn value");
+    let parsed = crate::luau_ast::parse_script(&output, "generated.luau");
+    assert!(!parsed.opaque, "generated script did not parse:\n{output}");
+    assert!(output.contains("noctalia.log"), "{output}");
+}

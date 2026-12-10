@@ -478,9 +478,21 @@ impl ItemIndex {
         self.valid(unit) && self.units[unit].imports.contains_key(name)
     }
     fn imports_std_env(&self, unit: usize, name: &str) -> bool {
+        self.imports_std_path(unit, name, &["std", "env"])
+    }
+    fn imports_std_path(
+        &self,
+        unit: usize,
+        name: &str,
+        expected: &[&str],
+    ) -> bool {
         self.valid(unit)
             && self.units[unit].imports.get(name).is_some_and(|target| {
-                target.len() == 2 && target[0] == "std" && target[1] == "env"
+                target.len() == expected.len()
+                    && target
+                        .iter()
+                        .zip(expected)
+                        .all(|(part, want)| part == want)
             })
     }
 
@@ -514,6 +526,27 @@ impl ItemIndex {
             }
         }
         false
+    }
+
+    /// Proven `io::Error` constructor shapes. `Some(true)` is the one
+    /// constructor the corpus uses, `Some(false)` is an `io::Error` shape
+    /// with no proof, and `None` is not an `io::Error` path at all.
+    fn io_error_ctor(&self, unit: usize, segments: &[String]) -> Option<bool> {
+        let shape = match segments {
+            [head, error, _] if error == "Error" => {
+                self.imports_std_path(unit, head, &["std", "io"])
+            }
+            [std, io, error, _]
+                if std == "std" && io == "io" && error == "Error" =>
+            {
+                true
+            }
+            [head, _] => {
+                self.imports_std_path(unit, head, &["std", "io", "Error"])
+            }
+            _ => false,
+        };
+        shape.then(|| segments.last().is_some_and(|last| last == "other"))
     }
 
     fn resolve_path(
@@ -1573,8 +1606,24 @@ impl VisitMut for Resolver<'_> {
             visit_mut::visit_expr_path_mut(self, node);
             return;
         }
-        if self.lookup(&first).is_some()
-            || EXTERNAL_ROOTS.contains(&first.as_str())
+        if self.lookup(&first).is_some() {
+            visit_mut::visit_expr_path_mut(self, node);
+            return;
+        }
+        if let Some(proven) = self.index.io_error_ctor(self.unit, &segments) {
+            if !proven && let Some(span) = first_span {
+                self.fail(
+                    span,
+                    format!(
+                        "unresolved name `{}` in typed frontend",
+                        segments.join("::")
+                    ),
+                );
+            }
+            visit_mut::visit_expr_path_mut(self, node);
+            return;
+        }
+        if EXTERNAL_ROOTS.contains(&first.as_str())
             || self.index.imports_std_env(self.unit, &first)
         {
             visit_mut::visit_expr_path_mut(self, node);
@@ -2140,6 +2189,31 @@ mod tests {
         report(
             "use std::env; fn run() { let _ = env::args().count(); let _ = env::args_os().count(); let _ = std::env::args().count(); } fn main() {}",
         );
+    }
+    #[test]
+    fn std_io_error_other_paths_resolve_in_unreachable_code() {
+        report(
+            "use std::io; fn run() -> io::Result<String> { Err(io::Error::other(\"boom\")) } fn main() {}",
+        );
+        report(
+            "fn run() -> std::io::Result<String> { Err(std::io::Error::other(\"boom\")) } fn main() {}",
+        );
+        report(
+            "use std::io::Error; fn run() -> std::io::Result<String> { Err(Error::other(\"boom\")) } fn main() {}",
+        );
+    }
+
+    #[test]
+    fn unproven_io_error_paths_fail_closed() {
+        for source in [
+            "use std::io; fn main() { let _ = io::Error::bogus(\"boom\"); }",
+            "fn main() { let _ = std::io::Error::bogus(\"boom\"); }",
+            "use std::io; fn main() { let _ = io::Error::new(io::ErrorKind::InvalidInput, \"boom\"); }",
+            "use std::io::Error; fn main() { let _ = Error::bogus(\"boom\"); }",
+        ] {
+            let error = resolve_error(source);
+            assert!(error.message.contains("Error::"), "{source}: {error:?}");
+        }
     }
     #[test]
     fn closures_keep_captured_and_parameter_bindings() {

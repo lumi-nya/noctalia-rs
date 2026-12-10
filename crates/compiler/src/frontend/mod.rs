@@ -380,6 +380,76 @@ mod tests {
             assert!(error.message.contains("args_os"), "{error:?}");
         }
     }
+    #[test]
+    fn typed_frontend_resolves_io_error_other_paths() {
+        for (imports, call, ret) in [
+            (
+                "use std::io;\n",
+                "io::Error::other(format!(\"boom {0}\", 1))",
+                "io::Result<String>",
+            ),
+            (
+                "",
+                "std::io::Error::other(\"boom\")",
+                "std::io::Result<String>",
+            ),
+            (
+                "use std::io::Error;\n",
+                "Error::other(\"boom\")",
+                "std::io::Result<String>",
+            ),
+        ] {
+            let text = source(&format!(
+                "{imports}fn fail() -> {ret} {{ Err({call}) }}\nfn handler(_ctx: &Context) -> Result<Vec<Op>> {{ Ok(vec![Op::log(\"ok\")]) }}"
+            ));
+            let compiled = compile_typed(&text, &options("handler"))
+                .expect("io::Error::other resolves");
+            assert!(compiled.source.contains("ok"), "{}", compiled.source);
+        }
+    }
+
+    #[test]
+    fn typed_frontend_rejects_unproven_io_error_paths() {
+        for (imports, call) in [
+            ("use std::io;\n", "io::Error::bogus(\"boom\")"),
+            ("", "std::io::Error::bogus(\"boom\")"),
+            (
+                "use std::io;\n",
+                "io::Error::new(io::ErrorKind::InvalidInput, \"boom\")",
+            ),
+        ] {
+            let text = source(&format!(
+                "{imports}fn fail() -> std::io::Result<String> {{ Err({call}) }}\nfn handler(_ctx: &Context) -> Result<Vec<Op>> {{ Ok(vec![Op::log(\"ok\")]) }}"
+            ));
+            let error = compile_typed(&text, &options("handler"))
+                .expect_err("unproven io path must stay rejected");
+            assert!(error.message.contains("io::Error"), "{error:?}");
+        }
+    }
+
+    #[test]
+    fn typed_frontend_lowers_self_variant_paths() {
+        let text = source(
+            "#[derive(Clone, Copy, Debug, Eq, PartialEq)] enum Kind { Markdown, Typst, Plain } impl Kind { fn of(ext: Option<&str>) -> Self { match ext { Some(value) if value == \"md\" => Self::Markdown, Some(value) if value == \"typ\" => Self::Typst, _ => Self::Plain } } } fn handler(_ctx: &Context) -> Result<Vec<Op>> { let label = match Kind::of(Some(\"md\")) { Kind::Markdown => \"m\", _ => \"p\" }; Ok(vec![Op::log(label)]) }",
+        );
+        let compiled = compile_typed(&text, &options("handler"))
+            .expect("Self variant paths compile");
+        assert!(compiled.source.contains("Markdown"), "{}", compiled.source);
+    }
+
+    #[test]
+    fn typed_frontend_lowers_self_assoc_fn_value() {
+        let text = source(
+            "struct Widget; impl Widget { fn label() -> &'static str { \"w\" } fn via() -> &'static str { let f = Self::label; f() } } fn handler(_ctx: &Context) -> Result<Vec<Op>> { Ok(vec![Op::log(Widget::via())]) }",
+        );
+        let compiled = compile_typed(&text, &options("handler"))
+            .expect("Self assoc fn value compiles");
+        assert!(
+            compiled.source.contains("noctalia.log"),
+            "{}",
+            compiled.source
+        );
+    }
 
     fn strip_binding_renames(luau: &str) -> String {
         let chars: Vec<char> = luau.chars().collect();
