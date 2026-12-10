@@ -127,15 +127,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 "#;
     let compiled = compile(
         &source(handler),
-        &strict_options(
-            "handler",
-            EntryKind::Service,
-            crate::StrictOptions {
-                config: "local CONFIG = {}\n",
-                translations: "local LANGUAGES = {}\nlocal TRANSLATIONS = {}\n",
-                assets: &[],
-            },
-        ),
+        &strict_options("handler", EntryKind::Service, default_strict(&[])),
     )
     .expect("strict compiles");
 
@@ -159,15 +151,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 "#;
     let compiled = compile(
         &source(handler),
-        &strict_options(
-            "handler",
-            EntryKind::Service,
-            crate::StrictOptions {
-                config: "local CONFIG = {}\n",
-                translations: "local LANGUAGES = {}\nlocal TRANSLATIONS = {}\n",
-                assets: &[],
-            },
-        ),
+        &strict_options("handler", EntryKind::Service, default_strict(&[])),
     )
     .expect("strict compiles");
 

@@ -124,21 +124,20 @@ fn field_read(field: &ConfigField) -> TokenStream2 {
         ConfigKind::Bool => quote! {
             #ident: ctx.config_bool(#key, #default)
         },
-        ConfigKind::I32 => quote! {
-            #ident: ctx.config_str(#key)
-                .and_then(|value| value.parse::<i32>().ok())
-                .unwrap_or(#default)
-        },
-        ConfigKind::U32 => quote! {
-            #ident: ctx.config_str(#key)
-                .and_then(|value| value.parse::<u32>().ok())
-                .unwrap_or(#default)
-        },
-        ConfigKind::F64 => quote! {
-            #ident: ctx.config_str(#key)
-                .and_then(|value| value.parse::<f64>().ok())
-                .unwrap_or(#default)
-        },
+        ConfigKind::I32 | ConfigKind::U32 | ConfigKind::F64 => {
+            let ty = match field.kind {
+                ConfigKind::I32 => quote!(i32),
+                ConfigKind::U32 => quote!(u32),
+                ConfigKind::F64 | ConfigKind::Str | ConfigKind::Bool => {
+                    quote!(f64)
+                }
+            };
+            quote! {
+                #ident: ctx.config_str(#key)
+                    .and_then(|value| value.parse::<#ty>().ok())
+                    .unwrap_or(#default)
+            }
+        }
     }
 }
 
@@ -169,19 +168,13 @@ fn literal(default: &ConfigLiteral) -> TokenStream2 {
 /// boundary. Inert: the build script reads the attribute from the source text.
 #[proc_macro_attribute]
 pub fn native(_attr: TokenStream, item: TokenStream) -> TokenStream {
-    unchanged(item)
+    item
 }
 
 /// Requires the function to compile to Luau, failing the build otherwise.
 /// Inert: the build script reads the attribute from the source text.
 #[proc_macro_attribute]
 pub fn luau(_attr: TokenStream, item: TokenStream) -> TokenStream {
-    unchanged(item)
-}
-
-/// Marker attributes must leave the item byte-for-byte identical: the build
-/// script parses the source text, not the expanded item.
-const fn unchanged(item: TokenStream) -> TokenStream {
     item
 }
 

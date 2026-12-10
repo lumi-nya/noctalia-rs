@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use noctalia_rs::Context;
 use noctalia_rs::compat::Parts;
-use noctalia_rs_compiler::strict::{MemberKind, groups};
+use noctalia_rs_compiler::strict::groups;
 use noctalia_rs_compiler::{
     EntryKind, NativeMode, Options, StrictOptions, compile,
 };
@@ -17,32 +17,47 @@ use serde_json::{Value, json};
 const CONFIG: &str = "local CONFIG = {}\n";
 const TRANSLATIONS: &str = "local LANGUAGES = {}\nlocal TRANSLATIONS = {}\n";
 
-fn strict_source(handler: &str, kind: EntryKind) -> String {
+fn contract_options<'a>(
+    kind: EntryKind,
+    strict: bool,
+    assets: &'a [(&'a str, u32)],
+) -> Options<'a> {
+    Options {
+        handler: "handler",
+        entry: "strict",
+        state_key: "strict.state",
+        kind,
+        strings: &[],
+        settings: &[],
+        module: "main",
+        modules: &[],
+        native: if strict {
+            NativeMode::Deny
+        } else {
+            NativeMode::Allow
+        },
+        strict: strict.then_some(StrictOptions {
+            config: CONFIG,
+            translations: TRANSLATIONS,
+            assets,
+        }),
+    }
+}
+
+fn compile_contract(
+    handler: &str,
+    kind: EntryKind,
+    strict: bool,
+) -> noctalia_rs_compiler::Compiled {
     let source = format!(
         "use noctalia_rs::{{Context, Op, Result}};\nuse serde_json::{{Value, json}};\n\n{handler}\n"
     );
     let assets: Vec<(&str, u32)> = Vec::new();
-    compile(
-        &source,
-        &Options {
-            handler: "handler",
-            entry: "strict",
-            state_key: "strict.state",
-            kind,
-            strings: &[],
-            settings: &[],
-            module: "main",
-            modules: &[],
-            native: NativeMode::Deny,
-            strict: Some(StrictOptions {
-                config: CONFIG,
-                translations: TRANSLATIONS,
-                assets: &assets,
-            }),
-        },
-    )
-    .expect("compile")
-    .source
+    compile(&source, &contract_options(kind, strict, &assets)).expect("compile")
+}
+
+fn strict_source(handler: &str, kind: EntryKind) -> String {
+    compile_contract(handler, kind, true).source
 }
 
 fn assert_strict_contract(source: &str) {
@@ -250,7 +265,7 @@ fn strict_api_table_matches_the_plugin_api() {
     for member in noctalia_rs::api::members() {
         expected.insert(
             (member.root.to_owned(), member.name.to_owned()),
-            kind_name(member.kind),
+            kind_label(member.kind),
         );
     }
     let mut actual = std::collections::BTreeMap::new();
@@ -258,35 +273,15 @@ fn strict_api_table_matches_the_plugin_api() {
         for (name, kind) in members {
             actual.insert(
                 (root.to_owned(), (*name).to_owned()),
-                strict_kind(*kind),
+                kind_label(*kind),
             );
         }
     }
     assert_eq!(actual, expected);
 }
 
-fn kind_name(kind: noctalia_rs::api::MemberKind) -> &'static str {
-    match kind {
-        noctalia_rs::api::MemberKind::Void => "void",
-        noctalia_rs::api::MemberKind::Bool => "bool",
-        noctalia_rs::api::MemberKind::Value => "value",
-        noctalia_rs::api::MemberKind::Pair => "pair",
-        noctalia_rs::api::MemberKind::Handler => "handler",
-        noctalia_rs::api::MemberKind::Namespace => "namespace",
-        noctalia_rs::api::MemberKind::Node => "node",
-    }
-}
-
-fn strict_kind(kind: MemberKind) -> &'static str {
-    match kind {
-        MemberKind::Void => "void",
-        MemberKind::Bool => "bool",
-        MemberKind::Value => "value",
-        MemberKind::Pair => "pair",
-        MemberKind::Handler => "handler",
-        MemberKind::Namespace => "namespace",
-        MemberKind::Node => "node",
-    }
+fn kind_label(kind: impl std::fmt::Debug) -> String {
+    format!("{kind:?}").to_lowercase()
 }
 
 const CROSS: &str = r#"
@@ -322,34 +317,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 "#;
 
 fn compile_mode(handler: &str, strict: bool) -> String {
-    let source = format!(
-        "use noctalia_rs::{{Context, Op, Result}};\nuse serde_json::{{Value, json}};\n\n{handler}\n"
-    );
-    let assets: Vec<(&str, u32)> = Vec::new();
-    let compiled = compile(
-        &source,
-        &Options {
-            handler: "handler",
-            entry: "strict",
-            state_key: "strict.state",
-            kind: EntryKind::Widget,
-            strings: &[],
-            settings: &[],
-            module: "main",
-            modules: &[],
-            native: if strict {
-                NativeMode::Deny
-            } else {
-                NativeMode::Allow
-            },
-            strict: strict.then_some(StrictOptions {
-                config: CONFIG,
-                translations: TRANSLATIONS,
-                assets: &assets,
-            }),
-        },
-    )
-    .expect("compile");
+    let compiled = compile_contract(handler, EntryKind::Widget, strict);
     assert!(
         compiled.native.is_empty(),
         "the cross-mode fixture must compile without the helper"
@@ -357,11 +325,35 @@ fn compile_mode(handler: &str, strict: bool) -> String {
     compiled.source
 }
 
+fn compile_config_handler(source: &str, keys: &[&str], config: &str) -> String {
+    let assets: Vec<(&str, u32)> = Vec::new();
+    compile(
+        source,
+        &Options {
+            handler: "handler",
+            entry: "strict",
+            state_key: "strict.state",
+            kind: EntryKind::Widget,
+            strings: keys,
+            settings: keys,
+            module: "main",
+            modules: &[],
+            native: NativeMode::Deny,
+            strict: Some(StrictOptions {
+                config,
+                translations: TRANSLATIONS,
+                assets: &assets,
+            }),
+        },
+    )
+    .expect("compile")
+    .source
+}
+
 #[test]
 fn strict_and_auto_dispatch_the_same_ops() {
     let auto = compile_mode(CROSS, false);
     let strict = compile_mode(CROSS, true);
-    println!("{strict}");
     let auto_ops = normalized(&render_ops(&auto, false));
     let strict_ops = normalized(&render_ops(&strict, true));
     assert_eq!(strict_ops, auto_ops);
@@ -474,29 +466,11 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 "#;
     let source =
         format!("use noctalia_rs::{{Context, Op, Result}};\n{handler}\n");
-    let assets = Vec::new();
-    let keys = ["message"];
-    let compiled = compile(
+    let compiled = compile_config_handler(
         &source,
-        &Options {
-            handler: "handler",
-            entry: "strict",
-            state_key: "strict.state",
-            kind: EntryKind::Widget,
-            strings: &keys,
-            settings: &keys,
-            module: "main",
-            modules: &[],
-            native: NativeMode::Deny,
-            strict: Some(StrictOptions {
-                config: "local CONFIG = { [\"message\"] = noctalia.getConfig(\"message\") }\n",
-                translations: TRANSLATIONS,
-                assets: &assets,
-            }),
-        },
-        )
-        .expect("compile refresh")
-        .source;
+        &["message"],
+        "local CONFIG = { [\"message\"] = noctalia.getConfig(\"message\") }\n",
+    );
 
     let dispatch = |event: &str, message: &str| {
         let mut ctx = context(event, json!({}));
@@ -537,29 +511,11 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 "#;
     let source =
         format!("use noctalia_rs::{{Context, Op, Result}};\n{handler}\n");
-    let assets = Vec::new();
-    let keys = ["message"];
-    let compiled = compile(
+    let compiled = compile_config_handler(
         &source,
-        &Options {
-            handler: "handler",
-            entry: "strict",
-            state_key: "strict.state",
-            kind: EntryKind::Widget,
-            strings: &keys,
-            settings: &keys,
-            module: "main",
-            modules: &[],
-            native: NativeMode::Deny,
-            strict: Some(StrictOptions {
-                config: "local CONFIG = { [\"message\"] = noctalia.getConfig(\"message\") }\n",
-                translations: TRANSLATIONS,
-                assets: &assets,
-            }),
-        },
-    )
-    .expect("compile render-only handler")
-    .source;
+        &["message"],
+        "local CONFIG = { [\"message\"] = noctalia.getConfig(\"message\") }\n",
+    );
     assert!(!compiled.contains("body_events"), "{compiled}");
 
     let log = |event: &str, message: &str| {
@@ -593,29 +549,11 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 "#;
     let source =
         format!("use noctalia_rs::{{Context, Op, Result}};\n{handler}\n");
-    let assets = Vec::new();
-    let keys = ["message"];
-    let compiled = compile(
+    let compiled = compile_config_handler(
         &source,
-        &Options {
-            handler: "handler",
-            entry: "strict",
-            state_key: "strict.state",
-            kind: EntryKind::Widget,
-            strings: &keys,
-            settings: &keys,
-            module: "main",
-            modules: &[],
-            native: NativeMode::Deny,
-            strict: Some(StrictOptions {
-                config: "local CONFIG = { [\"message\"] = noctalia.getConfig(\"message\") }\n",
-                translations: TRANSLATIONS,
-                assets: &assets,
-            }),
-        },
-    )
-    .expect("compile undeclared key")
-    .source;
+        &["message"],
+        "local CONFIG = { [\"message\"] = noctalia.getConfig(\"message\") }\n",
+    );
 
     let mut ctx = context("render", json!({}));
     ctx.config = json!({ "message": "declared", "external": "host" });
@@ -656,29 +594,11 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 "#;
     let source =
         format!("use noctalia_rs::{{Context, Op, Result}};\n{handler}\n");
-    let assets = Vec::new();
-    let keys = ["repeat", "count"];
-    let compiled = compile(
+    let compiled = compile_config_handler(
         &source,
-        &Options {
-            handler: "handler",
-            entry: "strict",
-            state_key: "strict.state",
-            kind: EntryKind::Widget,
-            strings: &keys,
-            settings: &keys,
-            module: "main",
-            modules: &[],
-            native: NativeMode::Deny,
-            strict: Some(StrictOptions {
-                config: "local CONFIG = { [\"repeat\"] = \"host\", [\"count\"] = 7 }\n",
-                translations: TRANSLATIONS,
-                assets: &assets,
-            }),
-        },
-    )
-    .expect("compile struct update")
-    .source;
+        &["repeat", "count"],
+        "local CONFIG = { [\"repeat\"] = \"host\", [\"count\"] = 7 }\n",
+    );
 
     assert!(!compiled.contains(".[\"repeat\"]"), "{compiled}");
     let messages = ops(&compiled, "render", json!({}));
@@ -710,29 +630,8 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     let run = |config: &'static str| {
         let source =
             format!("use noctalia_rs::{{Context, Op, Result}};\n{handler}\n");
-        let assets = Vec::new();
-        let keys = ["message", "count"];
-        let compiled = compile(
-            &source,
-            &Options {
-                handler: "handler",
-                entry: "strict",
-                state_key: "strict.state",
-                kind: EntryKind::Widget,
-                strings: &keys,
-                settings: &keys,
-                module: "main",
-                modules: &[],
-                native: NativeMode::Deny,
-                strict: Some(StrictOptions {
-                    config,
-                    translations: TRANSLATIONS,
-                    assets: &assets,
-                }),
-            },
-        )
-        .expect("compile scalars")
-        .source;
+        let compiled =
+            compile_config_handler(&source, &["message", "count"], config);
         let messages = ops(&compiled, "render", json!({}));
         let log = messages
             .iter()
@@ -773,29 +672,11 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 "#;
     let source =
         format!("use noctalia_rs::{{Context, Op, Result}};\n{handler}\n");
-    let assets = Vec::new();
-    let keys = ["repeat"];
-    let compiled = compile(
+    let compiled = compile_config_handler(
         &source,
-        &Options {
-            handler: "handler",
-            entry: "strict",
-            state_key: "strict.state",
-            kind: EntryKind::Widget,
-            strings: &keys,
-            settings: &keys,
-            module: "main",
-            modules: &[],
-            native: NativeMode::Deny,
-            strict: Some(StrictOptions {
-                config: "local CONFIG = { [\"repeat\"] = \"from host\" }\n",
-                translations: TRANSLATIONS,
-                assets: &assets,
-            }),
-        },
-    )
-    .expect("compile keyword field")
-    .source;
+        &["repeat"],
+        "local CONFIG = { [\"repeat\"] = \"from host\" }\n",
+    );
 
     let messages = ops(&compiled, "render", json!({}));
     let log = messages
@@ -827,29 +708,11 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     let compile_typed = |config: &'static str| {
         let source =
             format!("use noctalia_rs::{{Context, Op, Result}};\n{handler}\n");
-        let assets = Vec::new();
-        let keys = ["message", "enabled", "count"];
-        compile(
+        compile_config_handler(
             &source,
-            &Options {
-                handler: "handler",
-                entry: "strict",
-                state_key: "strict.state",
-                kind: EntryKind::Widget,
-                strings: &keys,
-                settings: &keys,
-                module: "main",
-                modules: &[],
-                native: NativeMode::Deny,
-                strict: Some(StrictOptions {
-                    config,
-                    translations: TRANSLATIONS,
-                    assets: &assets,
-                }),
-            },
+            &["message", "enabled", "count"],
+            config,
         )
-        .expect("compile typed config")
-        .source
     };
 
     let populated = compile_typed(
@@ -1549,23 +1412,9 @@ fn compile_auto(handler: &str) -> Result<String, String> {
     let source = format!(
         "use noctalia_rs::{{Context, Op, Result}};\nuse serde_json::{{Value, json}};\n\n{handler}\n"
     );
-    compile(
-        &source,
-        &Options {
-            handler: "handler",
-            entry: "strict",
-            state_key: "strict.state",
-            kind: EntryKind::Widget,
-            strings: &[],
-            settings: &[],
-            module: "main",
-            modules: &[],
-            native: NativeMode::Allow,
-            strict: None,
-        },
-    )
-    .map(|compiled| compiled.source)
-    .map_err(|error| error.render("strict.rs"))
+    compile(&source, &contract_options(EntryKind::Widget, false, &[]))
+        .map(|compiled| compiled.source)
+        .map_err(|error| error.render("strict.rs"))
 }
 
 #[test]

@@ -49,25 +49,6 @@ pub(crate) type Classified = (Vec<(String, Finding)>, Vec<Boundary>);
 pub(crate) fn classify_call(segments: &[String]) -> Effect {
     let path = segments.join("::");
     match path.as_str() {
-        "std::fs::read_to_string" | "std::fs::read" => {
-            return Effect::Api57("noctalia", "readFile");
-        }
-        "std::fs::write" => return Effect::Api57("noctalia", "writeFile"),
-        "std::fs::create_dir_all" => {
-            return Effect::Api57("noctalia", "mkdirAll");
-        }
-        "std::fs::remove_file" => {
-            return Effect::Api57("noctalia", "removeFile");
-        }
-        "std::fs::rename" => return Effect::Api57("noctalia", "renameFile"),
-        "std::fs::read_dir" => return Effect::Api57("noctalia", "listDir"),
-        "std::fs::metadata" => return Effect::Api57("noctalia", "fileInfo"),
-        "std::env::var" | "std::env::var_os" => {
-            return Effect::Api57("noctalia", "getenv");
-        }
-        "std::time::SystemTime::now" => {
-            return Effect::Api57("noctalia", "nowMs");
-        }
         "serde_json::from_str" => {
             return Effect::Api57("noctalia.json", "decode");
         }
@@ -76,16 +57,6 @@ pub(crate) fn classify_call(segments: &[String]) -> Effect {
         }
         "serde_json::to_string_pretty" => {
             return Effect::Native("API 57 has no pretty JSON encoder");
-        }
-        "std::env::temp_dir" => {
-            return Effect::Native(
-                "scratch space belongs in pluginDataDir, not temp_dir",
-            );
-        }
-        "std::env::split_paths" => {
-            return Effect::Native(
-                "command lookup has the commandExists member, not split_paths",
-            );
         }
         _ => {}
     }
@@ -152,21 +123,6 @@ pub(crate) fn classify_call(segments: &[String]) -> Effect {
     let root = segments.first().map(String::as_str).unwrap_or_default();
     match root {
         "std" | "core" => match segments.get(1).map(String::as_str) {
-            Some("thread") => {
-                return Effect::Native("threads have no API 57 member");
-            }
-            Some("net") => {
-                return Effect::Native("sockets have no API 57 member");
-            }
-            Some("process") => {
-                return Effect::Native("process control has no API 57 member");
-            }
-            Some("io") => {
-                return Effect::Native("blocking IO has no API 57 member");
-            }
-            Some("ptr") => {
-                return Effect::Native("raw pointers have no Luau value");
-            }
             Some("fs") => {
                 return Effect::Native(
                     "the host exposes readFile, writeFile, mkdirAll, removeFile, renameFile, fileExists, fileInfo and listDir",

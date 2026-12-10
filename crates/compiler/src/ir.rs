@@ -808,22 +808,20 @@ impl<'a> Lowerer<'a> {
                 if segments.len() == 1
                     && let Some(binding) = self.lookup(&segments[0], scope)
                 {
-                    return Ok(Expr {
-                        kind: ExprKind::Binding(binding.clone()),
-                        ty: binding.ty,
-                        effects: Effects::pure(),
+                    return Ok(node(
+                        ExprKind::Binding(binding.clone()),
+                        binding.ty,
+                        Effects::pure(),
                         span,
-                    });
+                    ));
                 }
                 let name = segments.join("::");
-                Ok(Expr {
-                    kind: ExprKind::Path(name.clone()),
-                    ty: Ty::from_name(
-                        segments.last().map_or("", String::as_str),
-                    ),
-                    effects: Effects::pure(),
+                Ok(node(
+                    ExprKind::Path(name.clone()),
+                    Ty::from_name(segments.last().map_or("", String::as_str)),
+                    Effects::pure(),
                     span,
-                })
+                ))
             }
             syn::Expr::Binary(binary) => {
                 let left = self.expr(&binary.left, scope)?;
@@ -842,8 +840,8 @@ impl<'a> Lowerer<'a> {
                     _ => left.ty.clone().numeric(right.ty.clone(), &span)?,
                 };
                 let effects = left.effects.union(&right.effects);
-                Ok(Expr {
-                    kind: ExprKind::Binary {
+                Ok(node(
+                    ExprKind::Binary {
                         op,
                         left: Box::new(left),
                         right: Box::new(right),
@@ -851,7 +849,7 @@ impl<'a> Lowerer<'a> {
                     ty,
                     effects,
                     span,
-                })
+                ))
             }
             syn::Expr::Unary(unary) => {
                 let op = match unary.op {
@@ -876,15 +874,15 @@ impl<'a> Lowerer<'a> {
                         && kind.signed
                         && kind.fits_magnitude(digits)
                     {
-                        Expr {
-                            kind: ExprKind::Literal(Literal::Int {
+                        node(
+                            ExprKind::Literal(Literal::Int {
                                 text: digits.to_owned(),
                                 ty: kind,
                             }),
-                            ty: Ty::Int(kind),
-                            effects: Effects::pure(),
-                            span: self.span(literal.span()),
-                        }
+                            Ty::Int(kind),
+                            Effects::pure(),
+                            self.span(literal.span()),
+                        )
                     } else {
                         self.expr(&unary.expr, scope)?
                     }
@@ -913,42 +911,42 @@ impl<'a> Lowerer<'a> {
                     UnaryOp::Ref => Ty::Dynamic,
                 };
                 let effects = operand.effects.clone();
-                Ok(Expr {
-                    kind: ExprKind::Unary {
+                Ok(node(
+                    ExprKind::Unary {
                         op,
                         operand: Box::new(operand),
                     },
                     ty,
                     effects,
                     span,
-                })
+                ))
             }
             syn::Expr::Reference(reference) => {
                 let operand = self.expr(&reference.expr, scope)?;
-                Ok(Expr {
-                    kind: ExprKind::Unary {
+                Ok(node(
+                    ExprKind::Unary {
                         op: UnaryOp::Ref,
                         operand: Box::new(operand.clone()),
                     },
-                    ty: Ty::Optional(Box::new(operand.ty)),
-                    effects: operand.effects,
+                    Ty::Optional(Box::new(operand.ty)),
+                    operand.effects,
                     span,
-                })
+                ))
             }
             syn::Expr::Paren(paren) => self.expr(&paren.expr, scope),
             syn::Expr::Group(group) => self.expr(&group.expr, scope),
             syn::Expr::Cast(cast) => {
                 let operand = self.expr(&cast.expr, scope)?;
                 let target = Ty::of_type(&cast.ty);
-                Ok(Expr {
-                    kind: ExprKind::Cast {
+                Ok(node(
+                    ExprKind::Cast {
                         value: Box::new(pure(operand.clone())),
                         target: Box::new(target.clone()),
                     },
-                    ty: target,
-                    effects: operand.effects,
+                    target,
+                    operand.effects,
                     span,
-                })
+                ))
             }
             syn::Expr::Field(field) => {
                 let base = self.expr(&field.base, scope)?;
@@ -957,29 +955,29 @@ impl<'a> Lowerer<'a> {
                     syn::Member::Unnamed(index) => index.index.to_string(),
                 };
                 let effects = base.effects.clone();
-                Ok(Expr {
-                    kind: ExprKind::Field {
+                Ok(node(
+                    ExprKind::Field {
                         base: Box::new(base),
                         name,
                     },
-                    ty: Ty::Dynamic,
+                    Ty::Dynamic,
                     effects,
                     span,
-                })
+                ))
             }
             syn::Expr::Index(index) => {
                 let base = self.expr(&index.expr, scope)?;
                 let key = self.expr(&index.index, scope)?;
                 let effects = base.effects.union(&key.effects);
-                Ok(Expr {
-                    kind: ExprKind::Index {
+                Ok(node(
+                    ExprKind::Index {
                         base: Box::new(base),
                         index: Box::new(key),
                     },
-                    ty: Ty::Dynamic,
+                    Ty::Dynamic,
                     effects,
                     span,
-                })
+                ))
             }
             syn::Expr::Array(array) => {
                 let mut elements = Vec::new();
@@ -1000,26 +998,21 @@ impl<'a> Lowerer<'a> {
                     .map_or(Ty::Array(Box::new(Ty::Dynamic)), |value| {
                         Ty::Array(Box::new(value.ty.clone()))
                     });
-                Ok(Expr {
-                    kind: ExprKind::Array(elements),
-                    ty,
-                    effects,
-                    span,
-                })
+                Ok(node(ExprKind::Array(elements), ty, effects, span))
             }
             syn::Expr::Repeat(repeat) => {
                 let value = self.expr(&repeat.expr, scope)?;
                 let length = self.expr(&repeat.len, scope)?;
                 let effects = value.effects.union(&length.effects);
-                Ok(Expr {
-                    kind: ExprKind::Repeat {
+                Ok(node(
+                    ExprKind::Repeat {
                         value: Box::new(pure(value.clone())),
                         length: Box::new(pure(length)),
                     },
-                    ty: Ty::Array(Box::new(value.ty)),
+                    Ty::Array(Box::new(value.ty)),
                     effects,
                     span,
-                })
+                ))
             }
             syn::Expr::Tuple(tuple) => {
                 let mut values = Vec::new();
@@ -1038,12 +1031,7 @@ impl<'a> Lowerer<'a> {
                 let ty = Ty::Tuple(
                     values.iter().map(|value| value.ty.clone()).collect(),
                 );
-                Ok(Expr {
-                    kind: ExprKind::Tuple(values),
-                    ty,
-                    effects,
-                    span,
-                })
+                Ok(node(ExprKind::Tuple(values), ty, effects, span))
             }
             syn::Expr::Struct(structure) => {
                 let mut fields = Vec::new();
@@ -1061,9 +1049,9 @@ impl<'a> Lowerer<'a> {
                     effects = effects.union(&value.effects);
                     fields.push((member_name(&field.member), pure(value)));
                 }
-                Ok(Expr {
-                    kind: ExprKind::Table(fields),
-                    ty: Ty::from_name(
+                Ok(node(
+                    ExprKind::Table(fields),
+                    Ty::from_name(
                         &structure
                             .path
                             .segments
@@ -1074,7 +1062,7 @@ impl<'a> Lowerer<'a> {
                     ),
                     effects,
                     span,
-                })
+                ))
             }
             syn::Expr::Macro(mac) => self.macro_expr(mac, &span),
             syn::Expr::Call(call) => self.call(call, scope, &span),
@@ -1122,25 +1110,20 @@ impl<'a> Lowerer<'a> {
                     }
                     None => None,
                 };
-                Ok(Expr {
-                    kind: ExprKind::If {
+                Ok(node(
+                    ExprKind::If {
                         branches,
                         otherwise,
                     },
-                    ty: Ty::Dynamic,
+                    Ty::Dynamic,
                     effects,
                     span,
-                })
+                ))
             }
             syn::Expr::Block(block) => {
                 let lowered = self.block(&block.block, scope)?;
                 let effects = lowered.effects.clone();
-                Ok(Expr {
-                    kind: ExprKind::Block(lowered),
-                    ty: Ty::Dynamic,
-                    effects,
-                    span,
-                })
+                Ok(node(ExprKind::Block(lowered), Ty::Dynamic, effects, span))
             }
             syn::Expr::Return(return_expr) => {
                 let value = return_expr
@@ -1151,8 +1134,8 @@ impl<'a> Lowerer<'a> {
                 let effects = value
                     .as_ref()
                     .map_or_else(Effects::pure, |value| value.effects.clone());
-                Ok(Expr {
-                    kind: ExprKind::Block(Block {
+                Ok(node(
+                    ExprKind::Block(Block {
                         stmts: vec![Stmt {
                             kind: StmtKind::Return(value.map(pure)),
                             effects: Effects::pure(),
@@ -1161,10 +1144,10 @@ impl<'a> Lowerer<'a> {
                         effects: Effects::pure(),
                         span: span.clone(),
                     }),
-                    ty: Ty::Unit,
+                    Ty::Unit,
                     effects,
                     span,
-                })
+                ))
             }
             syn::Expr::Try(_) => Err(error(
                 &span,
@@ -1176,15 +1159,15 @@ impl<'a> Lowerer<'a> {
                 effects.insert(Effect::Native {
                     reason: "`await` needs a native async runtime".to_owned(),
                 });
-                Ok(Expr {
-                    kind: ExprKind::Unary {
+                Ok(node(
+                    ExprKind::Unary {
                         op: UnaryOp::Deref,
                         operand: Box::new(value),
                     },
-                    ty: Ty::Dynamic,
+                    Ty::Dynamic,
                     effects,
                     span,
-                })
+                ))
             }
             syn::Expr::Unsafe(unsafe_expr) => {
                 let lowered = self.block(&unsafe_expr.block, scope)?;
@@ -1192,12 +1175,7 @@ impl<'a> Lowerer<'a> {
                 effects.insert(Effect::Native {
                     reason: "unsafe block has no Luau semantics".to_owned(),
                 });
-                Ok(Expr {
-                    kind: ExprKind::Block(lowered),
-                    ty: Ty::Dynamic,
-                    effects,
-                    span,
-                })
+                Ok(node(ExprKind::Block(lowered), Ty::Dynamic, effects, span))
             }
             syn::Expr::Closure(closure) => {
                 scope.push(HashMap::new());
@@ -1226,12 +1204,7 @@ impl<'a> Lowerer<'a> {
                 };
                 scope.pop();
                 let effects = body.effects.clone();
-                Ok(Expr {
-                    kind: ExprKind::Block(body),
-                    ty: Ty::Dynamic,
-                    effects,
-                    span,
-                })
+                Ok(node(ExprKind::Block(body), Ty::Dynamic, effects, span))
             }
             syn::Expr::Range(range) => {
                 let start =
@@ -1247,14 +1220,14 @@ impl<'a> Lowerer<'a> {
                 if let Some(value) = &end {
                     effects = effects.union(&value.effects);
                 }
-                Ok(Expr {
-                    kind: ExprKind::Tuple(
+                Ok(node(
+                    ExprKind::Tuple(
                         start.into_iter().chain(end).map(pure).collect(),
                     ),
-                    ty: Ty::Dynamic,
+                    Ty::Dynamic,
                     effects,
                     span,
-                })
+                ))
             }
             syn::Expr::Assign(assign) => {
                 let target = self.expr(&assign.left, scope)?;
@@ -1266,8 +1239,8 @@ impl<'a> Lowerer<'a> {
                     ));
                 }
                 let effects = target.effects.union(&value.effects);
-                Ok(Expr {
-                    kind: ExprKind::Block(Block {
+                Ok(node(
+                    ExprKind::Block(Block {
                         stmts: vec![Stmt {
                             kind: StmtKind::Assign {
                                 target: pure(target),
@@ -1279,10 +1252,10 @@ impl<'a> Lowerer<'a> {
                         effects: Effects::pure(),
                         span: span.clone(),
                     }),
-                    ty: Ty::Unit,
+                    Ty::Unit,
                     effects,
                     span,
-                })
+                ))
             }
             _ => Err(error(&span, "expression is not proven by the typed IR")),
         }
@@ -1344,12 +1317,12 @@ impl<'a> Lowerer<'a> {
                 ));
             }
         };
-        Ok(Expr {
-            kind: ExprKind::Literal(value),
+        Ok(node(
+            ExprKind::Literal(value),
             ty,
-            effects: Effects::pure(),
-            span: span.clone(),
-        })
+            Effects::pure(),
+            span.clone(),
+        ))
     }
 
     fn macro_expr(
@@ -1366,12 +1339,12 @@ impl<'a> Lowerer<'a> {
             .to_owned();
         let tokens = mac.mac.tokens.to_string();
         if name == "json" && tokens.trim() == "null" {
-            return Ok(Expr {
-                kind: ExprKind::Literal(Literal::Null),
-                ty: Ty::Null,
-                effects: Effects::pure(),
-                span: span.clone(),
-            });
+            return Ok(node(
+                ExprKind::Literal(Literal::Null),
+                Ty::Null,
+                Effects::pure(),
+                span.clone(),
+            ));
         }
         if name == "json" && contains_null(mac.mac.tokens.clone()) {
             return Err(error(
@@ -1383,17 +1356,17 @@ impl<'a> Lowerer<'a> {
             "json" | "vec" | "json_node" => AllocKind::Table,
             "format" => AllocKind::Str,
             "panic" | "todo" | "unimplemented" => {
-                return Ok(Expr {
-                    kind: ExprKind::Macro {
+                return Ok(node(
+                    ExprKind::Macro {
                         name: name.clone(),
                         tokens,
                     },
-                    ty: Ty::Unit,
-                    effects: Effects::one(Effect::Native {
+                    Ty::Unit,
+                    Effects::one(Effect::Native {
                         reason: format!("panic macro `{name}`"),
                     }),
-                    span: span.clone(),
-                });
+                    span.clone(),
+                ));
             }
             _ => {
                 return Err(error(
@@ -1407,12 +1380,12 @@ impl<'a> Lowerer<'a> {
             "format" | "json_node" => Ty::Str,
             _ => Ty::Value,
         };
-        Ok(Expr {
-            kind: ExprKind::Macro { name, tokens },
+        Ok(node(
+            ExprKind::Macro { name, tokens },
             ty,
-            effects: Effects::one(Effect::Allocate { kind }),
-            span: span.clone(),
-        })
+            Effects::one(Effect::Allocate { kind }),
+            span.clone(),
+        ))
     }
 
     fn call(
@@ -1429,12 +1402,12 @@ impl<'a> Lowerer<'a> {
                 if segments.len() == 1
                     && let Some(binding) = self.lookup(&segments[0], scope)
                 {
-                    let value = Expr {
-                        kind: ExprKind::Binding(binding.clone()),
-                        ty: binding.ty,
-                        effects: Effects::pure(),
-                        span: self.span(path.span()),
-                    };
+                    let value = node(
+                        ExprKind::Binding(binding.clone()),
+                        binding.ty,
+                        Effects::pure(),
+                        self.span(path.span()),
+                    );
                     let ty = value.ty.clone();
                     (CallTarget::Expr(Box::new(value)), Some(ty))
                 } else {
@@ -1476,12 +1449,12 @@ impl<'a> Lowerer<'a> {
             args.push(value);
         }
         let ty = self.call_type(&target, &args, span)?;
-        Ok(Expr {
-            kind: ExprKind::Call { target, args },
+        Ok(node(
+            ExprKind::Call { target, args },
             ty,
             effects,
-            span: span.clone(),
-        })
+            span.clone(),
+        ))
     }
 
     fn method_call(
@@ -1507,15 +1480,15 @@ impl<'a> Lowerer<'a> {
             span,
         )?);
         let ty = self.method_type(&name)?;
-        Ok(Expr {
-            kind: ExprKind::Call {
+        Ok(node(
+            ExprKind::Call {
                 target: CallTarget::Method(name),
                 args: values,
             },
             ty,
             effects,
-            span: span.clone(),
-        })
+            span.clone(),
+        ))
     }
 
     fn classify_path(
@@ -1717,6 +1690,16 @@ impl<'a> Lowerer<'a> {
             return Ok(Ty::Dynamic);
         }
         Ok(Ty::Dynamic)
+    }
+}
+
+/// Builds one IR node. Every constructor site sets the same four fields.
+fn node(kind: ExprKind, ty: Ty, effects: Effects, span: Span) -> Expr {
+    Expr {
+        kind,
+        ty,
+        effects,
+        span,
     }
 }
 

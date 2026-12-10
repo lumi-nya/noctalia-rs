@@ -187,9 +187,7 @@ impl Context {
         path: &[&str],
         args: Vec<Value>,
     ) -> Option<Value> {
-        let mut response = self.query_response(root, path, args)?;
-        let value = response.as_object_mut()?.remove("value")?;
-        (!value.is_null()).then_some(value)
+        self.query_pair(root, path, args).0
     }
 
     /// Returns a host query's `(value, error)` pair.
@@ -229,14 +227,18 @@ impl Context {
         path: &[&str],
         args: Vec<Value>,
     ) -> bool {
-        self.query_response(root, path, args)
-            .and_then(|mut response| {
-                response
-                    .as_object_mut()?
-                    .remove("value")
-                    .and_then(|value| value.as_bool())
-            })
+        self.query_pair(root, path, args)
+            .0
+            .and_then(|value| value.as_bool())
             .unwrap_or(false)
+    }
+
+    fn host_pair(
+        &self,
+        name: &str,
+        args: Vec<Value>,
+    ) -> (Option<Value>, Option<String>) {
+        self.query_pair("noctalia", &[name], args)
     }
 
     #[inline]
@@ -676,12 +678,7 @@ impl Context {
     /// return shape.
     #[must_use]
     pub fn plugin_data_dir_result(&self) -> (Option<PathBuf>, Option<String>) {
-        let (value, error) =
-            self.query_pair("noctalia", &["pluginDataDir"], Vec::new());
-        (
-            value.as_ref().and_then(Value::as_str).map(PathBuf::from),
-            error,
-        )
+        pair_path(self.host_pair("pluginDataDir", Vec::new()))
     }
 
     /// Queries the host's plugin directory with a nil-preserving value.
@@ -864,14 +861,8 @@ impl Context {
         &self,
         path: &str,
     ) -> (Option<String>, Option<String>) {
-        let (value, error) = self.query_pair(
-            "noctalia",
-            &["readFile"],
-            vec![Value::String(path.to_owned())],
-        );
-        (
-            value.as_ref().and_then(Value::as_str).map(str::to_owned),
-            error,
+        pair_string(
+            self.host_pair("readFile", vec![Value::String(path.to_owned())]),
         )
     }
 
@@ -881,11 +872,8 @@ impl Context {
         &self,
         path: &str,
     ) -> (Option<ByteBuf>, Option<String>) {
-        let (value, error) = self.query_pair(
-            "noctalia",
-            &["readFile"],
-            vec![Value::String(path.to_owned())],
-        );
+        let (value, error) =
+            self.host_pair("readFile", vec![Value::String(path.to_owned())]);
         (
             value
                 .as_ref()
@@ -901,18 +889,13 @@ impl Context {
         path: &str,
         contents: &str,
     ) -> (bool, Option<String>) {
-        let (value, error) = self.query_pair(
-            "noctalia",
-            &["writeFile"],
+        pair_bool(self.host_pair(
+            "writeFile",
             vec![
                 Value::String(path.to_owned()),
                 Value::String(contents.to_owned()),
             ],
-        );
-        (
-            value.as_ref().and_then(Value::as_bool).unwrap_or(false),
-            error,
-        )
+        ))
     }
 
     /// Returns Luau's `writeFile(path, contents)` result for raw bytes.
@@ -926,9 +909,8 @@ impl Context {
         path: &str,
         bytes: ByteBuf,
     ) -> (bool, Option<String>) {
-        let (value, error) = self.query_pair(
-            "noctalia",
-            &["writeFile"],
+        let (value, error) = self.host_pair(
+            "writeFile",
             vec![Value::String(path.to_owned()), json!(bytes)],
         );
         (
@@ -940,28 +922,16 @@ impl Context {
     /// Returns Luau's `mkdirAll(path)` result pair.
     #[must_use]
     pub fn mkdir_all_result(&self, path: &str) -> (bool, Option<String>) {
-        let (value, error) = self.query_pair(
-            "noctalia",
-            &["mkdirAll"],
-            vec![Value::String(path.to_owned())],
-        );
-        (
-            value.as_ref().and_then(Value::as_bool).unwrap_or(false),
-            error,
+        pair_bool(
+            self.host_pair("mkdirAll", vec![Value::String(path.to_owned())]),
         )
     }
 
     /// Returns Luau's `removeFile(path)` result pair.
     #[must_use]
     pub fn remove_file_result(&self, path: &str) -> (bool, Option<String>) {
-        let (value, error) = self.query_pair(
-            "noctalia",
-            &["removeFile"],
-            vec![Value::String(path.to_owned())],
-        );
-        (
-            value.as_ref().and_then(Value::as_bool).unwrap_or(false),
-            error,
+        pair_bool(
+            self.host_pair("removeFile", vec![Value::String(path.to_owned())]),
         )
     }
 
@@ -972,15 +942,10 @@ impl Context {
         from: &str,
         to: &str,
     ) -> (bool, Option<String>) {
-        let (value, error) = self.query_pair(
-            "noctalia",
-            &["renameFile"],
+        pair_bool(self.host_pair(
+            "renameFile",
             vec![Value::String(from.to_owned()), Value::String(to.to_owned())],
-        );
-        (
-            value.as_ref().and_then(Value::as_bool).unwrap_or(false),
-            error,
-        )
+        ))
     }
 
     /// Returns Luau's `fileInfo(path)` result pair.
@@ -989,11 +954,8 @@ impl Context {
         &self,
         path: &str,
     ) -> (Option<FileInfo>, Option<String>) {
-        let (value, error) = self.query_pair(
-            "noctalia",
-            &["fileInfo"],
-            vec![Value::String(path.to_owned())],
-        );
+        let (value, error) =
+            self.host_pair("fileInfo", vec![Value::String(path.to_owned())]);
         let info = value
             .as_ref()
             .and_then(|item| from_value(item.clone()).ok());
@@ -1006,11 +968,8 @@ impl Context {
         &self,
         path: &str,
     ) -> (Option<Vec<String>>, Option<String>) {
-        let (value, error) = self.query_pair(
-            "noctalia",
-            &["listDir"],
-            vec![Value::String(path.to_owned())],
-        );
+        let (value, error) =
+            self.host_pair("listDir", vec![Value::String(path.to_owned())]);
         let entries = value.as_ref().and_then(Value::as_array).map(|items| {
             items
                 .iter()
@@ -1026,16 +985,35 @@ impl Context {
         &self,
         path: &str,
     ) -> (Option<String>, Option<String>) {
-        let (value, error) = self.query_pair(
-            "noctalia",
-            &["loadFont"],
-            vec![Value::String(path.to_owned())],
-        );
-        (
-            value.as_ref().and_then(Value::as_str).map(str::to_owned),
-            error,
+        pair_string(
+            self.host_pair("loadFont", vec![Value::String(path.to_owned())]),
         )
     }
+}
+
+fn pair_string(
+    pair: (Option<Value>, Option<String>),
+) -> (Option<String>, Option<String>) {
+    (
+        pair.0.as_ref().and_then(Value::as_str).map(str::to_owned),
+        pair.1,
+    )
+}
+
+fn pair_bool(pair: (Option<Value>, Option<String>)) -> (bool, Option<String>) {
+    (
+        pair.0.and_then(|value| value.as_bool()).unwrap_or(false),
+        pair.1,
+    )
+}
+
+fn pair_path(
+    pair: (Option<Value>, Option<String>),
+) -> (Option<PathBuf>, Option<String>) {
+    (
+        pair.0.as_ref().and_then(Value::as_str).map(PathBuf::from),
+        pair.1,
+    )
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]

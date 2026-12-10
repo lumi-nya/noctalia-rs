@@ -1,6 +1,7 @@
 use noctalia_rs::compat::Parts;
 use noctalia_rs::{Context, Op, State, Value};
 use serde_json::json;
+use std::env;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -18,13 +19,30 @@ struct Counter {
     cache: i64,
 }
 
-fn context() -> Context {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let data_dir = PathBuf::from(format!("/tmp/noctalia-state-derive-{nanos}"));
-    let _ = fs::create_dir_all(&data_dir);
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new() -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let path =
+            env::temp_dir().join(format!("noctalia-state-derive-{nanos}"));
+        let _ = fs::create_dir_all(&path);
+        Self(path)
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn context() -> (Context, Dir) {
+    let dir = Dir::new();
+    let data_dir = dir.0.clone();
     let mut ctx = Context::new(
         Parts {
             entry: "entry".to_owned(),
@@ -53,7 +71,7 @@ fn context() -> Context {
             let _ = fs::write(path, text);
         }
     }));
-    ctx
+    (ctx, dir)
 }
 
 #[test]
@@ -64,7 +82,8 @@ fn derive_builds_a_default_table_without_null_slots() {
 
 #[test]
 fn derive_load_merges_host_state_over_defaults() {
-    let state = Counter::load(&context());
+    let (ctx, _dir) = context();
+    let state = Counter::load(&ctx);
     assert_eq!(state.count, 9);
     assert!(!state.enabled);
     assert_eq!(state.label, None);

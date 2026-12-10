@@ -1,6 +1,5 @@
 [test_config]
 exclude-files = [
-  "crates/bin/src/main.rs",
   "crates/bench/*",
   "crates/lib/src/lib.rs",
   "crates/build/*",

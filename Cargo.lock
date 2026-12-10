@@ -395,6 +395,7 @@ name = "noctalia-rs-build"
 version = "0.4.0"
 dependencies = [
  "noctalia-rs-compiler",
+ "serde",
  "serde_json",
  "syn 3.0.10",
  "toml",
@@ -432,7 +433,7 @@ dependencies = [
 
 [[package]]
 name = "noctalia-template"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "noctalia-rs",
  "noctalia-rs-build",

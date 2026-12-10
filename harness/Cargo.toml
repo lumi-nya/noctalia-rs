@@ -6,7 +6,7 @@ license = "GPL-3.0-or-later"
 repository = "https://github.com/lumi-nya/noctalia-rs"
 homepage = "https://github.com/lumi-nya/noctalia-rs"
 description = "Headless parity harness for Noctalia plugins"
-publish = true
+publish = false
 
 [workspace]
 

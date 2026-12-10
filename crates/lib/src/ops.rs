@@ -3,6 +3,14 @@ use crate::callback::Callback;
 use crate::ui::{UiNode, callback};
 use serde::{Serialize, Serializer};
 use serde_json::Value;
+
+/// The field a table's metatable carries to say the table is a JSON array.
+///
+/// An empty table is the one container shape Luau cannot tell from the other,
+/// so generated code and `json.decode` tag arrays with this marker and the
+/// runtime honors it. The compiler keeps the same spelling in its emitter and
+/// the integration tests pin both sides.
+pub const ARRAY_MARKER: &str = "__noctalia_array";
 #[derive(Clone, Copy, Debug)]
 pub struct SharedStr(&'static str);
 
@@ -38,6 +46,19 @@ pub fn parse_json_static(json: &'static str) -> Value {
 #[inline]
 fn bytes_value(bytes: ByteBuf) -> Value {
     serde_json::to_value(bytes).unwrap_or(Value::Null)
+}
+
+fn timeout_value(timeout_ms: Option<f64>) -> Value {
+    timeout_ms
+        .and_then(serde_json::Number::from_f64)
+        .map_or(Value::Null, Value::Number)
+}
+
+fn command_args(command: Value, callback_arg: Option<Value>) -> Vec<Value> {
+    match callback_arg {
+        Some(value) => vec![command, value],
+        None => vec![command],
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -222,11 +243,11 @@ impl Op {
     #[inline]
     #[must_use]
     pub fn http(request: Value, callback_id: Option<&str>) -> Self {
-        let args = match callback_id {
-            Some(id) => vec![request, callback(id)],
-            None => vec![request],
-        };
-        Self::host_call("noctalia", &["http"], args)
+        Self::host_call(
+            "noctalia",
+            &["http"],
+            command_args(request, callback_id.map(callback)),
+        )
     }
 
     #[inline]
@@ -276,11 +297,11 @@ impl Op {
     #[inline]
     #[must_use]
     pub fn run(command: Value, callback_id: Option<&str>) -> Self {
-        let args = match callback_id {
-            Some(id) => vec![command, callback(id)],
-            None => vec![command],
-        };
-        Self::host_call("noctalia", &["runAsync"], args)
+        Self::host_call(
+            "noctalia",
+            &["runAsync"],
+            command_args(command, callback_id.map(callback)),
+        )
     }
 
     #[inline]
@@ -290,15 +311,11 @@ impl Op {
         callback_id: Option<&str>,
         timeout_ms: Option<f64>,
     ) -> Self {
-        let mut args = match callback_id {
-            Some(id) => vec![command, callback(id)],
-            None => vec![command, Value::Null],
-        };
-        args.push(
-            timeout_ms
-                .and_then(serde_json::Number::from_f64)
-                .map_or(Value::Null, Value::Number),
-        );
+        let args = vec![
+            command,
+            callback_id.map_or(Value::Null, callback),
+            timeout_value(timeout_ms),
+        ];
         Self::host_call("noctalia", &["runAsync"], args)
     }
     #[inline]
@@ -347,9 +364,7 @@ impl Op {
         callback: &Callback<T>,
         timeout_ms: Option<f64>,
     ) -> Self {
-        let timeout = timeout_ms
-            .and_then(serde_json::Number::from_f64)
-            .map_or(Value::Null, Value::Number);
+        let timeout = timeout_value(timeout_ms);
         Self::host_call(
             "noctalia",
             &["runAsync"],

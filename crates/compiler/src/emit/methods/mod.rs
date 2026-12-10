@@ -373,7 +373,7 @@ impl<'a> Emitter<'a> {
                             .lookup(&name.to_string())
                             .is_some_and(|ty| ty.base == Base::Table)
                     {
-                        (Ty::LIST_OF_KEYS, Ty::VALUE)
+                        (Ty::STRING_LIST, Ty::VALUE)
                     } else {
                         (Ty::VALUE, Ty::VALUE)
                     }
@@ -1666,11 +1666,6 @@ impl<'a> Emitter<'a> {
         }
         if let Some((text, ty)) =
             self.collection_method(call, &method, &args, &receiver, ty)?
-        {
-            return Ok((text, ty));
-        }
-        if let Some((text, ty)) =
-            self.fs_method(call, &method, &args, &receiver, ty)?
         {
             return Ok((text, ty));
         }

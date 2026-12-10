@@ -43,7 +43,7 @@ pub use timer::{IntervalHandle, TimerHandle};
 pub use ui::{NodeProps, Props};
 
 pub use noctalia_rs_macros::{Config, State, entry, luau, native};
-pub use ops::Op;
+pub use ops::{ARRAY_MARKER, Op};
 pub use serde_json::Value;
 pub use state::State;
 

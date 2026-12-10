@@ -101,6 +101,23 @@ fn widget(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
+fn escapes_control_characters_as_padded_decimal_bytes() {
+    let handler = r##"
+fn widget(_ctx: &Context) -> Result<Vec<Op>> {
+    Ok(vec![Op::log("\u{1}5")])
+}
+"##;
+    let compiled =
+        compile(&source(handler), &options("widget", EntryKind::Widget))
+            .expect("compiles");
+    assert!(
+        compiled.source.contains(r#""\0015""#),
+        "{}",
+        compiled.source
+    );
+}
+
+#[test]
 fn compiles_ranges_remainders_and_unwrap() {
     let handler = r#"
 fn handler(ctx: &Context) -> Result<Vec<Op>> {

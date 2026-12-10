@@ -113,11 +113,6 @@
             trim-trailing-whitespace.enable = true;
             shellcheck.enable = true;
 
-            woodpecker-cli-lint = {
-              enable = true;
-              files = "\\.woodpecker/";
-            };
-
             rustfmt = mkHook "rustfmt" "nix build .#checks.${system}.fmt --no-link --print-build-logs";
             clippy = mkHook "clippy" "nix build .#checks.${system}.clippy --no-link --print-build-logs";
             tarpaulin = mkHook "tarpaulin" "nix build .#checks.${system}.tarpaulin --no-link --print-build-logs";

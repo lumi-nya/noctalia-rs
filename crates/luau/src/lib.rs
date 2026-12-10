@@ -84,44 +84,53 @@ impl Runtime {
                 .iter()
                 .map(|value| from_json(&self.lua, value))
                 .collect::<mlua::Result<Vec<_>>>()?;
-            if let Err(error) =
-                function.call::<MultiValue>(MultiValue::from_vec(args))
-            {
-                return Err(format!(
-                    "{} {callback}: {}",
-                    self.entry,
-                    traceback(&self.lua, &error)
-                )
-                .into());
-            }
+            self.call_labelled(&function, args, callback)?;
         }
         if ctx.event == "action"
             && let Some(name) = ctx.payload.get("name").and_then(Json::as_str)
             && name.starts_with("__strict_action_")
             && let Ok(function) = self.lua.globals().get::<Function>(name)
         {
-            let args = ctx
-                .payload
-                .get("args")
-                .and_then(Json::as_array)
-                .cloned()
-                .unwrap_or_default()
-                .iter()
-                .map(|value| from_json_with_bytes(&self.lua, value))
-                .collect::<mlua::Result<Vec<_>>>()?;
-            if let Err(error) =
-                function.call::<MultiValue>(MultiValue::from_vec(args))
-            {
-                return Err(format!(
-                    "{} action {name}: {}",
-                    self.entry,
-                    traceback(&self.lua, &error)
-                )
-                .into());
-            }
+            let args = self.payload_args(ctx)?;
+            self.call_labelled(&function, args, &format!("action {name}"))?;
         }
 
         Ok(self.host.collector.take_ops())
+    }
+
+    fn payload_args(&self, ctx: &Context) -> mlua::Result<Vec<LuaValue>> {
+        let args = ctx
+            .payload
+            .get("args")
+            .and_then(Json::as_array)
+            .cloned()
+            .unwrap_or_default();
+        args.iter()
+            .map(|value| from_json_with_bytes(&self.lua, value))
+            .collect()
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one call carries the function, its args and its label"
+    )]
+    fn call_labelled(
+        &self,
+        function: &Function,
+        args: Vec<LuaValue>,
+        label: &str,
+    ) -> Result<()> {
+        if let Err(error) =
+            function.call::<MultiValue>(MultiValue::from_vec(args))
+        {
+            return Err(format!(
+                "{} {label}: {}",
+                self.entry,
+                traceback(&self.lua, &error)
+            )
+            .into());
+        }
+        Ok(())
     }
 
     /// Runs a host callback delivered by name.
@@ -134,25 +143,12 @@ impl Runtime {
             return Ok(self.host.collector.take_ops());
         };
         if let Some(function) = self.host.collector.function(id) {
-            let args = ctx
-                .payload
-                .get("args")
-                .and_then(Json::as_array)
-                .cloned()
-                .unwrap_or_default()
-                .iter()
-                .map(|value| from_json_with_bytes(&self.lua, value))
-                .collect::<mlua::Result<Vec<_>>>()?;
-            if let Err(error) =
-                function.call::<MultiValue>(MultiValue::from_vec(args))
-            {
-                return Err(format!(
-                    "{} host callback {id}: {}",
-                    self.entry,
-                    traceback(&self.lua, &error)
-                )
-                .into());
-            }
+            let args = self.payload_args(ctx)?;
+            self.call_labelled(
+                &function,
+                args,
+                &format!("host callback {id}"),
+            )?;
             return Ok(self.host.collector.take_ops());
         }
         let Ok(function) = self.lua.globals().get::<Function>("onHostCallback")
@@ -160,14 +156,11 @@ impl Runtime {
             return Ok(self.host.collector.take_ops());
         };
         let payload = from_json_with_bytes(&self.lua, &ctx.payload)?;
-        if let Err(error) = function.call::<MultiValue>(payload) {
-            return Err(format!(
-                "{} host callback {id}: {}",
-                self.entry,
-                traceback(&self.lua, &error)
-            )
-            .into());
-        }
+        self.call_labelled(
+            &function,
+            vec![payload],
+            &format!("host callback {id}"),
+        )?;
         Ok(self.host.collector.take_ops())
     }
 }

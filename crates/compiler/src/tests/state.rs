@@ -1,7 +1,6 @@
 use crate::{EntryKind, compile};
 
-use super::{options, source, strict_options};
-use crate::StrictOptions;
+use super::{default_strict, options, source, strict_options};
 
 fn derive_source() -> &'static str {
     r#"
@@ -33,19 +32,9 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 "#
     );
-    let config = "local CONFIG = {}\n";
-    let translations = "local LANGUAGES = {}\nlocal TRANSLATIONS = {}\n";
     let compiled = compile(
         &source(&handler),
-        &strict_options(
-            "handler",
-            EntryKind::Widget,
-            StrictOptions {
-                config,
-                translations,
-                assets: &[],
-            },
-        ),
+        &strict_options("handler", EntryKind::Widget, default_strict(&[])),
     )
     .expect("compiles");
     let output = compiled.source;
@@ -111,19 +100,9 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 "#
     );
-    let config = "local CONFIG = {}\n";
-    let translations = "local LANGUAGES = {}\nlocal TRANSLATIONS = {}\n";
     let compiled = compile(
         &source(&handler),
-        &strict_options(
-            "handler",
-            EntryKind::Service,
-            StrictOptions {
-                config,
-                translations,
-                assets: &[],
-            },
-        ),
+        &strict_options("handler", EntryKind::Service, default_strict(&[])),
     )
     .expect("compiles");
     assert!(
