@@ -63,14 +63,9 @@ pub fn case() -> Result<Case> {
                     .ok_or("color fixture alpha is not numeric")?;
                 let (r, g, b) = color::hex_to_rgb(hex);
                 let (h, s, l) = color::rgb_to_hsl(r, g, b);
-                out.push(format!(
-                    "{}|{}|{}|{}|{}",
-                    hex,
-                    color::format_hex(hex, alpha),
-                    color::format_rgb(hex, alpha),
-                    color::format_hsl(hex, alpha),
-                    color::hsl_to_hex(h, s, l)
-                ));
+                let mut row = String::with_capacity(72);
+                color::push_color_row(&mut row, hex, r, g, b, alpha, h, s, l);
+                out.push(row);
             }
             Ok(vec![Op::log(serde_json::to_string(&out)?)])
         }),

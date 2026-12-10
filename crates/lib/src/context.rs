@@ -1,7 +1,7 @@
 use chrono::Local;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use serde_json::{Number, Value, from_value, json};
+use serde_json::{Number, Value, json};
 use std::borrow::Cow;
 use std::env;
 use std::fs;
@@ -958,7 +958,7 @@ impl Context {
             self.host_pair("fileInfo", vec![Value::String(path.to_owned())]);
         let info = value
             .as_ref()
-            .and_then(|item| from_value(item.clone()).ok());
+            .and_then(|item| FileInfo::deserialize(item).ok());
         (info, error)
     }
 

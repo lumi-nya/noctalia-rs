@@ -1,7 +1,5 @@
 use noctalia_rs::Op;
 
-use super::common::lua_sub;
-
 fn is_ws(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c)
 }
@@ -45,17 +43,22 @@ fn take_alpha(bytes: &[u8], pos: &mut usize) -> String {
     String::from_utf8_lossy(&bytes[start..*pos]).into_owned()
 }
 
-fn hex_byte(hex: &str, start: usize, end: usize) -> f64 {
-    let part = lua_sub(hex, start, end);
-    u8::from_str_radix(&part, 16).unwrap_or_default() as f64
+fn hex_pair(bytes: &[u8], index: usize) -> f64 {
+    let digit = |offset: usize| {
+        bytes
+            .get(index + offset)
+            .and_then(|byte| (*byte as char).to_digit(16))
+    };
+    match (digit(0), digit(1), bytes.get(index + 1)) {
+        (Some(high), Some(low), _) => (high * 16 + low) as f64,
+        (Some(high), None, None) => high as f64,
+        _ => 0.0,
+    }
 }
 
 pub fn hex_to_rgb(hex: &str) -> (f64, f64, f64) {
-    (
-        hex_byte(hex, 2, 3),
-        hex_byte(hex, 4, 5),
-        hex_byte(hex, 6, 7),
-    )
+    let bytes = hex.as_bytes();
+    (hex_pair(bytes, 1), hex_pair(bytes, 3), hex_pair(bytes, 5))
 }
 
 pub fn rgb_to_hsl(r: f64, g: f64, b: f64) -> (f64, f64, f64) {
@@ -140,39 +143,60 @@ pub fn hsl_to_hex(h: f64, s: f64, l: f64) -> String {
     )
 }
 
-pub fn format_hex(hex: &str, alpha: f64) -> String {
+pub fn push_color_row(
+    out: &mut String,
+    hex: &str,
+    r: f64,
+    g: f64,
+    b: f64,
+    alpha: f64,
+    h: f64,
+    s: f64,
+    l: f64,
+) {
+    use std::fmt::Write as _;
+    out.push_str(hex);
+    out.push('|');
     if alpha < 1.0 {
         let alpha_val = (alpha * 255.0 + 0.5).floor() as i64;
         if hex.bytes().any(|byte| byte.is_ascii_lowercase()) {
-            return format!("{hex}{alpha_val:02x}");
+            let _ = write!(out, "{hex}{alpha_val:02x}");
+        } else {
+            let _ = write!(out, "{hex}{alpha_val:02X}");
         }
-        return format!("{hex}{alpha_val:02X}");
-    }
-    hex.to_owned()
-}
-
-pub fn format_rgb(hex: &str, alpha: f64) -> String {
-    let (r, g, b) = hex_to_rgb(hex);
-    if alpha < 1.0 {
-        format!(
-            "rgba({:.0}, {:.0}, {:.0}, {alpha:.2})",
-            r.floor(),
-            g.floor(),
-            b.floor()
-        )
     } else {
-        format!("rgb({:.0}, {:.0}, {:.0})", r.floor(), g.floor(), b.floor())
+        out.push_str(hex);
     }
-}
-
-pub fn format_hsl(hex: &str, alpha: f64) -> String {
-    let (r, g, b) = hex_to_rgb(hex);
-    let (h, s, l) = rgb_to_hsl(r, g, b);
+    out.push('|');
     if alpha < 1.0 {
-        format!("hsla({h:.0}, {s:.0}%, {l:.0}%, {alpha:.2})")
+        let _ = write!(
+            out,
+            "rgba({}, {}, {}, {alpha:.2})",
+            r.floor() as i64,
+            g.floor() as i64,
+            b.floor() as i64
+        );
     } else {
-        format!("hsl({h:.0}, {s:.0}%, {l:.0}%)")
+        let _ = write!(
+            out,
+            "rgb({}, {}, {})",
+            r.floor() as i64,
+            g.floor() as i64,
+            b.floor() as i64
+        );
     }
+    out.push('|');
+    if alpha < 1.0 {
+        let _ = write!(
+            out,
+            "hsla({}, {}%, {}%, {alpha:.2})",
+            h as i64, s as i64, l as i64
+        );
+    } else {
+        let _ = write!(out, "hsl({}, {}%, {}%)", h as i64, s as i64, l as i64);
+    }
+    out.push('|');
+    out.push_str(&hsl_to_hex(h, s, l));
 }
 
 fn match_picker_hsl(text: &str) -> Option<(String, String, String)> {

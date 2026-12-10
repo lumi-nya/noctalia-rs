@@ -119,8 +119,10 @@ pub fn entries(
             }
         }
     } else {
+        let mut kept = 0.0;
         for dir in &node.d {
             let inner = lock(dir);
+            kept += inner.nf;
             out.push(Entry {
                 name: inner.n.clone(),
                 bytes: inner.s,
@@ -132,7 +134,6 @@ pub fn entries(
             });
         }
         if node.f > 0.0 {
-            let kept: f64 = node.d.iter().map(|dir| lock(dir).nf).sum();
             out.push(Entry {
                 name: String::new(),
                 bytes: node.f,
@@ -178,7 +179,24 @@ fn sort_value(entry: &Entry, key: &str) -> String {
     }
 }
 
-pub fn sort(entries: Vec<Entry>, key: &str, descending: bool) -> Vec<Entry> {
+pub fn sort(
+    mut entries: Vec<Entry>,
+    key: &str,
+    descending: bool,
+) -> Vec<Entry> {
+    if key == "size" {
+        entries.sort_by(|a, b| {
+            let by_bytes = if descending {
+                b.bytes.partial_cmp(&a.bytes)
+            } else {
+                a.bytes.partial_cmp(&b.bytes)
+            };
+            by_bytes
+                .unwrap_or(Ordering::Equal)
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        return entries;
+    }
     let mut indexed: Vec<(usize, String, Entry)> = entries
         .into_iter()
         .enumerate()
@@ -286,11 +304,10 @@ fn slice_rows(node: &NodeRef, mode: &str) -> Vec<Entry> {
 }
 
 pub fn slices(node: &NodeRef, mode: &str, max_slices: usize) -> Vec<Slice> {
-    let node_borrow = lock(node);
-    if node_borrow.s <= 0.0 {
+    let total = lock(node).s;
+    if total <= 0.0 {
         return Vec::new();
     }
-    drop(node_borrow);
     let list = slice_rows(node, mode);
     let kept = if list.len() > max_slices {
         max_slices - 1
@@ -317,7 +334,6 @@ pub fn slices(node: &NodeRef, mode: &str, max_slices: usize) -> Vec<Slice> {
             }),
         });
     }
-    let total = lock(node).s;
     if total > sum {
         out.push(Slice {
             label: "other".to_owned(),

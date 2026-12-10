@@ -22,7 +22,7 @@ pub fn normalize_group_order(raw: Option<&Value>) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     for item in items {
         if let Some(name) = string(Some(item)) {
-            if !name.is_empty() && seen.insert(name.to_owned()) {
+            if !name.is_empty() && seen.insert(name) {
                 order.push(name.to_owned());
             }
         }
@@ -376,21 +376,24 @@ pub fn normalize_servers_store(raw: Option<&Value>) -> Value {
             }
         }
     }
-    let servers = store["servers"].as_array().expect("array").clone();
-    let active = string(store.get("activeId")).unwrap_or("").to_owned();
-    if active.is_empty() && !servers.is_empty() {
-        let first = string(servers[0].get("id")).unwrap_or("").to_owned();
-        store
-            .as_object_mut()
-            .expect("object")
-            .insert("activeId".to_owned(), Value::String(first));
-    }
-    let active = string(store.get("activeId")).unwrap_or("").to_owned();
-    if find_server(Some(&Value::Array(servers.clone())), Some(&active))
-        .is_none()
-        && !servers.is_empty()
-    {
-        let first = string(servers[0].get("id")).unwrap_or("").to_owned();
+    let fallback_id = {
+        let servers = store["servers"].as_array().expect("array");
+        let active = string(store.get("activeId")).unwrap_or("");
+        let found = !active.is_empty()
+            && servers
+                .iter()
+                .any(|server| string(server.get("id")) == Some(active));
+        (!found)
+            .then(|| {
+                servers
+                    .first()
+                    .and_then(|first| string(first.get("id")))
+                    .unwrap_or("")
+                    .to_owned()
+            })
+            .filter(|_| !servers.is_empty())
+    };
+    if let Some(first) = fallback_id {
         store
             .as_object_mut()
             .expect("object")

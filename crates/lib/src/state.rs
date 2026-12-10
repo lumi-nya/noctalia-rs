@@ -79,7 +79,7 @@ where
     T: DeserializeOwned,
 {
     value
-        .and_then(|item| serde_json::from_value(item.clone()).ok())
+        .and_then(|item| T::deserialize(item).ok())
         .unwrap_or_else(default)
 }
 

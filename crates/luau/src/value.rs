@@ -63,24 +63,51 @@ impl<'a> Convert<'a> {
                 if let Some(marker) = table_marker(&table)? {
                     return Ok(marker);
                 }
-                let length = table.raw_len();
-                if is_sequence(&table, length) {
+                if is_array(&table) {
+                    let length = table.raw_len();
                     let mut values = Vec::with_capacity(length);
                     for index in 1..=length {
                         let item = table.raw_get::<LuaValue>(index)?;
                         values.push(self.json_inner(item, depth + 1)?);
                     }
-                    Ok(JsonValue::Array(values))
-                } else {
-                    let mut object = Map::new();
-                    for pair in table.pairs::<LuaValue, LuaValue>() {
-                        let (key, item) = pair?;
-                        let key = display(self.lua, key);
-                        let item = self.json_inner(item, depth + 1)?;
-                        object.insert(key, item);
-                    }
-                    Ok(JsonValue::Object(object))
+                    return Ok(JsonValue::Array(values));
                 }
+                let length = table.raw_len();
+                let mut pairs: Vec<(LuaValue, LuaValue)> = Vec::new();
+                for pair in table.pairs::<LuaValue, LuaValue>() {
+                    pairs.push(pair?);
+                }
+                let sequential = length > 0
+                    && pairs.len() == length
+                    && pairs.iter().all(|(key, _)| {
+                        matches!(key, LuaValue::Integer(index) if *index >= 1 && *index <= length as mlua::Integer)
+                    });
+                if sequential {
+                    let mut slots: Vec<Option<JsonValue>> = Vec::new();
+                    slots.resize_with(length, || None);
+                    for (key, item) in pairs {
+                        if let LuaValue::Integer(index) = key {
+                            let converted = self.json_inner(item, depth + 1)?;
+                            let slot = usize::try_from(index - 1)
+                                .unwrap_or(usize::MAX);
+                            if let Some(target) = slots.get_mut(slot) {
+                                *target = Some(converted);
+                            }
+                        }
+                    }
+                    let mut values = Vec::with_capacity(length);
+                    for slot in slots {
+                        values.push(slot.unwrap_or(JsonValue::Null));
+                    }
+                    return Ok(JsonValue::Array(values));
+                }
+                let mut object = Map::new();
+                for (key, item) in pairs {
+                    let key = display_key(self.lua, key);
+                    let item = self.json_inner(item, depth + 1)?;
+                    object.insert(key, item);
+                }
+                Ok(JsonValue::Object(object))
             }
             _ => Ok(JsonValue::Null),
         }
@@ -139,8 +166,21 @@ pub fn display(lua: &Lua, value: LuaValue) -> String {
 }
 
 pub fn string_arg(lua: &Lua, args: &[LuaValue], index: usize) -> String {
-    args.get(index)
-        .map_or_else(String::new, |value| display(lua, value.clone()))
+    match args.get(index) {
+        Some(LuaValue::String(value)) => value.to_string_lossy(),
+        Some(LuaValue::Integer(value)) => value.to_string(),
+        Some(LuaValue::Nil) => "nil".to_owned(),
+        Some(value) => display(lua, value.clone()),
+        None => String::new(),
+    }
+}
+
+fn display_key(lua: &Lua, key: LuaValue) -> String {
+    match &key {
+        LuaValue::String(value) => value.to_string_lossy(),
+        LuaValue::Integer(value) => value.to_string(),
+        _ => display(lua, key),
+    }
 }
 
 fn table_marker(table: &Table) -> LuaResult<Option<JsonValue>> {
@@ -179,29 +219,6 @@ pub fn is_array(table: &Table) -> bool {
         .metatable()
         .and_then(|meta| meta.raw_get::<bool>(ARRAY_MARKER).ok())
         .unwrap_or(false)
-}
-
-fn is_sequence(table: &Table, length: usize) -> bool {
-    if is_array(table) {
-        return true;
-    }
-    if length == 0 {
-        return false;
-    }
-    let mut count = 0;
-    let mut sequential = true;
-    for pair in table.clone().pairs::<LuaValue, LuaValue>() {
-        let Ok((key, _)) = pair else {
-            return false;
-        };
-        count += 1;
-        match key {
-            LuaValue::Integer(index)
-                if index >= 1 && index <= length as mlua::Integer => {}
-            _ => sequential = false,
-        }
-    }
-    sequential && count == length
 }
 
 pub fn from_json(lua: &Lua, value: &JsonValue) -> LuaResult<LuaValue> {

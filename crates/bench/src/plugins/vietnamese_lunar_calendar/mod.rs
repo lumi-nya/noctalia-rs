@@ -43,6 +43,7 @@ pub fn case() -> Result<Case> {
             let dates =
                 fixture.as_array().ok_or("lunar fixture is not an array")?;
             let mut out = Vec::with_capacity(dates.len());
+            let mut cache = lunar::LunarCache::default();
             for date in dates {
                 let values = date
                     .as_array()
@@ -53,7 +54,9 @@ pub fn case() -> Result<Case> {
                     values[1].as_i64().ok_or("lunar month is not numeric")?;
                 let year =
                     values[2].as_i64().ok_or("lunar year is not numeric")?;
-                let value = lunar::solar_to_lunar(day, month, year, 7.0);
+                let value = lunar::solar_to_lunar_cached(
+                    day, month, year, 7.0, &mut cache,
+                );
                 out.push(format!(
                     "{}/{}/{}/{}",
                     value.day, value.month, value.year, value.leap

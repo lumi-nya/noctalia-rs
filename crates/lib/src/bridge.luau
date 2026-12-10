@@ -257,51 +257,49 @@ local function render_node(node)
   return ctor(props, children)
 end
 
-local function invoke(root, path, ...)
-  local value = root
-  for part in string.gmatch(path, "[^.]+") do
-    if type(value) ~= "table" then
-      return nil
-    end
-    value = value[part]
-  end
-  if type(value) ~= "function" then
+local function callFn(fn, ...)
+  if type(fn) ~= "function" then
     return nil
   end
-  local ok, result = pcall(value, ...)
+  local ok, result = pcall(fn, ...)
   if ok then
     return result
   end
   return nil
 end
 local function snapshot()
+  local compositor_name = noctalia.compositor and noctalia.compositor.name
+  local bar_widget = barWidget
+  local nightlight_state = noctalia.nightlight and noctalia.nightlight.state
+  local get_setting = noctalia.getSetting
+  local get_color = noctalia.getColor
   local fixed = {
-    pluginDir = invoke(noctalia, "pluginDir"),
-    pluginDataDir = invoke(noctalia, "pluginDataDir"),
-    compositor = { name = invoke(noctalia, "compositor.name") },
+    pluginDir = callFn(noctalia.pluginDir),
+    pluginDataDir = callFn(noctalia.pluginDataDir),
+    compositor = { name = callFn(compositor_name) },
     setting = {},
     bar = {
-      vertical = invoke(barWidget, "isVertical"),
-      output_name = invoke(barWidget, "outputName"),
+      vertical = callFn(bar_widget and bar_widget.isVertical),
+      output_name = callFn(bar_widget and bar_widget.outputName),
     },
     colors = {},
   }
   for _, path in ipairs(SETTING_PATHS) do
-    fixed.setting[path] = invoke(noctalia, "getSetting", path)
+    fixed.setting[path] = callFn(get_setting, path)
   end
   for _, role in ipairs(COLOR_ROLES) do
-    fixed.colors[role] = invoke(noctalia, "getColor", role)
+    fixed.colors[role] = callFn(get_color, role)
   end
   return {
-    now_ms = invoke(noctalia, "nowMs") or 0,
-    dark = invoke(noctalia, "isDarkMode"),
-    outputs = invoke(noctalia, "outputs"),
-    focused_output_name = invoke(noctalia, "focusedOutputName"),
-    clipboard = invoke(noctalia, "clipboardText"),
-    calendar = invoke(noctalia, "calendarEvents"),
-    media = invoke(noctalia, "mediaPlayer"),
-    stats = invoke(noctalia, "systemStats"),
-    nightlight = invoke(noctalia, "nightlight.state"),
+    now_ms = callFn(noctalia.nowMs) or 0,
+    dark = callFn(noctalia.isDarkMode),
+    outputs = callFn(noctalia.outputs),
+    focused_output_name = callFn(noctalia.focusedOutputName),
+    clipboard = callFn(noctalia.clipboardText),
+    calendar = callFn(noctalia.calendarEvents),
+    media = callFn(noctalia.mediaPlayer),
+    stats = callFn(noctalia.systemStats),
+    nightlight = callFn(nightlight_state),
   }, fixed
 end
 

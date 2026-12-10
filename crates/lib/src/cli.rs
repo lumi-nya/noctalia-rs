@@ -1,6 +1,6 @@
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::env;
-use std::fs;
+use std::fs::{self, FileType};
 use std::io::{self, Write};
 use std::mem;
 use std::path::{Path, PathBuf};
@@ -301,8 +301,9 @@ impl<W: Write> Serve<'_, W> {
         if name.is_empty() {
             return Err("missing native function name".to_owned());
         }
-        let context = self.native_context(entry, context_value);
-        let key = if context.is_some() {
+        let key = if cache_ms == 0 {
+            String::new()
+        } else if context_value.is_object() {
             format!(
                 "{}\0{}",
                 native_key(name, &args),
@@ -316,9 +317,11 @@ impl<W: Write> Serve<'_, W> {
         } else {
             None
         };
-        let value = match cached {
-            Some(value) => value,
-            None => self.plugin.native(name, args, context.as_ref())?,
+        let value = if let Some(value) = cached {
+            value
+        } else {
+            let context = self.native_context(entry, context_value);
+            self.plugin.native(name, args, context.as_ref())?
         };
         if cache_ms > 0 {
             self.remember_native(&key, value.clone());
@@ -391,7 +394,8 @@ impl<W: Write> Serve<'_, W> {
     }
 
     fn emit<T: Serialize + ?Sized>(&mut self, value: &T) -> Result<()> {
-        writeln!(self.out, "{}", serde_json::to_string(value)?)?;
+        serde_json::to_writer(&mut *self.out, value)?;
+        self.out.write_all(b"\n")?;
         self.out.flush()?;
         Ok(())
     }
@@ -559,19 +563,21 @@ fn boot_id() -> String {
     format!("{}-{:?}", process::id(), now)
 }
 
-fn request_files(spool_dir: &Path) -> Result<BTreeSet<PathBuf>> {
-    let mut files = BTreeSet::new();
+fn request_files(spool_dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
     for item in fs::read_dir(spool_dir)? {
-        let path = item?.path();
-        if is_request(&path) {
-            files.insert(path);
+        let entry = item?;
+        let path = entry.path();
+        let kind = entry.file_type();
+        let plain_file = kind.as_ref().is_ok_and(FileType::is_file);
+        let linked_file =
+            kind.as_ref().is_ok_and(FileType::is_symlink) && path.is_file();
+        if is_request_name(&path) && (plain_file || linked_file) {
+            files.push(path);
         }
     }
+    files.sort();
     Ok(files)
-}
-
-fn is_request(path: &Path) -> bool {
-    is_request_name(path) && path.is_file()
 }
 
 fn is_request_name(path: &Path) -> bool {
@@ -587,6 +593,9 @@ fn is_request_name(path: &Path) -> bool {
 /// cached fixed part is merged under the live one. A request that sends one
 /// complete `host` overrides every cached key.
 fn request_host(fixed: &Value, live: Value) -> Value {
+    if fixed.as_object().is_some_and(Map::is_empty) && live.is_object() {
+        return live;
+    }
     let Some(mut host) = fixed.as_object().cloned() else {
         return live;
     };

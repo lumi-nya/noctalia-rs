@@ -22,9 +22,8 @@ fn service(ctx: &Context) -> Result<Vec<Op>> {
     );
     assert_all(
         &compiled.source,
-        &["noctalia.getConfig(\"name\")", "== nil then __t"],
+        &["noctalia.getConfig(\"name\")", "or \"bench\""],
     );
-    assert!(compiled.source.contains("= \"bench\" end"));
     assert!(!compiled.source.contains("body_load"));
     assert!(!compiled.source.contains("noctalia.state.watch(STATE_KEY"));
 }

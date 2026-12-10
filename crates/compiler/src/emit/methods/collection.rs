@@ -803,10 +803,16 @@ impl<'a> Emitter<'a> {
                 let value = self.temp();
                 let result = self.temp();
                 self.line(&format!("local {value} = {receiver}"));
-                self.line(&format!("local {result} = {value}"));
-                self.line(&format!(
-                    "if {value} == nil then {result} = {default} end"
-                ));
+                if ty.base == Base::Value || default_ty.base == Base::Value {
+                    self.line(&format!("local {result} = {value}"));
+                    self.line(&format!(
+                        "if {value} == nil then {result} = {default} end"
+                    ));
+                } else {
+                    self.line(&format!(
+                        "local {result} = {value} or {default}"
+                    ));
+                }
                 let mut out = Ty::new(wider(ty, default_ty).base);
                 out.null = default == "nil" && ty.null;
                 Ok((result, out))
@@ -839,10 +845,16 @@ impl<'a> Emitter<'a> {
                 let value = self.temp();
                 let result = self.temp();
                 self.line(&format!("local {value} = {receiver}"));
-                self.line(&format!("local {result} = {value}"));
-                self.line(&format!(
-                    "if {value} == nil then {result} = {default} end"
-                ));
+                if ty.base == Base::Bool || ty.base == Base::Value {
+                    self.line(&format!("local {result} = {value}"));
+                    self.line(&format!(
+                        "if {value} == nil then {result} = {default} end"
+                    ));
+                } else {
+                    self.line(&format!(
+                        "local {result} = {value} or {default}"
+                    ));
+                }
                 let mut out = Ty::new(ty.base);
                 out.null = nil_default && ty.null;
                 Ok((result, out))
