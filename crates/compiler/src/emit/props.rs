@@ -1,9 +1,11 @@
 //! Typed UI props and handlers.
 //!
-//! A strict entry builds node props with `Props::new()` and its typed methods.
-//! The emitter writes a plain Luau table for those props and passes it to the
-//! API 57 `ui.<kind>` constructor, so no generic `json!` map and no bridge
-//! marker reaches the host. Auto and off keep their existing marker tables.
+//! A strict entry builds node props with `Props::new()` and its typed methods,
+//! or with a literal `json!({...})` map at the node call. The emitter validates
+//! a literal map and writes a plain Luau table for it, the same table the typed
+//! builder produces, and passes it to the API 57 `ui.<kind>` constructor, so no
+//! generic `json!` map held in a variable and no bridge marker reaches the host.
+//! Auto and off keep their existing marker tables.
 
 use super::*;
 
@@ -184,6 +186,65 @@ impl<'a> Emitter<'a> {
         Ok(format!("{{ __host_callback = {} }}", quote(&id)))
     }
 
+    /// The props argument at a node call site.
+    ///
+    /// In strict mode a literal `json!({...})` map is validated and lowered
+    /// through the same `json_node` path as any other map, then tagged
+    /// `Props` so the node call emits the plain table. The lowered table is
+    /// held in a fresh local at this point, so a child block cannot change
+    /// the values it reads. A map held in a
+    /// variable keeps its generic type and the node call rejects it, because
+    /// its keys and values cannot be validated at the call.
+    pub(super) fn props_arg(
+        &mut self,
+        expr: &Expr,
+    ) -> Result<(String, Ty), Error> {
+        if !self.strict() {
+            return self.expr(expr);
+        }
+        let Expr::Macro(mac) = strip_reference(expr) else {
+            return self.expr(expr);
+        };
+        if macro_name(mac) != "json" {
+            return self.expr(expr);
+        }
+        let node: JsonNode = syn::parse2(mac.mac.tokens.clone())?;
+        let JsonNode::Object(entries) = &node else {
+            return self.expr(expr);
+        };
+        if entries.len() == 1
+            && matches!(entries[0].0.as_str(), "__call" | "__host_callback")
+        {
+            return self.expr(expr);
+        }
+        let node = convert_json_markers(node)?;
+        self.validate_json_prop_ints(&node)?;
+        let (text, _) = self.json_node(&node)?;
+        let held = self.temp();
+        self.line(&format!("local {held} = {text}"));
+        Ok((held, Ty::PROPS))
+    }
+
+    /// Rejects oversized integer literals anywhere in a literal prop map.
+    /// Byte values are left to `json_node`, which rejects them in strict.
+    fn validate_json_prop_ints(&self, node: &JsonNode) -> Result<(), Error> {
+        match node {
+            JsonNode::Object(entries) => {
+                for (_, value) in entries {
+                    self.validate_json_prop_ints(value)?;
+                }
+                Ok(())
+            }
+            JsonNode::Array(values) => {
+                for value in values {
+                    self.validate_json_prop_ints(value)?;
+                }
+                Ok(())
+            }
+            JsonNode::Expr(expr) => self.exact_int_prop(expr),
+        }
+    }
+
     /// Holds a props table in a fresh local when the text is a plain binding.
     ///
     /// Rust evaluates the props argument before the children. Without this a
@@ -228,7 +289,7 @@ impl<'a> Emitter<'a> {
         if ty.base != Base::Props {
             return Err(Error::at(
                 span,
-                "strict UI props must come from Props::new(); a generic json! prop map has no typed node shape",
+                "strict UI props must come from Props::new() or a literal json!({...}) map at the node call; a variable-held json map has no literal shape to validate",
             ));
         }
         if !ui_children(kind) && children != "{}" && children != empty_array() {
@@ -446,4 +507,48 @@ fn ui_children(kind: &str) -> bool {
         kind,
         "column" | "row" | "scroll" | "dragSource" | "dropZone"
     )
+}
+
+/// Rewrites sole-key `__call` and `__host_callback` objects inside a literal
+/// prop map to the matching `ui::call` or `ui::callback` expression, so the
+/// strict lowering emits the action global or the callback closure instead
+/// of a marker table. Marker calls already written as expressions pass
+/// through unchanged and take the same path in `json_node`.
+fn convert_json_markers(node: JsonNode) -> Result<JsonNode, Error> {
+    match node {
+        JsonNode::Object(entries) => {
+            if entries.len() == 1
+                && matches!(entries[0].0.as_str(), "__call" | "__host_callback")
+            {
+                let (key, value) =
+                    entries.into_iter().next().expect("one entry");
+                let span = value.span();
+                let JsonNode::Expr(inner) = value else {
+                    return Err(Error::at(
+                        span,
+                        "a __call or __host_callback marker object needs a name value",
+                    ));
+                };
+                let expr: Expr = if key == "__call" {
+                    syn::parse_quote!(ui::call(#inner))
+                } else {
+                    syn::parse_quote!(ui::callback(#inner))
+                };
+                return Ok(JsonNode::Expr(Box::new(expr)));
+            }
+            let mut converted = Vec::with_capacity(entries.len());
+            for (key, value) in entries {
+                converted.push((key, convert_json_markers(value)?));
+            }
+            Ok(JsonNode::Object(converted))
+        }
+        JsonNode::Array(values) => {
+            let mut converted = Vec::with_capacity(values.len());
+            for value in values {
+                converted.push(convert_json_markers(value)?);
+            }
+            Ok(JsonNode::Array(converted))
+        }
+        JsonNode::Expr(expr) => Ok(JsonNode::Expr(expr)),
+    }
 }

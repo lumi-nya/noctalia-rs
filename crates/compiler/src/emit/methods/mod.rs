@@ -2763,7 +2763,7 @@ impl<'a> Emitter<'a> {
             "node" if name.contains("ui::") => {
                 let kind_expr = arg(args, 0, call)?;
                 let kind = self.expr(kind_expr)?.0;
-                let props = self.expr(arg(args, 1, call)?)?;
+                let props = self.props_arg(arg(args, 1, call)?)?;
                 let props = if self.strict() {
                     self.hold_props(props)
                 } else {

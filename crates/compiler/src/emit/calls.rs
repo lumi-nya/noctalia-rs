@@ -961,7 +961,7 @@ impl<'a> Emitter<'a> {
     ) -> Result<(String, Ty), Error> {
         let args = call.args.iter().collect::<Vec<_>>();
         let props = match args.first() {
-            Some(expr) => self.expr(expr)?,
+            Some(expr) => self.props_arg(expr)?,
             None => ("{}".to_owned(), Ty::TABLE),
         };
         let props = if self.strict() {

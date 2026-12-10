@@ -683,7 +683,7 @@ impl<'a> Emitter<'a> {
             let kind_expr = arg(&args, 0, call)?;
             let kind = self.expr(kind_expr)?.0;
             let props = match args.get(1) {
-                Some(props) => self.expr(props)?,
+                Some(props) => self.props_arg(props)?,
                 None => ("{}".to_owned(), Ty::TABLE),
             };
             let props = if self.strict() {

@@ -220,7 +220,10 @@ impl<'a> Emitter<'a> {
         Ok((format!("(function()\n{body}end)()"), Ty::BOOL))
     }
 
-    fn json_node(&mut self, node: &JsonNode) -> Result<(String, Ty), Error> {
+    pub(super) fn json_node(
+        &mut self,
+        node: &JsonNode,
+    ) -> Result<(String, Ty), Error> {
         match node {
             JsonNode::Object(entries) => {
                 let mut slots: Vec<(String, String, bool)> = Vec::new();
