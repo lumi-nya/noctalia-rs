@@ -477,6 +477,12 @@ impl ItemIndex {
     fn imports_name(&self, unit: usize, name: &str) -> bool {
         self.valid(unit) && self.units[unit].imports.contains_key(name)
     }
+    fn imports_std_env(&self, unit: usize, name: &str) -> bool {
+        self.valid(unit)
+            && self.units[unit].imports.get(name).is_some_and(|target| {
+                target.len() == 2 && target[0] == "std" && target[1] == "env"
+            })
+    }
 
     fn resolve_path(
         &self,
@@ -1515,6 +1521,7 @@ impl VisitMut for Resolver<'_> {
         }
         if self.lookup(&first).is_some()
             || EXTERNAL_ROOTS.contains(&first.as_str())
+            || self.index.imports_std_env(self.unit, &first)
         {
             visit_mut::visit_expr_path_mut(self, node);
             return;
@@ -2045,6 +2052,12 @@ mod tests {
             .expect_err("unknown function");
         assert!(error.message.contains("unresolved name `mystery`"));
         assert!(error.line > 0);
+    }
+    #[test]
+    fn std_env_module_paths_resolve_in_unreachable_code() {
+        report(
+            "use std::env; fn run() { let _ = env::args().count(); let _ = env::args_os().count(); let _ = std::env::args().count(); } fn main() {}",
+        );
     }
     #[test]
     fn closures_keep_captured_and_parameter_bindings() {

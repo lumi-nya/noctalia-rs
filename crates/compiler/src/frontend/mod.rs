@@ -340,6 +340,46 @@ mod tests {
         assert!(!compiled.source.contains("__host_callback"));
         assert!(!compiled.source.contains("__strict_callback"));
     }
+    #[test]
+    fn typed_frontend_lowers_env_args_to_empty_vec() {
+        for call in ["env::args()", "std::env::args()"] {
+            let text = source(&format!(
+                "use std::env;\nfn handler(_ctx: &Context) -> Result<Vec<Op>> {{ let count = {call}.count(); Ok(vec![Op::log(format!(\"{{count}}\"))]) }}"
+            ));
+            let strict = StrictOptions {
+                config: "local CONFIG = {}\n",
+                translations: "local LANGUAGES = {}\nlocal TRANSLATIONS = {}\n",
+                assets: &[],
+            };
+            let mut opts = options("handler");
+            opts.strict = Some(strict);
+            let compiled = compile_typed(&text, &opts).expect("strict compile");
+            assert!(
+                compiled
+                    .source
+                    .contains("setmetatable({}, { __noctalia_array = true })"),
+                "{}",
+                compiled.source
+            );
+            assert!(
+                compiled.source.contains("#setmetatable"),
+                "{}",
+                compiled.source
+            );
+        }
+    }
+
+    #[test]
+    fn typed_frontend_rejects_env_args_os() {
+        for call in ["env::args_os()", "std::env::args_os()"] {
+            let text = source(&format!(
+                "use std::env;\nfn handler(_ctx: &Context) -> Result<Vec<Op>> {{ let count = {call}.count(); Ok(vec![Op::log(format!(\"{{count}}\"))]) }}"
+            ));
+            let error = compile_typed(&text, &options("handler"))
+                .expect_err("args_os must stay rejected");
+            assert!(error.message.contains("args_os"), "{error:?}");
+        }
+    }
 
     fn strip_binding_renames(luau: &str) -> String {
         let chars: Vec<char> = luau.chars().collect();

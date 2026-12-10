@@ -94,3 +94,24 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
         ])
     );
 }
+
+#[test]
+fn strict_env_args_is_an_empty_vec_at_runtime() {
+    let script = compile_handler(
+        r#"
+use std::env;
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let count = env::args().count();
+    Ok(vec![Op::log(format!("{count}"))])
+}
+"#,
+        true,
+    );
+    let ctx = context("typed", "render", json!({ "source": "update" }));
+    let actual = noctalia_rs_luau::dispatch_strict(&ctx, &[("typed", &script)])
+        .expect("dispatch strict");
+    assert_eq!(
+        rust_ops(actual),
+        rust_ops(vec![Op::log("0".to_owned()), Op::log("0".to_owned())])
+    );
+}

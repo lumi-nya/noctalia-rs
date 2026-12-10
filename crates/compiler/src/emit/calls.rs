@@ -330,6 +330,25 @@ impl<'a> Emitter<'a> {
                 let key = self.expr(arg(&args, 0, call)?)?.0;
                 return Ok((format!("noctalia.getenv({key})"), Ty::OPT_STR));
             }
+            if (name == "env::args" || name == "std::env::args")
+                && !self.resolves_crate_function(call)
+            {
+                if !args.is_empty() {
+                    return Err(Error::at(
+                        call.span(),
+                        "`std::env::args` takes no arguments",
+                    ));
+                }
+                return Ok((empty_array(), Ty::STRING_LIST));
+            }
+            if (name == "env::args_os" || name == "std::env::args_os")
+                && !self.resolves_crate_function(call)
+            {
+                return Err(Error::at(
+                    call.span(),
+                    "`std::env::args_os` yields OsString values with no Luau equivalent; use `std::env::args`",
+                ));
+            }
             if name.ends_with("Number::from_f64") && args.len() == 1 {
                 let value = self.expr(arg(&args, 0, call)?)?.0;
                 return Ok((
