@@ -411,16 +411,16 @@
       "updatedAt": "2026-12-10T14:15:54.320Z"
     },
     "generated_hello_bar_handwritten": {
-      "sha": "5bf20aff760e99c8b99ae872783fd574034edf32",
+      "sha": "d39613418be78d763653b99fe9167659cb198fbf",
       "method": 1,
-      "medianMs": 0.0010215,
-      "worstMedianMs": 0.0010465,
-      "p95Ms": 0.001067,
-      "worstP95Ms": 0.0011179999999999999,
-      "p99Ms": 0.001117,
-      "worstP99Ms": 0.001197,
+      "medianMs": 0.0009620000000000001,
+      "worstMedianMs": 0.0009809999999999999,
+      "p95Ms": 0.001032,
+      "worstP95Ms": 0.001052,
+      "p99Ms": 0.001082,
+      "worstP99Ms": 0.0011020000000000001,
       "budgetMs": 0.1,
-      "updatedAt": "2026-12-10T13:19:16.185Z"
+      "updatedAt": "2026-12-10T15:21:49.048Z"
     },
     "generated_hello_bar_compiled": {
       "sha": "2285619d9d2f6da40d228c65753f4d6768718c04",
