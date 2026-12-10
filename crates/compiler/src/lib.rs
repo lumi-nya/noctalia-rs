@@ -1340,6 +1340,7 @@ pub(crate) fn is_luau_keyword(value: &str) -> bool {
         value,
         "and"
             | "break"
+            | "continue"
             | "do"
             | "else"
             | "elseif"

@@ -691,6 +691,7 @@ fn canonical_value(value: &Value) -> Value {
 mod tests {
     use super::*;
     use crate::{Meta, Op};
+    use proptest::test_runner::Config;
     use std::process;
     use std::result::Result as StdResult;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1756,5 +1757,31 @@ mod tests {
         assert_eq!(second.expect("second"), json!({ "value": 1 }));
         assert_eq!(third.expect("third"), json!({ "value": 1 }));
         assert_eq!(CALLS.load(Ordering::Relaxed), 2);
+    }
+
+    // A request cut at any byte offset, including inside a multi-byte
+    // character, reads whole once the writer finishes it.
+    proptest::proptest! {
+        #![proptest_config(Config::with_cases(48))]
+
+        #[test]
+        fn request_cut_at_any_offset_eventually_reads_whole(
+            fraction in 0u8..=20,
+        ) {
+            let spool = TestSpool::new("read-split");
+            let path = spool.spool.join("000000000001.json");
+            let text = request("boot-1", "r\u{e9}nder-\u{4e2d}").to_string();
+            let bytes = text.as_bytes();
+            let cut = bytes.len().saturating_mul(fraction as usize).div_euclid(20);
+            fs::write(&path, &bytes[..cut]).expect("partial write");
+            let writer = finish_later(&path, &bytes[cut..]);
+            let read = read_request_within(&path, Duration::from_secs(5))
+                .expect("retried request")
+                .expect("finished request");
+            writer.join().expect("writer");
+            spool.cleanup();
+            assert_eq!(read.event, "r\u{e9}nder-\u{4e2d}");
+            assert_eq!(read.boot, "boot-1");
+        }
     }
 }

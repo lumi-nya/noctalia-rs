@@ -744,7 +744,7 @@ fn bridge_requests_from(body: &str) -> Vec<Value> {
         .iter()
         .filter(|value| value.get("op").and_then(Value::as_str) == Some("log"))
         .filter_map(|value| value.get("message").and_then(Value::as_str))
-        .filter_map(|message| serde_json::from_str(message).ok())
+        .filter_map(|message| serde_json::from_str::<Value>(message).ok())
         .collect()
 }
 
@@ -791,7 +791,7 @@ fn bridge_timers_fire_materialized_callbacks_on_the_next_event() {
         .iter()
         .filter(|value| value.get("op").and_then(Value::as_str) == Some("log"))
         .filter_map(|value| value.get("message").and_then(Value::as_str))
-        .filter_map(|message| serde_json::from_str(message).ok())
+        .filter_map(|message| serde_json::from_str::<Value>(message).ok())
         .collect::<Vec<Value>>();
     let callback = requests
         .iter()
@@ -1496,4 +1496,95 @@ fn parse_source_only_compiles_the_chunk() {
     let error =
         crate::parse_source("broken", "function update( end").unwrap_err();
     assert!(error.contains("broken"), "{error}");
+}
+
+// The fixed host snapshot travels with a request exactly when it has not
+// been delivered successfully since the last rejection. Failed writes and
+// helper error lines reset delivery. Verified over arbitrary step
+// sequences against a model of the bridge state machine.
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(64))]
+
+    #[test]
+    fn fixed_host_delivery_matches_the_model(
+        steps in proptest::collection::vec(
+            proptest::sample::select(vec!["call", "fail", "error"]),
+            1..9,
+        ),
+    ) {
+        let mut body = String::new();
+        for step in &steps {
+            match *step {
+                "call" => body.push_str("  bridge.call(\"render\", {})\n"),
+                "fail" => body.push_str("  fail_next_write = true\n"),
+                _ => body.push_str("  on_line_sink('{\"control\":\"error\",\"message\":\"rejected\"}')\n"),
+            }
+        }
+        // Dispatch caches runtimes by entry, data dir, and source identity,
+        // and other tests run in parallel against the same defaults. Each
+        // case gets its own entry and data dir so no runtime is shared.
+        static CASE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let case = CASE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let requests = {
+            let bridge = noctalia_rs::bridge::SOURCE
+                .replace("{{HELPER}}", "helper")
+                .replace("{{PREFIX}}", "prefix");
+            let source = format!(
+                "{BRIDGE_STUBS}\nlocal bridge = (function()\n{bridge}\nend)()\n\
+                 bridge.setup(\"service\", {{\"name\"}})\n\
+                 function update()\n{body}end\n"
+            );
+            let entry = format!("entry{case}");
+            let ctx = Context::new(
+                Parts {
+                    entry: entry.clone(),
+                    event: "update".to_owned(),
+                    payload: json!({}),
+                    config: json!({ "name": "bench" }),
+                    state: json!({}),
+                    host: json!({
+                        "now_ms": 1_700_000_000_i64,
+                        "setting": { "shell.time_format": "time" },
+                        "colors": { "primary": "#fff" },
+                    }),
+                    data_dir: PathBuf::from(format!("/tmp/noctalia-prop-{case}")),
+                },
+                json!({}),
+            );
+            let ops = dispatch(&ctx, &[(&entry, source.as_str())]).expect("dispatch");
+            ops.iter()
+                .map(|op| serde_json::to_value(op).expect("serialize op"))
+                .collect::<Vec<_>>()
+                .iter()
+                .filter(|value| value.get("op").and_then(Value::as_str) == Some("log"))
+                .filter_map(|value| value.get("message").and_then(Value::as_str))
+                .filter_map(|message| serde_json::from_str::<Value>(message).ok())
+                .collect::<Vec<_>>()
+        };
+                // Model the bridge: a successful write that carried the fixed host
+        // marks it delivered. A failed write never marks it. An error line
+        // from the helper marks it undelivered again.
+        let mut delivered = false;
+        let mut fail_armed = false;
+        let mut expected: Vec<bool> = Vec::new();
+        for step in &steps {
+            match *step {
+                "call" => {
+                    if fail_armed {
+                        fail_armed = false;
+                    } else {
+                        expected.push(!delivered);
+                        delivered = true;
+                    }
+                }
+                "fail" => fail_armed = true,
+                _ => delivered = false,
+            }
+        }
+        let actual: Vec<bool> = requests
+            .iter()
+            .map(|request| request.get("host_fixed").is_some())
+            .collect();
+        assert_eq!(actual, expected, "steps: {steps:?}");
+    }
 }
