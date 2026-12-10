@@ -218,7 +218,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 "#;
     let compiled = compile_ok(handler, "handler", EntryKind::Widget);
-    assert_all(&compiled.source, &["or nil) == nil)"]);
+    assert!(compiled.source.contains("or nil) == nil)"));
 }
 
 #[test]
@@ -252,7 +252,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
         );
     }
     assert!(compiled.events.is_empty());
-    assert_all(&compiled.source, &["noctalia.log(\"tick\")"]);
+    assert!(compiled.source.contains("noctalia.log(\"tick\")"));
 }
 
 #[test]
@@ -267,7 +267,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 "#;
     let compiled = compile_ok(handler, "handler", EntryKind::Widget);
-    assert_all(&compiled.source, &["function onClick()"]);
+    assert!(compiled.source.contains("function onClick()"));
     assert_eq!(compiled.events, vec!["click"]);
 }
 
@@ -362,7 +362,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
         &compiled.source,
         &["count = 0, label = \"\"", "local name = __t"],
     );
-    assert_all(&compiled.source, &["local index = (__t"]);
+    assert!(compiled.source.contains("local index = (__t"));
 }
 
 #[test]
@@ -386,7 +386,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
         &compiled.source,
         &["{ false, false, false }", "while (value < 10) do"],
     );
-    assert_all(&compiled.source, &["break"]);
+    assert!(compiled.source.contains("break"));
 }
 
 #[test]

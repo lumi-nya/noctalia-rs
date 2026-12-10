@@ -54,7 +54,7 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
 "#;
     let compiled = compile_ok(handler, "widget", EntryKind::Widget);
     assert_all(&compiled.source, &["ipairs(", "if true then"]);
-    assert_all(&compiled.source, &["if (noctalia.nowMs() > 0) then"]);
+    assert!(compiled.source.contains("if (noctalia.nowMs() > 0) then"));
 }
 
 #[test]
@@ -132,7 +132,7 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
 }
 "#;
     let compiled = compile_ok(handler, "widget", EntryKind::Widget);
-    assert_all(&compiled.source, &["function(__value)"]);
+    assert!(compiled.source.contains("function(__value)"));
 }
 
 #[test]
@@ -174,7 +174,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
         &["math.floor(value)", "local __base, __part"],
     );
     assert_all(&compiled.source, &["replace_all(", "string.gsub("]);
-    assert_all(&compiled.source, &["json.encode("]);
+    assert!(compiled.source.contains("json.encode("));
 }
 
 #[test]
@@ -191,7 +191,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
         &compiled.source,
         &["local text, ", "noctalia.readFile(\"/tmp/x\")"],
     );
-    assert_all(&compiled.source, &["noctalia.loadFont(\"font.ttf\")"]);
+    assert!(compiled.source.contains("noctalia.loadFont(\"font.ttf\")"));
 }
 
 #[test]
@@ -207,7 +207,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     let error =
         compile(&source(handler), &options("handler", EntryKind::Service))
             .expect_err("bails");
-    assert_all(&error.message, &["must be discarded"]);
+    assert!(error.message.contains("must be discarded"));
     assert!(error.line > 0 && error.column > 0);
 }
 
@@ -303,7 +303,11 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
         &compiled.source,
         &["math.randomseed(7)", "math.random(1, 6)"],
     );
-    assert_all(&compiled.source, &["noctalia.trp(\"key\", 3, { name = "]);
+    assert!(
+        compiled
+            .source
+            .contains("noctalia.trp(\"key\", 3, { name = ")
+    );
 }
 
 #[test]
@@ -337,7 +341,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
         &options("handler", EntryKind::Service),
     )
     .expect_err("unknown host path");
-    assert_all(&error.message, &["host path `missing`"]);
+    assert!(error.message.contains("host path `missing`"));
 }
 
 #[test]
@@ -489,7 +493,11 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
         "{}",
         compiled.source
     );
-    assert_all(&compiled.source, &["local function join(value, separator)"]);
+    assert!(
+        compiled
+            .source
+            .contains("local function join(value, separator)")
+    );
 }
 
 #[test]
@@ -531,7 +539,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     let compiled =
         compile(&source(set), &options("handler", EntryKind::Service))
             .expect("compiles as a map removal");
-    assert_all(&compiled.source, &["names[\"a\"] = nil"]);
+    assert!(compiled.source.contains("names[\"a\"] = nil"));
 }
 
 #[test]
@@ -670,7 +678,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 "#;
     let error = compile(&source(used), &options("handler", EntryKind::Service))
         .expect_err("bails");
-    assert_all(&error.message, &["must be discarded"]);
+    assert!(error.message.contains("must be discarded"));
 }
 
 #[test]

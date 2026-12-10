@@ -55,7 +55,7 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
 "#;
     let compiled = compile_ok(handler, "widget", EntryKind::Widget);
     assert_all(&compiled.source, &["(function()", "end)()"]);
-    assert_all(&compiled.source, &["for index = 0, (3) - 1 do"]);
+    assert!(compiled.source.contains("for index = 0, (3) - 1 do"));
 }
 
 #[test]
@@ -80,7 +80,7 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
         &["local first, second =", "local value = __t"],
     );
     assert!(!compiled.source.contains("if __static"));
-    assert_all(&compiled.source, &["if (((value ~= nil)))"]);
+    assert!(compiled.source.contains("if (((value ~= nil)))"));
     assert!(!compiled.source.contains("if __static"));
 }
 
@@ -124,7 +124,7 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
 }
 "#;
     let compiled = compile_ok(handler, "widget", EntryKind::Widget);
-    assert_all(&compiled.source, &["type("]);
+    assert!(compiled.source.contains("type("));
 }
 
 #[test]
@@ -143,7 +143,7 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
 }
 "#;
     let compiled = compile_ok(handler, "widget", EntryKind::Widget);
-    assert_all(&compiled.source, &["tuple[1]"]);
+    assert!(compiled.source.contains("tuple[1]"));
 }
 
 #[test]
@@ -160,7 +160,7 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
 }
 "#;
     let compiled = compile_ok(handler, "widget", EntryKind::Widget);
-    assert_all(&compiled.source, &["~= nil"]);
+    assert!(compiled.source.contains("~= nil"));
 
     for handler in [
         "fn widget(ctx: &Context) -> Result<Vec<Op>> { let value = ctx.config_str(\"message\").map(|a: i64, b: i64| a + b); let _ = value; Ok(vec![]) }",
@@ -207,7 +207,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 "#;
     let compiled = compile_ok(handler, "handler", EntryKind::Service);
     assert_all(&compiled.source, &["type(", " or "]);
-    assert_all(&compiled.source, &[" == nil"]);
+    assert!(compiled.source.contains(" == nil"));
 }
 
 #[test]

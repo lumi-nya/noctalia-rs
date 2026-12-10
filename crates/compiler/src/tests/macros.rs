@@ -24,7 +24,7 @@ fn service(ctx: &Context) -> Result<Vec<Op>> {
         &compiled.source,
         &["noctalia.getConfig(\"name\")", "== nil then __t"],
     );
-    assert_all(&compiled.source, &["= \"bench\" end"]);
+    assert!(compiled.source.contains("= \"bench\" end"));
     assert!(!compiled.source.contains("body_load"));
     assert!(!compiled.source.contains("noctalia.state.watch(STATE_KEY"));
 }
@@ -73,7 +73,7 @@ fn launcher(ctx: &Context) -> Result<Vec<Op>> {
             "launcher.setResults(text, setmetatable({}, { __noctalia_array = true }))",
         ],
     );
-    assert_all(&compiled.source, &["last_query"]);
+    assert!(compiled.source.contains("last_query"));
     assert_eq!(compiled.events, vec!["activate", "query", "search"]);
 }
 
@@ -132,7 +132,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     let error =
         compile(&source(handler), &options("handler", EntryKind::Service))
             .expect_err("bails");
-    assert_all(&error.message, &["JSON parsing into `Rpc`"]);
+    assert!(error.message.contains("JSON parsing into `Rpc`"));
     assert!(error.line > 0 && error.column > 0);
 }
 

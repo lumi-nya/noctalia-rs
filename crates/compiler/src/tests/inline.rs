@@ -7,7 +7,7 @@ fn rejects_a_missing_handler() {
         &options("widget", EntryKind::Widget),
     )
     .expect_err("missing");
-    assert_all(&error.message, &["no function named `widget`"]);
+    assert!(error.message.contains("no function named `widget`"));
 }
 
 #[test]
@@ -27,7 +27,7 @@ fn rejects_bad_signatures_and_duplicates() {
     let error =
         compile(&source(duplicate), &options("handler", EntryKind::Widget))
             .expect_err("duplicate");
-    assert_all(&error.message, &["more than once"]);
+    assert!(error.message.contains("more than once"));
 }
 
 #[test]
@@ -74,9 +74,9 @@ pub fn handle(ctx: &Context) -> Result<Vec<Op>> {
         &compiled.source,
         &["barWidget.setText(", "noctalia.getConfig(\"message\")"],
     );
-    assert_all(&compiled.source, &["== nil then"]);
+    assert!(compiled.source.contains("== nil then"));
     assert!(!compiled.source.contains("widget::handle"));
-    assert_all(&compiled.source, &["do\n"]);
+    assert!(compiled.source.contains("do\n"));
 }
 
 #[test]
@@ -96,7 +96,7 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
 "#;
     let compiled = compile_ok(handler, "widget", EntryKind::Widget);
     assert_all(&compiled.source, &["do\n", "barWidget.setText(\"top\")"]);
-    assert_all(&compiled.source, &["noctalia.log(\"done\")"]);
+    assert!(compiled.source.contains("noctalia.log(\"done\")"));
 }
 
 #[test]
@@ -117,7 +117,7 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
         &compiled.source,
         &["local __t1", "__t1 = \"shown \" .. noctalia.nowMs()"],
     );
-    assert_all(&compiled.source, &["barWidget.setText(__t1)"]);
+    assert!(compiled.source.contains("barWidget.setText(__t1)"));
 }
 
 #[test]
@@ -187,7 +187,7 @@ pub fn handle(ctx: &Context) -> Result<Vec<Op>> {
         &module_options("panel_handler", EntryKind::Panel, &modules),
     )
     .expect("compiles");
-    assert_all(&compiled.source, &["noctalia.log(\"render\")"]);
+    assert!(compiled.source.contains("noctalia.log(\"render\")"));
 }
 
 #[test]
@@ -212,7 +212,7 @@ pub const STATE: &str = "example.state";
         &module_options("widget", EntryKind::Widget, &modules),
     )
     .expect("compiles");
-    assert_all(&compiled.source, &["state.set(\"example.state\""]);
+    assert!(compiled.source.contains("state.set(\"example.state\""));
 }
 
 #[test]
@@ -265,7 +265,7 @@ fn compiles_closures_in_helpers() {
     let compiled =
         compile(&source(&handler), &options("widget", EntryKind::Widget))
             .expect("compiles");
-    assert_all(&compiled.source, &["function(a)"]);
+    assert!(compiled.source.contains("function(a)"));
 }
 
 #[test]
@@ -283,7 +283,7 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
 "#;
     let compiled = compile_ok(handler, "widget", EntryKind::Widget);
     assert_all(&compiled.source, &[" .. (\"x\")", " .. (\"y\")"]);
-    assert_all(&compiled.source, &["noctalia.log(word)"]);
+    assert!(compiled.source.contains("noctalia.log(word)"));
 }
 
 #[test]
@@ -409,7 +409,7 @@ mod inner {
 }
 "#;
     let compiled = compile_ok(handler, "widget", EntryKind::Widget);
-    assert_all(&compiled.source, &["noctalia.log(\"inner\")"]);
+    assert!(compiled.source.contains("noctalia.log(\"inner\")"));
 }
 
 #[test]
@@ -495,7 +495,7 @@ pub mod nested {
         &module_options("widget", EntryKind::Widget, &modules),
     )
     .expect("compiles");
-    assert_all(&compiled.source, &["state.set(\"example.state\""]);
+    assert!(compiled.source.contains("state.set(\"example.state\""));
 }
 
 #[test]
@@ -515,7 +515,7 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
 }
 "#;
     let compiled = compile_ok(handler, "widget", EntryKind::Widget);
-    assert_all(&compiled.source, &["noctalia.log(\"render\")"]);
+    assert!(compiled.source.contains("noctalia.log(\"render\")"));
 }
 
 #[test]
@@ -642,7 +642,7 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
 }
 "#;
     let compiled = compile_ok(handler, "widget", EntryKind::Widget);
-    assert_all(&compiled.source, &["__local_"]);
+    assert!(compiled.source.contains("__local_"));
 }
 
 #[test]
@@ -846,7 +846,7 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
 }
 "#;
     let compiled = compile_ok(handler, "widget", EntryKind::Widget);
-    assert_all(&compiled.source, &["nums[(index) + 1] = value"]);
+    assert!(compiled.source.contains("nums[(index) + 1] = value"));
 }
 
 #[test]
@@ -891,7 +891,7 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
 }
 "#;
     let compiled = compile_ok(handler, "widget", EntryKind::Widget);
-    assert_all(&compiled.source, &["(function()"]);
+    assert!(compiled.source.contains("(function()"));
     assert_eq!(compiled.source.matches("total = n").count(), 2);
 }
 
@@ -953,7 +953,7 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
 }
 "#;
     let compiled = compile_ok(handler, "widget", EntryKind::Widget);
-    assert_all(&compiled.source, &["((n + extra) + 2)"]);
+    assert!(compiled.source.contains("((n + extra) + 2)"));
 }
 
 #[test]

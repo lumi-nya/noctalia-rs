@@ -45,7 +45,11 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
             "function onActivate(id) body_activate(id) end",
         ],
     );
-    assert_all(&compiled.source, &["local function body_activate(arg_id)"]);
+    assert!(
+        compiled
+            .source
+            .contains("local function body_activate(arg_id)")
+    );
 
     let unmapped = r#"
 fn handler(ctx: &Context) -> Result<Vec<Op>> {
@@ -63,7 +67,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
         &compiled.source,
         &["local PAYLOAD_UPDATE", "local PAYLOAD_LOAD"],
     );
-    assert_all(&compiled.source, &["body_activate(payload)"]);
+    assert!(compiled.source.contains("body_activate(payload)"));
 
     let escaping = r#"
 fn handler(ctx: &Context) -> Result<Vec<Op>> {
@@ -140,7 +144,7 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
 }
 "#;
     let compiled = compile_ok(handler, "widget", EntryKind::Widget);
-    assert_all(&compiled.source, &["__static_main__CELL"]);
+    assert!(compiled.source.contains("__static_main__CELL"));
 }
 
 #[test]
@@ -171,7 +175,7 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
 }
 "#;
     let compiled = compile_ok(handler, "widget", EntryKind::Widget);
-    assert_all(&compiled.source, &["local __static_main__CONFIG"]);
+    assert!(compiled.source.contains("local __static_main__CONFIG"));
 }
 
 #[test]

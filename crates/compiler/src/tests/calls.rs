@@ -37,7 +37,7 @@ fn panel(ctx: &Context) -> Result<Vec<Op>> {
         &compiled.source,
         &["panel.render(tree)", "panel.setWantsSecondTicks(true)"],
     );
-    assert_all(&compiled.source, &["--!nonstrict"]);
+    assert!(compiled.source.contains("--!nonstrict"));
 }
 
 #[test]
@@ -60,7 +60,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
             "if __t1 == nil then",
         ],
     );
-    assert_all(&compiled.source, &["if __t3 == nil then"]);
+    assert!(compiled.source.contains("if __t3 == nil then"));
     assert!(
         !compiled
             .source

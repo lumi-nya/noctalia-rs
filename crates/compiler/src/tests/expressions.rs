@@ -209,7 +209,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     );
     assert_all(&compiled.source, &["string.lower(", "string.find("]);
     assert_all(&compiled.source, &["#lowered", "local __t1"]);
-    assert_all(&compiled.source, &["if hit then"]);
+    assert!(compiled.source.contains("if hit then"));
 }
 
 #[test]
@@ -232,7 +232,7 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
 }
 "#;
     let compiled = compile_ok(handler, "widget", EntryKind::Widget);
-    assert_all(&compiled.source, &["== nil then return end"]);
+    assert!(compiled.source.contains("== nil then return end"));
 }
 
 #[test]
@@ -263,7 +263,7 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
 }
 "#;
     let compiled = compile_ok(handler, "widget", EntryKind::Widget);
-    assert_all(&compiled.source, &["noctalia.getConfig"]);
+    assert!(compiled.source.contains("noctalia.getConfig"));
 }
 
 #[test]
@@ -296,7 +296,7 @@ fn widget(_ctx: &Context) -> Result<Vec<Op>> {
 }
 "#;
     let compiled = compile_ok(handler, "widget", EntryKind::Widget);
-    assert_all(&compiled.source, &["local a, b ="]);
+    assert!(compiled.source.contains("local a, b ="));
 }
 
 #[test]
@@ -317,7 +317,7 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
         &compiled.source,
         &["function(value)", "function(left, right)"],
     );
-    assert_all(&compiled.source, &["double(2)"]);
+    assert!(compiled.source.contains("double(2)"));
 }
 
 #[test]
@@ -359,7 +359,7 @@ fn mut_helper(state: &mut State, _ctx: &Context) {
     }
 
     let compiled = compile_ok(handler, "widget", EntryKind::Widget);
-    assert_all(&compiled.source, &["noctalia.getConfig"]);
+    assert!(compiled.source.contains("noctalia.getConfig"));
 }
 
 #[test]
@@ -384,7 +384,7 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
 }
 "#;
     let compiled = compile_ok(handler, "widget", EntryKind::Widget);
-    assert_all(&compiled.source, &["noctalia.nowMs()"]);
+    assert!(compiled.source.contains("noctalia.nowMs()"));
 }
 
 #[test]
