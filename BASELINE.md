@@ -696,3 +696,134 @@ Baselines for this measure live in `.tmp/corpus-scan/`, labelled with
 `62621fd`: `md5/62621fd.json`, `results/62621fd-{strict,auto,off}-entry.json`,
 and `results/parse-62621fd-{strict,auto}.json`. A baseline labelled with a
 different SHA is not reused.
+
+## All-errors corpus scan at e195d75
+
+Measured on `e195d75` (v0.5.0) with the committed scan tool
+(`harness/src/bin/corpus-scan.rs`, library in
+`harness/src/corpus_scan.rs`). Corpus: 366 plugins, 1,067 entries,
+unedited, read through absolute paths so `include_str!` resolution
+matches a real build. The corpus md5 snapshot covers 4,590 files
+(excluding `target/` build artifacts) and is identical before and
+after the scan (snapshot md5 `aef718017534cd1c2b22988095858273`).
+
+The scan builds the same compiler `Options` the build script builds
+(handler site, resolved `include_str!` sources, module list, string
+and entry settings, state key, strict context) and compiles through
+`noctalia_rs_compiler` directly. Per entry and mode it records every
+blocker the pipeline stages report, labelled by stage, instead of
+only the first error. Compat is complete (every rejection in every
+file). Effects records every finding the classifier returns, at most
+one per reachable function. The typed frontend and the emitter stop
+at one error each and their blockers carry `complete: false`. The
+emitter blocker is recorded only when the compat, program, and
+effects stages pass, because `compile` never reaches the emitter
+otherwise, and the record says `emitter_reached: false` in that case.
+Status follows the build-script compile result. Blockers are
+independent stage probes, so a strict entry can generate a script
+and still carry a typed-frontend blocker.
+
+| Mode | Entries enumerated | Scripts generated | Scripts parse | Work OK |
+| :-- | --: | --: | --: | --: |
+| strict | 1,067 | 129 | 129 / 129 | 129 |
+| auto | 1,067 | 254 | 254 / 254 | 1,067 |
+| off | 1,067 | 0 | 0 | 1,067 |
+
+This reproduces the December `62621fd` measure exactly at `e195d75`
+(strict 129, auto 254 scripts, off 1,067). Auto work OK counts its
+254 compiled entries plus 813 bridged entries (805 emitter failures
+kept on the bridge plus 8 handlers not found in crate source, and no
+fatal errors). No entry panicked and no plugin failed to enumerate.
+
+Blocker histogram by stage, all-errors scan:
+
+| Mode | Stage | Blockers | Entries |
+| :-- | :-- | --: | --: |
+| strict | compat | 344 | 56 |
+| strict | effects | 79 | 59 |
+| strict | typed-frontend | 1,059 | 1,059 |
+| strict | emitter | 835 | 835 |
+| strict | handler | 8 | 8 |
+| strict | program | 0 | 0 |
+| auto | emitter | 805 | 805 |
+| auto | handler | 8 | 8 |
+| auto | effects | 0 | 0 |
+| off | any | 0 | 0 |
+
+Strict mode records 2,325 blockers in total. One entry carries at
+most 22 (`timezone-hub/panel[0]`). No blocked strict entry is missing
+a blocker. The typed frontend rejects 1,059 of 1,067 entries,
+including all 129 entries the source emitter generates in strict
+mode: 1,043 are an unresolved name in the typed frontend (the first
+name in each file, for example `plugin`) and 16 are a macro
+repetition shape. The typed transform therefore gates no corpus
+entry today beyond what the source emitter already decides.
+
+Top blocker classes (quoted names and numbers collapsed to one
+template per class):
+
+| Stage | Class | Blockers |
+| :-- | :-- | --: |
+| compat | `raw pointer` | 78 |
+| compat | `yield_now` | 59 |
+| compat | `Coroutine` | 43 |
+| compat | `std::ptr` | 34 |
+| compat | `Parts` | 27 |
+| effects | no API 57 mapping for pretty JSON encoding | 39 |
+| effects | raw pointers have no Luau value | 12 |
+| effects | unsafe blocks have no Luau equivalent | 6 |
+| effects | threads have no API 57 member | 6 |
+| typed-frontend | unresolved name in typed frontend | 1,043 |
+| typed-frontend | macro repetition needs `*` or `+` | 16 |
+| emitter (strict) | strict UI props must come from `Props::new()` | 199 |
+| emitter (strict) | strict config keys must be string literals declared in the manifest | 159 |
+| emitter (strict) | method not supported by the Luau compiler | 63 |
+| emitter (strict) | assignment through a temporary or call result | 46 |
+| emitter (strict) | assignment through an unproven dereference | 21 |
+| emitter (strict) | match used as a value cannot leave the function | 17 |
+| emitter (strict) | helper call in a loop condition | 16 |
+| emitter (auto) | assignment through a temporary or call result | 106 |
+| emitter (auto) | native function must be `pub` for generated dispatch | 99 |
+| emitter (auto) | native function cannot take `&mut` parameters | 99 |
+| emitter (auto) | native return type cannot be proven to serialize to JSON | 59 |
+| emitter (auto) | native parameter type cannot be proven to deserialize from JSON | 48 |
+
+Exact commands, run from the repository root at `e195d75`:
+
+```sh
+(cd /home/user/projects/community-plugins-rs && find . -type f -not -path "*/target/*" -not -path "./.git/*" -print0 | sort -z | xargs -0 md5sum) > .tmp/corpus-scan/md5/e195d75-before.txt
+flock "$(git rev-parse --path-format=absolute --git-common-dir)/global_flock" -c 'nix develop --command cargo run --quiet --manifest-path harness/Cargo.toml --release --bin corpus-scan -- /home/user/projects/community-plugins-rs --sha e195d75 --out .tmp/corpus-scan/results/e195d75.json'
+(cd /home/user/projects/community-plugins-rs && find . -type f -not -path "*/target/*" -not -path "./.git/*" -print0 | sort -z | xargs -0 md5sum) > .tmp/corpus-scan/md5/e195d75-after.txt
+diff .tmp/corpus-scan/md5/e195d75-before.txt .tmp/corpus-scan/md5/e195d75-after.txt
+```
+
+Raw output lives in `.tmp/corpus-scan/` (not committed), labelled
+with `e195d75`: `results/e195d75.json` and
+`md5/e195d75-{before,after}.txt`. A baseline labelled with a
+different SHA is not reused.
+
+### Rebase rerun at 5bf20af
+
+This branch rebased onto `5bf20af` (#76, #79, #80, #81, #82, and #83
+landed on main after `e195d75`). The same scan at `5bf20af` gives
+strict 144 generated and 144 / 144 parsing, auto 248 generated and
+248 / 248 parsing with 1,067 / 1,067 work OK, and off 1,067 / 1,067.
+The corpus md5 snapshot is again identical before and after (4,590
+files, same snapshot md5 as above). Strict stage totals against
+`e195d75` are compat 344, effects 79, typed-frontend 1,059, emitter
+820 (was 835), and handler 8. The typed classes split into 1,041
+unresolved names, 16 macro repetitions, and 2 ambiguous names.
+Against `e195d75`, strict gained 16 entries and lost 1 for a net of
+144: `screen-toolkit/shortcut[0]` stopped generating (the unproven
+`LazyLock` write from #76), and the dynamic config key routing from
+#79 let 16 entries generate, including
+`audio-switcher/launcher_provider[0]`, `currency-exchange/widget[0]`,
+`cursor/service[0]`, `ocr/widget[0]`, and `wfmu/service[0]`. Auto
+lost the same 6 compiled scripts against `e195d75` as at `9f5da6a`
+(`agent-glow/desktop_widget[0]`, `agent-glow/panel[0]`,
+`screen-toolkit/shortcut[0]`, `shipyard/widget[0]`,
+`tailnet/desktop_widget[0]`, and `tailscale/widget[0]`), which now
+bridge, and gained none. Raw output for this rerun is labelled
+`5bf20af` in `.tmp/corpus-scan/`: `results/5bf20af.json` and
+`md5/5bf20af-{before,after}.txt`. The `e195d75` section above stays
+as measured at that SHA and is not relabelled.

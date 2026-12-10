@@ -40,21 +40,32 @@ pub(crate) fn reject(
     module: &str,
     primary: bool,
 ) -> Result<(), Error> {
-    let file = syn::parse_file(source)
-        .map_err(|error| Error::from(error).with_file(module))?;
+    match reject_all(source, module, primary).into_iter().next() {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+/// Every strict-mode rejection in one file, in visit order.
+pub(crate) fn reject_all(
+    source: &str,
+    module: &str,
+    primary: bool,
+) -> Vec<Error> {
+    let file = match syn::parse_file(source) {
+        Ok(file) => file,
+        Err(error) => return vec![Error::from(error).with_file(module)],
+    };
     let mut collector = AliasCollector::default();
     collector.visit_file(&file);
     let mut checker = Checker {
         module,
         primary,
         aliases: collector.aliases,
-        error: None,
+        errors: Vec::new(),
     };
     checker.visit_file(&file);
-    match checker.error {
-        Some(error) => Err(error),
-        None => Ok(()),
-    }
+    checker.errors
 }
 
 #[derive(Default)]
@@ -144,7 +155,7 @@ struct Checker<'a> {
     module: &'a str,
     primary: bool,
     aliases: Aliases,
-    error: Option<Error>,
+    errors: Vec<Error>,
 }
 
 impl Checker<'_> {
@@ -185,18 +196,16 @@ impl Checker<'_> {
     }
 
     fn fail(&mut self, span: Span, name: &str) {
-        if self.error.is_some() {
-            return;
-        }
         let message = format!(
             "`{name}` needs the helper runtime and cannot run in strict mode; use `noctalia_rs::compat` with `auto` or `off`"
         );
         let error = Error::at(span, message);
-        self.error = Some(if self.primary {
+        let error = if self.primary {
             error
         } else {
             error.with_file(self.module)
-        });
+        };
+        self.errors.push(error);
     }
 
     fn check_segments(&mut self, segments: &[String], span: Span) {

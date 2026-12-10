@@ -1,5 +1,6 @@
 mod compat;
 pub mod config;
+pub mod diagnose;
 mod effects;
 mod emit;
 mod error;
@@ -18,6 +19,7 @@ use std::fmt::Write as _;
 use syn::spanned::Spanned;
 use syn::{FnArg, Pat, Type};
 
+pub use diagnose::{Blocker, Diagnosis, diagnose_stages};
 pub use error::Error;
 pub use report::BoundaryReport;
 pub use strict::StrictOptions;

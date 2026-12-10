@@ -131,7 +131,7 @@ fn visit_vec_elements<V: syn::visit_mut::VisitMut>(
     mac.tokens = elements.to_token_stream();
     true
 }
-fn transform_named(
+pub(crate) fn transform_named(
     files: &mut [File],
     file_names: &[String],
 ) -> Result<FrontendReport, Error> {

@@ -18,11 +18,17 @@ toml = "0.8"
 wayland-client = "0.31"
 wayland-protocols-misc = { version = "0.3", features = ["client"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+noctalia-rs-build = { path = "../crates/build" }
+noctalia-rs-compiler = { path = "../crates/compiler" }
+noctalia-rs-luau = { path = "../crates/luau" }
 
 [[bin]]
 name = "noctalia-harness"
 path = "src/main.rs"
 
+[[bin]]
+name = "corpus-scan"
+path = "src/bin/corpus-scan.rs"
 [profile.release]
 lto = "fat"
 codegen-units = 1
