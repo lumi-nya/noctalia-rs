@@ -219,16 +219,16 @@
       "updatedAt": "2026-11-23T21:12:02.373Z"
     },
     "callback_dispatch_luau": {
-      "sha": "5d9b6c961977dc1c7c35a975aa888a8151e0adc2",
+      "sha": "e42e18ef045e4fbaa3a04cbcb6a0761ec39ea6bd",
       "method": 1,
-      "medianMs": 0.002605,
-      "worstMedianMs": 0.002745,
-      "p95Ms": 0.002725,
-      "worstP95Ms": 0.002836,
-      "p99Ms": 0.002915,
-      "worstP99Ms": 0.0033459999999999996,
+      "medianMs": 0.002941,
+      "worstMedianMs": 0.003034,
+      "p95Ms": 0.003087,
+      "worstP95Ms": 0.0031509999999999997,
+      "p99Ms": 0.003187,
+      "worstP99Ms": 0.00334,
       "budgetMs": 5,
-      "updatedAt": "2026-12-09T18:16:43.565Z"
+      "updatedAt": "2026-12-10T05:08:28.102Z"
     },
     "callback_dispatch_rust": {
       "sha": "d79b39ea5e3bedf6b733584e5e130229ddedae2c",
@@ -243,16 +243,16 @@
       "updatedAt": "2026-11-23T21:12:02.373Z"
     },
     "service_update_luau": {
-      "sha": "5d9b6c961977dc1c7c35a975aa888a8151e0adc2",
+      "sha": "e42e18ef045e4fbaa3a04cbcb6a0761ec39ea6bd",
       "method": 1,
-      "medianMs": 0.008917999999999999,
-      "worstMedianMs": 0.009027999999999998,
-      "p95Ms": 0.012028,
-      "worstP95Ms": 0.012369,
-      "p99Ms": 0.021171,
-      "worstP99Ms": 0.032598,
+      "medianMs": 0.013418499999999998,
+      "worstMedianMs": 0.0136525,
+      "p95Ms": 0.016854000000000004,
+      "worstP95Ms": 0.017419999999999998,
+      "p99Ms": 0.018102999999999998,
+      "worstP99Ms": 0.024484000000000002,
       "budgetMs": 10,
-      "updatedAt": "2026-12-09T18:16:43.565Z"
+      "updatedAt": "2026-12-10T05:08:28.102Z"
     },
     "service_update_rust": {
       "sha": "87b385b19cc8710e126ad523623298d63778b80e",
@@ -339,16 +339,16 @@
       "updatedAt": "2026-12-03T02:08:42.952Z"
     },
     "plugin_als_brightness_luau": {
-      "sha": "d3b84ef0da2767dfd012472b5c1399aad9f9c6a4",
+      "sha": "e42e18ef045e4fbaa3a04cbcb6a0761ec39ea6bd",
       "method": 1,
-      "medianMs": 0.1865655,
-      "worstMedianMs": 0.1900155,
-      "p95Ms": 0.198298,
-      "worstP95Ms": 0.212119,
-      "p99Ms": 0.204598,
-      "worstP99Ms": 0.250167,
+      "medianMs": 0.1839875,
+      "worstMedianMs": 0.185124,
+      "p95Ms": 0.192215,
+      "worstP95Ms": 0.208848,
+      "p99Ms": 0.19629,
+      "worstP99Ms": 0.222378,
       "budgetMs": 2,
-      "updatedAt": "2026-12-03T04:51:18.056Z"
+      "updatedAt": "2026-12-10T05:08:28.102Z"
     },
     "plugin_als_brightness_rust": {
       "sha": "b5edd2a039dfd82aeaf1263c157e1884a1113835",
@@ -423,16 +423,16 @@
       "updatedAt": "2026-12-03T12:58:21.789Z"
     },
     "generated_hello_bar_compiled": {
-      "sha": "5d9b6c961977dc1c7c35a975aa888a8151e0adc2",
+      "sha": "e42e18ef045e4fbaa3a04cbcb6a0761ec39ea6bd",
       "method": 1,
-      "medianMs": 0.002159,
-      "worstMedianMs": 0.0022110000000000003,
-      "p95Ms": 0.002278,
-      "worstP95Ms": 0.002407,
-      "p99Ms": 0.002307,
-      "worstP99Ms": 0.016402999999999997,
+      "medianMs": 0.002775,
+      "worstMedianMs": 0.0027910000000000005,
+      "p95Ms": 0.002886,
+      "worstP95Ms": 0.0029280000000000005,
+      "p99Ms": 0.002927,
+      "worstP99Ms": 0.003031,
       "budgetMs": 0.1,
-      "updatedAt": "2026-12-09T18:16:43.565Z"
+      "updatedAt": "2026-12-10T05:08:28.102Z"
     },
     "generated_ui_panel_handwritten": {
       "sha": "df72e299c88bad8a85616cf3227d27e39353698c",
@@ -495,16 +495,16 @@
       "updatedAt": "2026-11-30T16:04:22.021Z"
     },
     "native_batch_batched": {
-      "sha": "df72e299c88bad8a85616cf3227d27e39353698c",
+      "sha": "e42e18ef045e4fbaa3a04cbcb6a0761ec39ea6bd",
       "method": 1,
-      "medianMs": 0.1109375,
-      "worstMedianMs": 0.116503,
-      "p95Ms": 0.14225500000000002,
-      "worstP95Ms": 0.167864,
-      "p99Ms": 0.16639099999999998,
-      "worstP99Ms": 0.171941,
+      "medianMs": 0.075315,
+      "worstMedianMs": 0.0779965,
+      "p95Ms": 0.09159599999999998,
+      "worstP95Ms": 0.118823,
+      "p99Ms": 0.106813,
+      "worstP99Ms": 0.151643,
       "budgetMs": 20,
-      "updatedAt": "2026-11-30T16:04:22.021Z"
+      "updatedAt": "2026-12-10T05:08:28.102Z"
     },
     "native_batch_sequential": {
       "sha": "36ef7ef0e55c3af92f51cf43d67fe217dd23e421",
