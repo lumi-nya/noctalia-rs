@@ -315,13 +315,30 @@ impl<'a> Emitter<'a> {
                 }
                 let name = self.temp();
                 self.line(&format!("local {name}"));
+                let let_frame = condition_contains_let(&item.cond);
+                if let_frame {
+                    self.push_let_frame();
+                }
                 let condition = match strip_reference(&item.cond) {
-                    Expr::Let(condition) => self.let_condition(condition)?,
+                    Expr::Let(condition) => match self.let_condition(condition)
+                    {
+                        Ok(text) => text,
+                        Err(error) => {
+                            if let_frame {
+                                self.pop_let_frame();
+                            }
+                            return Err(error);
+                        }
+                    },
                     other => self.expr(other)?.0,
                 };
                 self.line(&format!("if {condition} then"));
                 self.indent = self.indent.saturating_add(1);
-                let (value, then_ty) = self.block_value(&item.then_branch)?;
+                let then_result = self.block_value(&item.then_branch);
+                if let_frame {
+                    self.pop_let_frame();
+                }
+                let (value, then_ty) = then_result?;
                 let mut then_chars = self.is_chars(&value);
                 let mut then_shapes =
                     self.tuple_expr_shapes.get(&value).cloned();
@@ -1705,6 +1722,7 @@ impl<'a> Emitter<'a> {
                 syn::Pat::Ident(pattern) => {
                     let name = pattern.ident.to_string();
                     self.push(&name, Ty::VALUE);
+                    self.clear_place_alias(&name);
                     params.push(self.bind_name(&name));
                 }
                 syn::Pat::Wild(_) => params.push("_".to_owned()),
@@ -1779,6 +1797,7 @@ impl<'a> Emitter<'a> {
                     self.let_condition_pair(item)?;
                 for (name, _) in &bindings {
                     let binding = self.binding_ty(&item.pat, name, ty);
+                    self.record_let_save(name);
                     self.push(name, binding);
                 }
                 (condition, bindings)
@@ -1856,6 +1875,7 @@ impl<'a> Emitter<'a> {
                 let lua = self.bind_name(&name);
                 self.line(&format!("local {lua} = {value}"));
                 self.push(&name, ty.unwrap_or(Ty::VALUE));
+                self.clear_place_alias(&name);
                 Ok(())
             }
             Pat::Wild(_) => Ok(()),

@@ -207,6 +207,7 @@ impl<'a> Emitter<'a> {
             let lua = self.bind_name(&name);
             self.line(&format!("local {lua} = {text}"));
             self.push(&name, binding);
+            self.clear_place_alias(&name);
         }
         let guard = self.expr(&guard);
         self.pop_scope();

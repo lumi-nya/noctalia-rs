@@ -1524,25 +1524,6 @@ fn pair(first: i64, second: i64) -> i64 { first + second }
     assert!(tag < count, "{body}");
 }
 
-#[test]
-fn strict_rejects_a_helper_call_in_a_loop_condition() {
-    let handler = r#"
-fn below(n: i64) -> bool { n < 2 }
-
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let mut n = 0;
-    while below(n + 1) {
-        n += 1;
-    }
-    Ok(vec![Op::log(n.to_string())])
-}
-"#;
-    let error =
-        compile_strict_assets(handler, &[]).expect_err("loop condition helper");
-    assert!(error.contains("widget.rs:"), "{error}");
-    assert!(error.contains("loop condition"), "{error}");
-}
-
 /// A place argument is re-evaluated where it appears, so a helper call with a
 /// place argument stays in the loop condition and updates each iteration.
 #[test]

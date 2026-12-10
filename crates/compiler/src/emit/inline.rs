@@ -662,8 +662,14 @@ impl<'a> Emitter<'a> {
         let mut renames = Vec::new();
         for binding in bindings {
             match binding {
-                Binding::Context(name) => self.push(&name, Ty::CONTEXT),
-                Binding::Ops(name) => self.push(&name, Ty::OPS),
+                Binding::Context(name) => {
+                    self.push(&name, Ty::CONTEXT);
+                    self.clear_place_alias(&name);
+                }
+                Binding::Ops(name) => {
+                    self.push(&name, Ty::OPS);
+                    self.clear_place_alias(&name);
+                }
                 Binding::Local {
                     width,
                     name,
@@ -690,6 +696,7 @@ impl<'a> Emitter<'a> {
                         self.tuple_expr_shapes.insert(name.clone(), shapes);
                     }
                     self.push(&name, ty);
+                    self.clear_place_alias(&name);
                     if let Some(width) = width {
                         super::methods::add_param_width(&name, width);
                     }
@@ -802,6 +809,10 @@ impl<'a> Emitter<'a> {
                     }
                     self.tuple_expr_text.insert(lua_name.clone(), origin);
                     self.push(&local_name, ty);
+                    self.clear_place_alias(&local_name);
+                    if local_name != name {
+                        self.clear_place_alias(&name);
+                    }
                 }
             }
         }

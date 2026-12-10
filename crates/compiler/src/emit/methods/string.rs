@@ -22,14 +22,14 @@ pub(super) fn empty_split(receiver: &str) -> String {
 }
 
 /// Rust `bytes()` yields byte numbers, not one-character strings.
-pub(super) fn byte_table(receiver: &str) -> String {
+pub(crate) fn byte_table(receiver: &str) -> String {
     format!(
         "(function() local __s = {receiver}; local __out = {{}}; for __i = 1, #__s do __out[__i] = string.byte(__s, __i) end; return __out end)()"
     )
 }
 
 /// Rust `chars()` yields one string per Unicode scalar, not per byte.
-pub(super) fn char_table(receiver: &str) -> String {
+pub(crate) fn char_table(receiver: &str) -> String {
     format!(
         "(function() local __s = {receiver}; local __out = {{}}; for __pos, __code in utf8.codes(__s) do __out[#__out + 1] = utf8.char(__code) end; return __out end)()"
     )

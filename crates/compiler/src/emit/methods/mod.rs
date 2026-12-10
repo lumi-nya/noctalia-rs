@@ -53,7 +53,7 @@ mod collection;
 mod fs;
 mod number;
 mod path;
-mod string;
+pub(super) mod string;
 mod value;
 
 pub(crate) use number::{
