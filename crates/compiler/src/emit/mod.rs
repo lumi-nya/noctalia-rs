@@ -352,10 +352,13 @@ impl<'a> Emitter<'a> {
         if let Some(scope) = self.scopes.last_mut() {
             scope.insert(name.to_owned(), ty);
         }
-        // Every binding through here shadows any outer provenance for the
-        // name. Only the literal-map arm of `local()` marks a binding live,
-        // and it does so after this push.
-        if let Some(scope) = self.literal_json_props.last_mut() {
+        // A binding shadows any live outer provenance for the same name.
+        // Only the literal-map arm of `local()` marks a binding live, and
+        // it does so after this push. Names with no live provenance skip
+        // the entry, and lookup defaults them to dead.
+        if self.has_literal_json_props(name)
+            && let Some(scope) = self.literal_json_props.last_mut()
+        {
             scope.insert(name.to_owned(), false);
         }
     }

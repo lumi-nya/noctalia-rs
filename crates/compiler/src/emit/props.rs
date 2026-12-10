@@ -260,14 +260,17 @@ impl<'a> Emitter<'a> {
         {
             return;
         }
-        let mut names = Vec::new();
+        let mut names: Vec<String> = Vec::new();
         for scope in &self.literal_json_props {
-            for name in scope.keys() {
-                names.push(name.clone());
+            for (name, live) in scope {
+                if *live
+                    && self.has_literal_json_props(name)
+                    && !names.contains(name)
+                {
+                    names.push(name.clone());
+                }
             }
         }
-        names.sort();
-        names.dedup();
         let written: Vec<String> = names
             .into_iter()
             .filter(|name| self.has_literal_json_props(name))
