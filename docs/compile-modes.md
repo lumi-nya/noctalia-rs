@@ -167,15 +167,19 @@ skips the compiler.
 Strict adoption of the unmodified 1,067-entry community corpus is lower than
 0.4.0. The strict-first API stack requires typed props, literal config keys, the
 option-based JSON model, and the other typed APIs, so source that still uses the
-0.4.0 forms fails with `file:line:column`. The landed head has 139 working
-strict entries: 139 scripts generate and all parse. At `bf14331` the scan
-generated 163 strict scripts, but 18 of those wrote a temporary instead of the
-static and 6 emitted `helper() = value`, which Luau cannot parse, so 163 was not
-163 working entries. The pre-stack head `c9ad4a5` measured 316 strict entries
-with 316 / 316 scripts valid. `auto` and `off` still generate 1,067 / 1,067
-entries. At `bf14331` auto emitted 327 scripts, all parsing. At the landed head
-it emits 270, all parsing, because an entry whose assignment place cannot be
-named keeps the bridge instead of writing a temporary. `off` emits no compiler
+0.4.0 forms fails with `file:line:column`. At `62621fd`, the last main before
+0.5.0, the corpus has 129 working strict entries: 129 scripts generate and all
+129 parse. That is 10 down from the 139 at the landed strict-first head,
+because \#73 fails closed on 10 entries that previously generated scripts with
+the wrong assignment target or inexpressible control flow. At `bf14331` the
+scan generated 163 strict scripts, but 18 of those wrote a temporary instead
+of the static and 6 emitted `helper() = value`, which Luau cannot parse, so
+163 was not 163 working entries. The pre-stack head `c9ad4a5` measured 316
+strict entries with 316 / 316 scripts valid. At `62621fd`, `auto` compiles 254
+scripts, all parsing, and bridges the rest, so auto and off still work on
+1,067 / 1,067 entries. At the landed strict-first head auto emitted 270
+scripts, all parsing, because an entry whose assignment place cannot be named
+keeps the bridge instead of writing a temporary. `off` emits no compiler
 scripts. [BASELINE.md](../BASELINE.md) records the per-layer attribution of the
 drop, the performance table, and the source-change classes that still need a
 plugin edit.
