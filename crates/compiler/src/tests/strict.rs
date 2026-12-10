@@ -1908,10 +1908,13 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     assert!(error.contains("widget.rs:"), "{error}");
 }
 
-/// A lazy static that stores a lock is guard storage too.
+/// A lazy or once static emits `nil` for its slot and its initializer is
+/// not proven to have run, so a guard-backed write to it fails closed.
 #[test]
-fn strict_writes_through_a_lazy_lock_guard() {
-    let handler = r#"
+fn strict_rejects_writes_through_a_lazy_lock_guard() {
+    let cases = [
+        // Whole-value write through a module-level LazyLock guard.
+        r#"
 use std::sync::{LazyLock, Mutex};
 struct Status { ready: bool }
 static STATE: LazyLock<Mutex<Status>> = LazyLock::new(|| Mutex::new(Status { ready: false }));
@@ -1919,12 +1922,76 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     *STATE.lock().unwrap() = Status { ready: true };
     Ok(vec![Op::log("done")])
 }
-"#;
-    let output = compile_strict_assets(handler, &[]).expect("compile");
-    assert!(
-        output.contains("__static_main__STATE = { ready = true }"),
-        "{output}"
-    );
+"#,
+        // Field write through a module-level LazyLock guard.
+        r#"
+use std::sync::{LazyLock, Mutex};
+struct Status { ready: bool }
+static STATE: LazyLock<Mutex<Status>> = LazyLock::new(|| Mutex::new(Status { ready: false }));
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    STATE.lock().unwrap().ready = true;
+    Ok(vec![Op::log("done")])
+}
+"#,
+        // Index write through a module-level LazyLock guard.
+        r#"
+use std::sync::{LazyLock, Mutex};
+static STATE: LazyLock<Mutex<Vec<i64>>> = LazyLock::new(|| Mutex::new(vec![0]));
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    STATE.lock().unwrap()[0] = 5;
+    Ok(vec![Op::log("done")])
+}
+"#,
+        // Whole-value write through a module-level OnceLock guard.
+        r#"
+use std::sync::{Mutex, OnceLock};
+struct Status { ready: bool }
+static STATE: OnceLock<Mutex<Status>> = OnceLock::new();
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    *STATE.lock().unwrap() = Status { ready: true };
+    Ok(vec![Op::log("done")])
+}
+"#,
+        // Whole-value write through a block-local LazyLock guard.
+        r#"
+use std::sync::{LazyLock, Mutex};
+struct Status { ready: bool }
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    static STATE: LazyLock<Mutex<Status>> = LazyLock::new(|| Mutex::new(Status { ready: false }));
+    *STATE.lock().unwrap() = Status { ready: true };
+    Ok(vec![Op::log("done")])
+}
+"#,
+        // Field write through a block-local LazyLock guard.
+        r#"
+use std::sync::{LazyLock, Mutex};
+struct Status { ready: bool }
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    static STATE: LazyLock<Mutex<Status>> = LazyLock::new(|| Mutex::new(Status { ready: false }));
+    STATE.lock().unwrap().ready = true;
+    Ok(vec![Op::log("done")])
+}
+"#,
+        // Index write through a block-local OnceLock guard.
+        r#"
+use std::sync::{Mutex, OnceLock};
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    static STATE: OnceLock<Mutex<Vec<i64>>> = OnceLock::new();
+    STATE.lock().unwrap()[0] = 5;
+    Ok(vec![Op::log("done")])
+}
+"#,
+    ];
+    for handler in cases {
+        let error = compile_strict_assets(handler, &[])
+            .expect_err("guard write to a lazy static");
+        assert!(error.contains("assignment target"), "{error}");
+        assert!(
+            error.contains("initializer is not proven to have run"),
+            "{error}"
+        );
+        assert!(error.contains("widget.rs:"), "{error}");
+    }
 }
 
 /// A message with an effect would have to run before the right side, which the

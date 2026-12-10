@@ -2691,6 +2691,21 @@ impl<'a> Emitter<'a> {
             .then_some(current)
     }
 
+    /// A lazy or once static emits `nil` for its slot, so writing that slot
+    /// directly would skip its initializer on first access.
+    fn reject_lazy_static_write(
+        kind: StaticKind,
+        span: proc_macro2::Span,
+    ) -> Result<(), Error> {
+        if matches!(kind, StaticKind::Lazy | StaticKind::OnceLock) {
+            return Err(Error::at(
+                span,
+                "assignment target is a `LazyLock` or `OnceLock` static whose initializer is not proven to have run",
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn assign_target(
         &mut self,
         expr: &Expr,
@@ -2706,6 +2721,8 @@ impl<'a> Emitter<'a> {
                         .rev()
                         .find_map(|scope| scope.get(&name))
                     {
+                        let kind = local.kind;
+                        Self::reject_lazy_static_write(kind, expr.span())?;
                         let lua = local.name.clone();
                         *is_local = true;
                         return Ok(lua);
@@ -2725,6 +2742,7 @@ impl<'a> Emitter<'a> {
                         .map(|(module, item)| (module, item.ident.to_string()));
                     if let Some((module, canonical)) = resolved {
                         let def = self.register_static(&module, &canonical)?;
+                        Self::reject_lazy_static_write(def.kind, expr.span())?;
                         return Ok(def.name);
                     }
                     return Err(Error::at(
@@ -2739,6 +2757,7 @@ impl<'a> Emitter<'a> {
                 });
                 if let Some((module, name)) = resolved {
                     let def = self.register_static(&module, &name)?;
+                    Self::reject_lazy_static_write(def.kind, expr.span())?;
                     return Ok(def.name);
                 }
                 Err(Error::at(
