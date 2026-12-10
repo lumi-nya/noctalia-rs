@@ -194,7 +194,7 @@ impl<'a> Emitter<'a> {
         if let Some(shapes) = self.tuple_expr_shapes.get(&init).cloned() {
             self.tuple_expr_shapes.insert(name.clone(), shapes);
         }
-        let guard = self.guard_storage(&item.ty);
+        let guard = self.guard_storage(&item.ty, &self.module);
         if let Some(scope) = self.local_statics.last_mut() {
             scope.insert(
                 item.ident.to_string(),

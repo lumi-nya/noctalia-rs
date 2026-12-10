@@ -2140,3 +2140,273 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     assert!(error.contains("assignment target"), "{error}");
     assert!(error.contains("widget.rs:"), "{error}");
 }
+
+/// An unqualified lock type is proven storage only when the declaring module
+/// imports it from `std`, `core`, or `alloc`. A non-std import, no import, and
+/// an unproven `LazyLock` or `OnceLock` wrapper all fail closed. A qualified
+/// `crate::` or non-std inner lock already failed closed before this test.
+#[test]
+fn strict_rejects_guard_writes_without_proven_std_storage() {
+    let cases: &[(&str, &str)] = &[
+        (
+            "module some_crate Mutex",
+            r#"
+use some_crate::Mutex;
+static LOCK: Mutex<i64> = Mutex::new(0);
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    *LOCK.lock().unwrap() = 5;
+    Ok(vec![Op::log("done")])
+}
+"#,
+        ),
+        (
+            "module some_crate RwLock",
+            r#"
+use some_crate::RwLock;
+static LOCK: RwLock<i64> = RwLock::new(0);
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    *LOCK.write().unwrap() = 5;
+    Ok(vec![Op::log("done")])
+}
+"#,
+        ),
+        (
+            "module no import Mutex",
+            r#"
+static LOCK: Mutex<i64> = Mutex::new(0);
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    *LOCK.lock().unwrap() = 5;
+    Ok(vec![Op::log("done")])
+}
+"#,
+        ),
+        (
+            "module no import RwLock",
+            r#"
+static LOCK: RwLock<i64> = RwLock::new(0);
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    *LOCK.write().unwrap() = 5;
+    Ok(vec![Op::log("done")])
+}
+"#,
+        ),
+        (
+            "module crate Mutex",
+            r#"
+struct Mutex<T> { value: T }
+impl<T> Mutex<T> { fn lock(&self) -> &T { &self.value } }
+static LOCK: crate::Mutex<i64> = crate::Mutex { value: 0 };
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    *LOCK.lock() = 5;
+    Ok(vec![Op::log("done")])
+}
+"#,
+        ),
+        (
+            "module LazyLock some_crate Mutex",
+            r#"
+use some_crate::Mutex;
+use std::sync::LazyLock;
+static STATE: LazyLock<Mutex<i64>> = LazyLock::new(|| Mutex::new(0));
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    *STATE.lock().unwrap() = 5;
+    Ok(vec![Op::log("done")])
+}
+"#,
+        ),
+        (
+            "module LazyLock no import Mutex",
+            r#"
+use std::sync::LazyLock;
+static STATE: LazyLock<Mutex<i64>> = LazyLock::new(|| Mutex::new(0));
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    *STATE.lock().unwrap() = 5;
+    Ok(vec![Op::log("done")])
+}
+"#,
+        ),
+        (
+            "module LazyLock crate Mutex",
+            r#"
+struct Mutex<T> { value: T }
+impl<T> Mutex<T> { fn lock(&self) -> &T { &self.value } }
+use std::sync::LazyLock;
+static STATE: LazyLock<crate::Mutex<i64>> = LazyLock::new(|| crate::Mutex { value: 0 });
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    *STATE.lock() = 5;
+    Ok(vec![Op::log("done")])
+}
+"#,
+        ),
+        (
+            "module OnceLock crate Mutex",
+            r#"
+struct Mutex<T> { value: T }
+impl<T> Mutex<T> { fn lock(&self) -> &T { &self.value } }
+use std::sync::OnceLock;
+static STATE: OnceLock<crate::Mutex<i64>> = OnceLock::new();
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    *STATE.lock() = 5;
+    Ok(vec![Op::log("done")])
+}
+"#,
+        ),
+        (
+            "module some_crate LazyLock std Mutex",
+            r#"
+use some_crate::LazyLock;
+static STATE: LazyLock<std::sync::Mutex<i64>> = LazyLock::new(|| std::sync::Mutex::new(0));
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    *STATE.lock().unwrap() = 5;
+    Ok(vec![Op::log("done")])
+}
+"#,
+        ),
+        (
+            "module crate LazyLock std Mutex",
+            r#"
+struct LazyLock<T> { value: T }
+use std::sync::Mutex;
+static STATE: crate::LazyLock<Mutex<i64>> = crate::LazyLock { value: Mutex::new(0) };
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    *STATE.lock().unwrap() = 5;
+    Ok(vec![Op::log("done")])
+}
+"#,
+        ),
+        (
+            "module no import LazyLock std Mutex",
+            r#"
+static STATE: LazyLock<std::sync::Mutex<i64>> = LazyLock::new(|| std::sync::Mutex::new(0));
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    *STATE.lock().unwrap() = 5;
+    Ok(vec![Op::log("done")])
+}
+"#,
+        ),
+        (
+            "module qualified some_crate LazyLock std Mutex",
+            r#"
+static STATE: some_crate::LazyLock<std::sync::Mutex<i64>> = some_crate::LazyLock::new(|| std::sync::Mutex::new(0));
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    *STATE.lock().unwrap() = 5;
+    Ok(vec![Op::log("done")])
+}
+"#,
+        ),
+        (
+            "block some_crate Mutex",
+            r#"
+use some_crate::Mutex;
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    static LOCK: Mutex<i64> = Mutex::new(0);
+    *LOCK.lock().unwrap() = 5;
+    Ok(vec![Op::log("done")])
+}
+"#,
+        ),
+        (
+            "block no import Mutex",
+            r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    static LOCK: Mutex<i64> = Mutex::new(0);
+    *LOCK.lock().unwrap() = 5;
+    Ok(vec![Op::log("done")])
+}
+"#,
+        ),
+        (
+            "block LazyLock some_crate Mutex",
+            r#"
+use some_crate::Mutex;
+use std::sync::LazyLock;
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    static STATE: LazyLock<Mutex<i64>> = LazyLock::new(|| Mutex::new(0));
+    *STATE.lock().unwrap() = 5;
+    Ok(vec![Op::log("done")])
+}
+"#,
+        ),
+        (
+            "block LazyLock crate Mutex",
+            r#"
+struct Mutex<T> { value: T }
+impl<T> Mutex<T> { fn lock(&self) -> &T { &self.value } }
+use std::sync::LazyLock;
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    static STATE: LazyLock<crate::Mutex<i64>> = LazyLock::new(|| crate::Mutex { value: 0 });
+    *STATE.lock() = 5;
+    Ok(vec![Op::log("done")])
+}
+"#,
+        ),
+        (
+            "block some_crate OnceLock std Mutex",
+            r#"
+use some_crate::OnceLock;
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    static STATE: OnceLock<std::sync::Mutex<i64>> = OnceLock::new();
+    *STATE.lock().unwrap() = 5;
+    Ok(vec![Op::log("done")])
+}
+"#,
+        ),
+    ];
+    for (label, handler) in cases {
+        let error = compile_strict_assets(handler, &[])
+            .expect_err(&format!("{label} must fail closed"));
+        assert!(error.contains("assignment target"), "{label}: {error}");
+        assert!(error.contains("widget.rs:"), "{label}: {error}");
+    }
+}
+
+/// Proven std storage keeps working through a qualified path, a std glob,
+/// a grouped std import, and a qualified wrapper around an imported lock.
+#[test]
+fn strict_writes_through_proven_std_guard_storage_forms() {
+    let qualified = r#"
+static LOCK: std::sync::Mutex<i64> = std::sync::Mutex::new(0);
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    *LOCK.lock().unwrap() = 5;
+    Ok(vec![Op::log("done")])
+}
+"#;
+    let output =
+        compile_strict_assets(qualified, &[]).expect("qualified std Mutex");
+    assert!(output.contains("__static_main__LOCK = 5"), "{output}");
+
+    let glob = r#"
+use std::sync::*;
+static LOCK: Mutex<i64> = Mutex::new(0);
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    *LOCK.lock().unwrap() = 5;
+    Ok(vec![Op::log("done")])
+}
+"#;
+    let output = compile_strict_assets(glob, &[]).expect("std glob Mutex");
+    assert!(output.contains("__static_main__LOCK = 5"), "{output}");
+
+    let grouped_rwlock = r#"
+use std::sync::{Mutex, RwLock};
+static LOCK: RwLock<i64> = RwLock::new(0);
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    *LOCK.write().unwrap() = 5;
+    Ok(vec![Op::log("done")])
+}
+"#;
+    let output =
+        compile_strict_assets(grouped_rwlock, &[]).expect("grouped std RwLock");
+    assert!(output.contains("__static_main__LOCK = 5"), "{output}");
+
+    let qualified_lazy = r#"
+use std::sync::Mutex;
+static STATE: std::sync::LazyLock<Mutex<i64>> = std::sync::LazyLock::new(|| Mutex::new(0));
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    *STATE.lock().unwrap() = 5;
+    Ok(vec![Op::log("done")])
+}
+"#;
+    let output = compile_strict_assets(qualified_lazy, &[])
+        .expect("qualified std LazyLock");
+    assert!(output.contains("__static_main__STATE = 5"), "{output}");
+}

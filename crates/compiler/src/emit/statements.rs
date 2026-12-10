@@ -2561,12 +2561,17 @@ impl<'a> Emitter<'a> {
     /// whose Luau mapping returns it are stripped.
     /// A lock static is storage a guard can alias, and only a std lock is
     /// proven. A crate type that happens to be named `Mutex` is not.
-    pub(super) fn guard_storage(&self, ty: &Type) -> bool {
+    pub(super) fn guard_storage(&self, ty: &Type, module: &str) -> bool {
         match static_kind(ty) {
-            StaticKind::Mutex | StaticKind::RwLock => self.lock_type(ty),
+            StaticKind::Mutex | StaticKind::RwLock => {
+                self.lock_type(ty, module)
+            }
             // A lazy or once static stores its inner value, so accept it only
-            // when that value is a lock.
+            // when that value is a lock and the wrapper itself is proven.
             StaticKind::Lazy | StaticKind::OnceLock => {
+                if !self.lock_type(ty, module) {
+                    return false;
+                }
                 let Type::Path(path) = ty else {
                     return false;
                 };
@@ -2580,7 +2585,7 @@ impl<'a> Emitter<'a> {
                 };
                 arguments.args.iter().any(|argument| match argument {
                     syn::GenericArgument::Type(inner) => {
-                        self.guard_storage(inner)
+                        self.guard_storage(inner, module)
                     }
                     _ => false,
                 })
@@ -2589,7 +2594,7 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    fn lock_type(&self, ty: &Type) -> bool {
+    fn lock_type(&self, ty: &Type, module: &str) -> bool {
         let Type::Path(path) = ty else {
             return false;
         };
@@ -2607,7 +2612,8 @@ impl<'a> Emitter<'a> {
             Some("std") | Some("core") | Some("alloc") => true,
             _ => {
                 path.path.segments.len() == 1
-                    && !self.program.has_type(&self.module, &name)
+                    && !self.program.has_type(module, &name)
+                    && self.program.imports_std_type(module, &name)
             }
         }
     }
@@ -2675,13 +2681,13 @@ impl<'a> Emitter<'a> {
             return self
                 .program
                 .resolve_static(&self.module, std::slice::from_ref(&name))
-                .is_some_and(|(_, item)| self.guard_storage(&item.ty))
+                .is_some_and(|(decl, item)| self.guard_storage(&item.ty, &decl))
                 .then_some(current);
         }
         let segments = path_segments(&path.path)?;
         self.program
             .resolve_static(&self.module, &segments)
-            .is_some_and(|(_, item)| self.guard_storage(&item.ty))
+            .is_some_and(|(decl, item)| self.guard_storage(&item.ty, &decl))
             .then_some(current)
     }
 

@@ -1139,6 +1139,28 @@ impl Program {
             || self.units.values().any(declared)
     }
 
+    /// Whether `module` imports `name` from `std`, `core`, or `alloc`.
+    ///
+    /// A plain import counts only when its target ends in `name`, so renaming
+    /// a different std type to a lock name does not count. A glob counts when
+    /// its root is one of those crates.
+    pub(crate) fn imports_std_type(&self, module: &str, name: &str) -> bool {
+        let Some(unit) = self.units.get(module) else {
+            return false;
+        };
+        let std_rooted = |path: &[String]| {
+            matches!(
+                path.first().map(String::as_str),
+                Some("std" | "core" | "alloc")
+            )
+        };
+        if let Some(target) = unit.imports.get(name) {
+            return std_rooted(target)
+                && target.last().map(String::as_str) == Some(name);
+        }
+        unit.globs.iter().any(|glob| std_rooted(glob))
+    }
+
     /// Config fields for a struct that derives `Config`.
     pub(crate) fn config_fields(
         &self,
