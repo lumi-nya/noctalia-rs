@@ -733,6 +733,7 @@ mod tests {
             "trait Label { fn label(&self) -> &'static str; } struct A; struct B; impl Label for A { fn label(&self) -> &'static str { \"a\" } } impl Label for B { fn label(&self) -> &'static str { \"b\" } } fn main() { let a = A; let b = B; let _ = a.label(); let _ = b.label(); }",
         );
         assert_eq!(report.dispatches.len(), 2, "{report:?}");
+        assert!(source.contains("let __self_0 = a ; \"a\""), "{source}");
         assert!(source.contains("let __self_1 = b ; \"b\""), "{source}");
     }
     #[test]
