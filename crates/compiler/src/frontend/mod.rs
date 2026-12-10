@@ -676,4 +676,52 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 "#,
         );
     }
+
+    #[test]
+    fn typed_frontend_compiles_generated_include_entry() {
+        let mut opts = options("widget");
+        opts.native = NativeMode::Allow;
+        let text = source(
+            r#"
+use std::process::ExitCode;
+use noctalia_rs::native;
+include!(concat!(env!("OUT_DIR"), "/generated.rs"));
+#[native]
+fn bench_work(value: u64) -> u64 {
+    value.wrapping_mul(6364136223846793005).wrapping_add(1)
+}
+#[native(cache_ms = 60_000)]
+fn bench_cached(value: u64) -> u64 {
+    let mut value = value;
+    for _ in 0..200_000 {
+        value = bench_work(value);
+    }
+    value
+}
+fn widget(_ctx: &Context) -> Result<Vec<Op>> {
+    let first = bench_work(7);
+    let second = bench_cached(7);
+    Ok(vec![Op::log(format!("{first}:{second}"))])
+}
+fn service(_ctx: &Context) -> Result<Vec<Op>> {
+    Ok(Vec::new())
+}
+fn main() -> ExitCode {
+    noctalia_rs::run(&plugin())
+}
+"#,
+        );
+        let compiled =
+            compile_typed(&text, &opts).expect("Hir compiles bench fixture");
+        let names: Vec<&str> = compiled
+            .native
+            .iter()
+            .map(|native| native.name.as_str())
+            .collect();
+        assert!(
+            names.contains(&"main::bench_work")
+                && names.contains(&"main::bench_cached"),
+            "{names:?}"
+        );
+    }
 }
