@@ -1,9 +1,9 @@
 //! Typed HIR frontend for strict compilation.
 //!
 //! This is a second frontend beside the source translator in `crate::compile`.
-//! It lowers the tokens rustc parses into an expanded, name-resolved, typed
-//! form before emitting Luau. The original frontend stays unchanged: existing
-//! callers of `compile`, including auto and off builds, keep their output.
+//! form before emitting Luau. `compile` stays on the original frontend for
+//! direct callers. The build crate routes strict and auto through this
+//! frontend, and off never reaches compilation.
 //!
 //! The frontend proves the parts of Rust that change Luau semantics. Macro
 //! calls are expanded, shadowed bindings get separate identities, receiver
@@ -79,10 +79,10 @@ pub fn compile_typed_with_report(
         .chain(options.modules.iter().map(|module| module.path.to_owned()))
         .collect::<Vec<_>>();
     let report = transform_named(&mut files, &file_names)?;
-    let entry_source = files[0].to_token_stream().to_string();
+    let entry_source = print_tokens(&files[0].to_token_stream());
     let module_sources = files[1..]
         .iter()
-        .map(|file| file.to_token_stream().to_string())
+        .map(|file| print_tokens(&file.to_token_stream()))
         .collect::<Vec<_>>();
     let modules = options
         .modules
@@ -109,6 +109,73 @@ pub fn compile_typed_with_report(
         },
     )?;
     Ok((compiled, report))
+}
+
+/// Prints a token stream with newlines at the spans' original lines, so the
+/// emitter reports errors at the source line instead of line 1.
+fn print_tokens(stream: &proc_macro2::TokenStream) -> String {
+    let mut out = String::new();
+    let mut line = 1usize;
+    let mut need_space = false;
+    print_stream(stream, &mut out, &mut line, &mut need_space);
+    out
+}
+
+fn print_stream(
+    stream: &proc_macro2::TokenStream,
+    out: &mut String,
+    line: &mut usize,
+    need_space: &mut bool,
+) {
+    for tree in stream.clone() {
+        let start = tree.span().start();
+        if start.line > *line {
+            for _ in *line..start.line {
+                out.push('\n');
+            }
+            *line = start.line;
+            out.push_str(&" ".repeat(start.column));
+            *need_space = false;
+        }
+        match &tree {
+            proc_macro2::TokenTree::Group(group) => {
+                let (open, close) = match group.delimiter() {
+                    proc_macro2::Delimiter::Parenthesis => ('(', ')'),
+                    proc_macro2::Delimiter::Brace => ('{', '}'),
+                    proc_macro2::Delimiter::Bracket => ('[', ']'),
+                    proc_macro2::Delimiter::None => ('\0', '\0'),
+                };
+                if *need_space && open != '\0' {
+                    out.push(' ');
+                }
+                if open != '\0' {
+                    out.push(open);
+                }
+                let mut inner_space = false;
+                print_stream(&group.stream(), out, line, &mut inner_space);
+                if close != '\0' {
+                    out.push(close);
+                }
+                *need_space = true;
+            }
+            proc_macro2::TokenTree::Punct(punct) => {
+                if *need_space {
+                    out.push(' ');
+                }
+                out.push(punct.as_char());
+                *need_space = punct.spacing() == proc_macro2::Spacing::Alone
+                    && punct.as_char() != '\'';
+            }
+            proc_macro2::TokenTree::Ident(_)
+            | proc_macro2::TokenTree::Literal(_) => {
+                if *need_space {
+                    out.push(' ');
+                }
+                out.push_str(&tree.to_string());
+                *need_space = true;
+            }
+        }
+    }
 }
 
 fn visit_vec_elements<V: syn::visit_mut::VisitMut>(
@@ -274,13 +341,387 @@ mod tests {
         assert!(!compiled.source.contains("__strict_callback"));
     }
 
+    fn strip_binding_renames(luau: &str) -> String {
+        let chars: Vec<char> = luau.chars().collect();
+        let mut out = String::with_capacity(luau.len());
+        let mut index = 0;
+        while index < chars.len() {
+            let previous_is_ident = out
+                .chars()
+                .last()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_');
+            let starts_suffix = previous_is_ident
+                && chars[index] == '_'
+                && chars.get(index + 1) == Some(&'_')
+                && chars.get(index + 2).is_some_and(|c| c.is_ascii_digit());
+            if starts_suffix {
+                let mut end = index + 2;
+                while end < chars.len() && chars[end].is_ascii_digit() {
+                    end += 1;
+                }
+                let bounded = chars
+                    .get(end)
+                    .is_none_or(|c| !(c.is_alphanumeric() || *c == '_'));
+                if bounded {
+                    index = end;
+                    continue;
+                }
+            }
+            out.push(chars[index]);
+            index += 1;
+        }
+        out
+    }
+
+    fn native_shape(natives: &[crate::NativeFn]) -> Vec<crate::NativeFn> {
+        natives
+            .iter()
+            .cloned()
+            .map(|mut native| {
+                for param in &mut native.params {
+                    param.name = strip_binding_renames(&param.name);
+                }
+                native
+            })
+            .collect()
+    }
+
+    fn assert_source_hir_parity(
+        name: &str,
+        kind: EntryKind,
+        handler: &str,
+        body: &str,
+    ) {
+        let mut opts = options(handler);
+        opts.kind = kind;
+        let text = source(body);
+        let source_compiled =
+            crate::compile(&text, &opts).unwrap_or_else(|error| {
+                panic!(
+                    "{name}: Source compiles today: {}",
+                    error.render("main")
+                )
+            });
+        let hir_compiled =
+            compile_typed(&text, &opts).unwrap_or_else(|error| {
+                panic!("{name}: Hir compiles: {}", error.render("main"))
+            });
+        assert_eq!(
+            strip_binding_renames(&hir_compiled.source),
+            strip_binding_renames(&source_compiled.source),
+            "{name}: Hir Luau differs from Source Luau beyond binding renames"
+        );
+        assert_eq!(
+            hir_compiled.events, source_compiled.events,
+            "{name}: Hir events differ from Source events"
+        );
+        assert_eq!(
+            native_shape(&hir_compiled.native),
+            native_shape(&source_compiled.native),
+            "{name}: Hir native boundaries differ from Source native boundaries"
+        );
+    }
+
     #[test]
-    fn typed_frontend_resolves_ref_pattern_bindings() {
+    fn source_and_hir_parity_over_fixture_set() {
+        assert_source_hir_parity(
+            "simple_log",
+            EntryKind::Widget,
+            "handler",
+            r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    Ok(vec![Op::log("ok")])
+}
+"#,
+        );
+        assert_source_hir_parity(
+            "constants_state",
+            EntryKind::Service,
+            "handler",
+            r#"
+pub const STATE_KEY: &str = "example.state";
+const RETRY_MS: u64 = 5000;
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let _ = ctx.now_ms;
+    Ok(vec![
+        Op::state(STATE_KEY, json!({ "retry": RETRY_MS })),
+        Op::set_interval(RETRY_MS),
+    ])
+}
+"#,
+        );
+        assert_source_hir_parity(
+            "once_locks",
+            EntryKind::Widget,
+            "widget",
+            r#"
+use std::sync::{Once, OnceLock};
+static VALUE: OnceLock<String> = OnceLock::new();
+static ONCE: Once = Once::new();
+fn widget(ctx: &Context) -> Result<Vec<Op>> {
+    let mut ops = Vec::new();
+    let value = VALUE.get_or_init(|| "ready".to_owned());
+    ONCE.call_once(|| ops.push(Op::log("once")));
+    VALUE.set("later".to_owned());
+    ops.push(Op::log(value));
+    ops.push(Op::log(format!("{}", ctx.event.as_str())));
+    Ok(ops)
+}
+"#,
+        );
+        assert_source_hir_parity(
+            "event_match",
+            EntryKind::Widget,
+            "handler",
+            r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    match ctx.widget_event() {
+        WidgetEvent::Scroll(scroll) => {
+            let _ = scroll;
+            Ok(vec![Op::log("scroll")])
+        }
+        WidgetEvent::Click => Ok(vec![Op::log("click")]),
+        _ => Ok(Vec::new()),
+    }
+}
+"#,
+        );
+        assert_source_hir_parity(
+            "unknown_arm",
+            EntryKind::Widget,
+            "handler",
+            r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    if ctx.event == "mystery" {
+        return match ctx.widget_event() {
+            WidgetEvent::Unknown(name) => Ok(vec![Op::log(name)]),
+        };
+    }
+    Ok(Vec::new())
+}
+"#,
+        );
+        assert_source_hir_parity(
+            "lazy_state",
+            EntryKind::Service,
+            "handler",
+            r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let value = ctx.state_value::<String>("value").map_or_else(
+        || "fallback".to_owned(),
+        |text| text,
+    );
+    let _ = ctx.state_value::<String>("other").ok_or_else(|| "missing");
+    Ok(vec![Op::log(value)])
+}
+"#,
+        );
+        assert_source_hir_parity(
+            "local_helper",
+            EntryKind::Widget,
+            "handler",
+            r#"
+fn yield_now(value: i64) -> i64 {
+    value + 1
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let value = yield_now(1);
+    Ok(vec![Op::log(value.to_string())])
+}
+"#,
+        );
+        assert_source_hir_parity(
+            "nested_loops",
+            EntryKind::Widget,
+            "widget",
+            r#"
+fn helper(ops: &mut Vec<Op>) {
+    for index in 0..3 {
+        if index == 1 {
+            return;
+        }
+        ops.push(Op::log(format!("{}", index)));
+    }
+}
+fn widget(ctx: &Context) -> Result<Vec<Op>> {
+    let mut ops = Vec::new();
+    helper(&mut ops);
+    Ok(ops)
+}
+"#,
+        );
+        assert_source_hir_parity(
+            "nested_table",
+            EntryKind::Service,
+            "handler",
+            r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let mut state = ctx.state;
+    state.inner.value = 1;
+    state.rows[0] = json!({ "ok": true });
+    Ok(Vec::new())
+}
+"#,
+        );
+        assert_source_hir_parity(
+            "ref_pattern",
+            EntryKind::Widget,
+            "handler",
+            r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let x = 7i64;
+    let ref y = x;
+    Ok(vec![Op::log(format!("{}", y))])
+}
+"#,
+        );
+    }
+
+    #[test]
+    fn source_and_hir_parity_native_context_boundary() {
+        let mut opts = options("handler");
+        opts.native = NativeMode::Allow;
         let text = source(
-            "fn handler(_ctx: &Context) -> Result<Vec<Op>> { let x = 7i64; let ref y = x; Ok(vec![Op::log(format!(\"{}\", y))]) }",
+            r#"
+fn describe(ctx: &Context) -> Result<String> {
+    let text = std::fs::read_link("/tmp/x")?.to_string_lossy().into_owned();
+    Ok(format!("{}:{text}", ctx.event))
+}
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    Ok(vec![Op::log(describe(ctx)?)])
+}
+"#,
+        );
+        let source_compiled =
+            crate::compile(&text, &opts).unwrap_or_else(|error| {
+                panic!("Source compiles: {}", error.render("main"))
+            });
+        let hir_compiled =
+            compile_typed(&text, &opts).unwrap_or_else(|error| {
+                panic!("Hir compiles: {}", error.render("main"))
+            });
+        assert_eq!(
+            strip_binding_renames(&hir_compiled.source),
+            strip_binding_renames(&source_compiled.source),
+            "Hir Luau differs from Source Luau beyond binding renames"
+        );
+        assert_eq!(hir_compiled.events, source_compiled.events);
+        assert_eq!(
+            native_shape(&hir_compiled.native),
+            native_shape(&source_compiled.native),
+            "Hir native boundaries differ from Source native boundaries"
+        );
+        assert_eq!(hir_compiled.native.len(), 1, "one native boundary");
+    }
+
+    #[test]
+    fn hir_parity_matches_macro_scrutinee() {
+        assert_source_hir_parity(
+            "matches_macro",
+            EntryKind::Widget,
+            "handler",
+            r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    if matches!(ctx.widget_event(), WidgetEvent::Unknown(_)) {
+        Ok(vec![Op::log("unknown")])
+    } else {
+        Ok(Vec::new())
+    }
+}
+"#,
+        );
+    }
+
+    #[test]
+    fn hir_parity_if_let_binding_in_matches() {
+        assert_source_hir_parity(
+            "if_let_tuples",
+            EntryKind::Widget,
+            "widget",
+            r#"
+fn widget(ctx: &Context) -> Result<Vec<Op>> {
+    let (first, second) = ("a", "b");
+    if let Some(value) = ctx.config_str("message") {
+        if matches!(value.as_str(), Some(_)) {
+            return Ok(vec![Op::log(format!("{}{}", first, second))]);
+        }
+    }
+    let Some(fallback) = ctx.config_str("message") else {
+        return Ok(vec![Op::log("fallback")]);
+    };
+    Ok(vec![Op::log(fallback)])
+}
+"#,
+        );
+    }
+
+    #[test]
+    fn hir_parity_binding_in_matches() {
+        assert_source_hir_parity(
+            "nested_matches",
+            EntryKind::Service,
+            "handler",
+            r#"
+enum Mode { Fast, Slow }
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mode = Mode::Fast;
+    let value = serde_json::from_str::<Value>("{}").ok();
+    let fast = matches!(mode, Mode::Fast);
+    let text = matches!(value, Some(Value::String(_)));
+    let typed = matches!(value, Some(Value::Number(_)) | Some(Value::Bool(_)));
+    let object = matches!(value, Some(Value::Object(_)));
+    let none = matches!(value, None);
+    Ok(vec![Op::log(format!("{}{}{}{}{}", fast, text, typed, object, none))])
+}
+"#,
+        );
+    }
+
+    #[test]
+    fn typed_frontend_compiles_generated_include_entry() {
+        let mut opts = options("widget");
+        opts.native = NativeMode::Allow;
+        let text = source(
+            r#"
+use std::process::ExitCode;
+use noctalia_rs::native;
+include!(concat!(env!("OUT_DIR"), "/generated.rs"));
+#[native]
+fn bench_work(value: u64) -> u64 {
+    value.wrapping_mul(6364136223846793005).wrapping_add(1)
+}
+#[native(cache_ms = 60_000)]
+fn bench_cached(value: u64) -> u64 {
+    let mut value = value;
+    for _ in 0..200_000 {
+        value = bench_work(value);
+    }
+    value
+}
+fn widget(_ctx: &Context) -> Result<Vec<Op>> {
+    let first = bench_work(7);
+    let second = bench_cached(7);
+    Ok(vec![Op::log(format!("{first}:{second}"))])
+}
+fn service(_ctx: &Context) -> Result<Vec<Op>> {
+    Ok(Vec::new())
+}
+fn main() -> ExitCode {
+    noctalia_rs::run(&plugin())
+}
+"#,
         );
         let compiled =
-            compile_typed(&text, &options("handler")).expect("typed compile");
-        assert!(!compiled.source.is_empty());
+            compile_typed(&text, &opts).expect("Hir compiles bench fixture");
+        let names: Vec<&str> = compiled
+            .native
+            .iter()
+            .map(|native| native.name.as_str())
+            .collect();
+        assert!(
+            names.contains(&"main::bench_work")
+                && names.contains(&"main::bench_cached"),
+            "{names:?}"
+        );
     }
 }

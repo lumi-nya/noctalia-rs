@@ -21,6 +21,7 @@ use syn::{FnArg, Pat, Type};
 
 pub use diagnose::{Blocker, Diagnosis, diagnose_stages};
 pub use error::Error;
+pub use frontend::compile_typed;
 pub use report::BoundaryReport;
 pub use strict::StrictOptions;
 

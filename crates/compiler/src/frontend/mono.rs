@@ -25,6 +25,29 @@ pub struct LoweringReport {
 }
 
 /// Lowers generics and trait calls in every file.
+/// Whether a `#[cfg(...)]` attribute disables the item in every build:
+/// `cfg(any())` is an empty disjunction and `cfg(false)` is literal false.
+fn cfg_disabled(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        if !attr.path().is_ident("cfg") {
+            return false;
+        }
+        match &attr.meta {
+            syn::Meta::List(list) => {
+                let tokens: String = list
+                    .tokens
+                    .to_string()
+                    .chars()
+                    .filter(|c| !c.is_whitespace())
+                    .collect();
+                tokens == "any()" || tokens == "false"
+            }
+            syn::Meta::Path(path) => path.is_ident("false"),
+            syn::Meta::NameValue(_) => false,
+        }
+    })
+}
+
 pub(super) fn lower(
     files: &mut [File],
     env: &ConstEnv,
@@ -40,6 +63,9 @@ pub(super) fn lower(
                 kept.push(item);
                 continue;
             };
+            if cfg_disabled(&function.attrs) {
+                continue;
+            }
             let name = function.sig.ident.to_string();
             let generic = !function.sig.generics.params.is_empty();
             let tokens = function.to_token_stream().to_string();
