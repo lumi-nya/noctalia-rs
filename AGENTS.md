@@ -1,3 +1,21 @@
+## Heavy work lock
+
+Run one heavy command at a time per clone. Heavy means cargo, rustc, cargo-tarpaulin, nix build, nix develop --command cargo, corpus scans, benchmarks, and similar jobs that can use large amounts of RAM.
+
+Wrap every heavy command in flock on the lock path below. flock blocks until the lock is free, holds it for the whole command, and creates the lock file if it is missing.
+
+```sh
+flock "$(git rev-parse --path-format=absolute --git-common-dir)/global_flock" -c 'cargo test'
+```
+
+Flock heavy work only. Do not run git commands (add, commit, push, status, log), file reads, greps, or other light commands under the flock. If a commit hook runs heavy checks, lock that heavy part directly instead of flocking git itself.
+
+All worktrees of one clone share one git common dir, so this path is the same file from every worktree and serializes them against each other. Locking the checked-in `global_flock` in a working tree would not, because each worktree has a separate copy. The checked-in `global_flock` at the repo root is an empty placeholder that names the canonical lock filename. The real lock file lives under the git common dir and flock creates it on first use.
+
+Pass this rule to any subagent or delegate before it runs a heavy command.
+
+This lock is advisory only. It works only when the agent follows AGENTS.md, and that is the accepted trade-off.
+
 - In Rust-versus-Luau speed proofs, keep the source plugin algorithm, API call order, fixtures, and output identical. Only gains from generated Luau, bridge, or runtime work count as proof.
 - For compiler changes, fail closed with `file:line:column` when exact Luau semantics are unproven. Test nullness, integer width and signedness, binding identity, evaluation order, strict ABI markers, and generated-script parse. For each semantic fix, the regression test must fail on the pre-fix head.
 - For corpus parity claims, re-record md5, scan, and parse baselines when the compared SHA changes. Never reuse a baseline labelled with a different SHA.
