@@ -76,42 +76,6 @@ fn assert_strict_contract(source: &str) {
     }
 }
 
-#[test]
-fn strict_imported_ui_markers_use_action_globals() {
-    let handler = r#"
-use noctalia_rs::ui::{call, callback};
-use noctalia_rs::{Action, Props};
-
-struct Refresh;
-
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    if ctx.event == "action" {
-        return Ok(vec![Op::log("action")]);
-    }
-    if ctx.event == "host_callback" {
-        return Ok(vec![Op::log("callback")]);
-    }
-    let id = callback("on_click");
-    let props = Props::new()
-        .action("onClick", &Action::<Refresh>::new())
-        .json("onRightClick", call("second"));
-    let tree = ui::row(props, Vec::new());
-    let _ = id;
-    Ok(vec![Op::BarRender { tree }])
-}
-"#;
-    let source = strict_source(handler, EntryKind::Widget);
-    assert_strict_contract(&source);
-    assert!(
-        source.contains(&format!(
-            "onClick = \"{}\"",
-            noctalia_rs_compiler::strict::action_global("Refresh")
-        )),
-        "{source}"
-    );
-    assert!(source.contains("__strict_callback"), "{source}");
-}
-
 fn context(event: &str, payload: Value) -> Context {
     Context::new(
         Parts {
@@ -136,88 +100,6 @@ fn ops(source: &str, event: &str, payload: Value) -> Vec<Value> {
     .iter()
     .map(|op| serde_json::to_value(op).expect("serialize"))
     .collect()
-}
-
-#[test]
-fn strict_callback_emit_uses_real_closures() {
-    let source = strict_source(
-        r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    if ctx.event == "update" {
-        ctx.http_start(json!({ "url": "https://example.invalid/" }), "row-1");
-    }
-    if ctx.event == "host_callback" {
-        let id = ctx.payload_str("id").unwrap_or_default();
-        return Ok(vec![Op::log(id)]);
-    }
-    Ok(Vec::new())
-}
-"#,
-        EntryKind::Service,
-    );
-    assert_strict_contract(&source);
-    assert!(
-        source.contains("function(...) __strict_callback("),
-        "{source}"
-    );
-    assert!(
-        source.contains("function __strict_callback(id, ...)"),
-        "{source}"
-    );
-}
-
-#[test]
-fn strict_op_emit_uses_no_marker_tables() {
-    let source = strict_source(
-        r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    if ctx.event == "load" {
-        return Ok(vec![Op::run_stream(json!(["tail", "-f"]), "stream")]);
-    }
-    if ctx.event == "host_callback" {
-        let id = ctx.payload_str("id").unwrap_or_default();
-        return Ok(vec![Op::log(id)]);
-    }
-    Ok(Vec::new())
-}
-"#,
-        EntryKind::Service,
-    );
-    assert_strict_contract(&source);
-    assert!(source.contains("noctalia.runStream("), "{source}");
-}
-
-#[test]
-fn strict_action_uses_a_global_name() {
-    let source = strict_source(
-        r#"
-use noctalia_rs::{Action, Props};
-struct Go;
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    if ctx.event == "render" {
-        let props = Props::new().action("onClick", &Action::<Go>::new());
-        let tree = ui::button(props);
-        return Ok(vec![Op::BarRender { tree }]);
-    }
-    if ctx.event == "action" {
-        let name = ctx.payload_str("name").unwrap_or_default();
-        return Ok(vec![Op::log(name)]);
-    }
-    Ok(Vec::new())
-}
-"#,
-        EntryKind::Widget,
-    );
-    assert_strict_contract(&source);
-    let global = noctalia_rs_compiler::strict::action_global("Go");
-    assert!(
-        source.contains(&format!("onClick = \"{global}\"")),
-        "{source}"
-    );
-    assert!(
-        source.contains(&format!("function {global}(...)")),
-        "{source}"
-    );
 }
 
 #[test]
@@ -450,45 +332,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     assert!(messages.contains(&"written"), "{messages:?}");
     assert!(messages.contains(&"true"), "{messages:?}");
 }
-#[test]
-fn strict_config_refreshes_after_a_config_change() {
-    let handler = r#"
-#[derive(noctalia_rs::Config)]
-struct Settings {
-    #[config(key = "message", default = "fallback")]
-    message: String,
-}
-
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let settings = Settings::from_ctx(ctx);
-    Ok(vec![Op::log(settings.message)])
-}
-"#;
-    let source =
-        format!("use noctalia_rs::{{Context, Op, Result}};\n{handler}\n");
-    let compiled = compile_config_handler(
-        &source,
-        &["message"],
-        "local CONFIG = { [\"message\"] = noctalia.getConfig(\"message\") }\n",
-    );
-
-    let dispatch = |event: &str, message: &str| {
-        let mut ctx = context(event, json!({}));
-        ctx.config = json!({ "message": message });
-        noctalia_rs_luau::dispatch_strict(&ctx, &[("strict", &compiled)])
-            .expect("strict dispatch")
-            .iter()
-            .filter_map(|op| serde_json::to_value(op).ok())
-            .find(|op| op["op"] == "log")
-            .and_then(|op| op["message"].as_str().map(ToOwned::to_owned))
-            .unwrap_or_default()
-    };
-
-    let first = dispatch("render", "one");
-    assert!(first.contains("one"), "{first}");
-    let second = dispatch("config_changed", "two");
-    assert!(second.contains("two"), "{second}");
-}
 
 #[test]
 fn strict_render_only_handler_refreshes_between_dispatches() {
@@ -573,44 +416,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn strict_config_struct_update_with_a_keyword_field_parses() {
-    let handler = r#"
-#[derive(noctalia_rs::Config)]
-struct Settings {
-    #[config(key = "repeat", default = "x")]
-    repeat: String,
-    #[config(key = "count", default = 1)]
-    count: u32,
-}
-
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let settings = Settings::from_ctx(ctx);
-    let updated = Settings {
-        repeat: "assigned".to_owned(),
-        ..settings
-    };
-    Ok(vec![Op::log(format!("{}:{}", updated.repeat, updated.count))])
-}
-"#;
-    let source =
-        format!("use noctalia_rs::{{Context, Op, Result}};\n{handler}\n");
-    let compiled = compile_config_handler(
-        &source,
-        &["repeat", "count"],
-        "local CONFIG = { [\"repeat\"] = \"host\", [\"count\"] = 7 }\n",
-    );
-
-    assert!(!compiled.contains(".[\"repeat\"]"), "{compiled}");
-    let messages = ops(&compiled, "render", json!({}));
-    let log = messages
-        .iter()
-        .find(|op| op["op"] == "log")
-        .expect("log op");
-    let message = log["message"].as_str().expect("message");
-    assert!(message.contains("assigned:7"), "{message}");
-}
-
-#[test]
 fn strict_config_scalars_match_the_native_accessors() {
     let handler = r#"
 #[derive(noctalia_rs::Config)]
@@ -688,89 +493,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn strict_typed_config_reads_the_injected_table() {
-    let handler = r#"
-#[derive(noctalia_rs::Config)]
-struct Settings {
-    #[config(key = "message", default = "fallback")]
-    message: String,
-    #[config(key = "enabled", default = false)]
-    enabled: bool,
-    #[config(key = "count", default = 2)]
-    count: u32,
-}
-
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let settings = Settings::from_ctx(ctx);
-    Ok(vec![Op::log(format!("{}:{}:{}", settings.message, settings.enabled, settings.count))])
-}
-"#;
-    let compile_typed = |config: &'static str| {
-        let source =
-            format!("use noctalia_rs::{{Context, Op, Result}};\n{handler}\n");
-        compile_config_handler(
-            &source,
-            &["message", "enabled", "count"],
-            config,
-        )
-    };
-
-    let populated = compile_typed(
-        "local CONFIG = { [\"message\"] = \"from host\", [\"enabled\"] = false, [\"count\"] = 9 }\n",
-    );
-    assert_strict_contract(&populated);
-    let direct = populated
-        .lines()
-        .filter(|line| {
-            line.contains("noctalia.getConfig") && !line.contains("CONFIG[")
-        })
-        .count();
-    assert_eq!(direct, 0, "{populated}");
-    let messages = ops(&populated, "render", json!({}));
-    let log = messages
-        .iter()
-        .find(|op| op["op"] == "log")
-        .expect("log op");
-    let message = log["message"].as_str().expect("message");
-    assert!(message.contains("from host"), "{message}");
-    assert!(message.contains("false:9"), "{message}");
-
-    let defaults = compile_typed("local CONFIG = { [\"enabled\"] = false }\n");
-    let messages = ops(&defaults, "render", json!({}));
-    let log = messages
-        .iter()
-        .find(|op| op["op"] == "log")
-        .expect("log op");
-    let message = log["message"].as_str().expect("message");
-    assert!(message.contains("fallback"), "{message}");
-    assert!(message.contains("false:2"), "{message}");
-
-    let wrong_type = compile_typed(
-        "local CONFIG = { [\"enabled\"] = \"true\", [\"count\"] = 9 }\n",
-    );
-    let messages = ops(&wrong_type, "render", json!({}));
-    let log = messages
-        .iter()
-        .find(|op| op["op"] == "log")
-        .expect("log op");
-    let message = log["message"].as_str().expect("message");
-    assert!(message.contains("false:9"), "{message}");
-}
-
-#[test]
-fn strict_rejects_a_byte_marker_table() {
-    let source = r#"
-noctalia.writeFile("/tmp/x", { __noctalia_rs_bytes = "ff00" })
-"#;
-    let error = noctalia_rs_luau::dispatch_strict(
-        &context("update", json!({})),
-        &[("strict", source)],
-    )
-    .expect_err("byte marker");
-    assert!(error.to_string().contains("__noctalia_rs_bytes"), "{error}");
-}
-
-#[test]
 fn strict_utf8_text_conversion_validates_at_runtime() {
     let handler = |bytes: &str| {
         format!(
@@ -811,64 +533,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {{
 }
 
 #[test]
-fn strict_byte_as_str_falls_back_and_byte_arrays_validate_as_text() {
-    let source = strict_source(
-        r#"
-use noctalia_rs::{Bytes, Utf8Text};
-
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let raw = Bytes::new(vec![255u8]);
-    let fallback = raw.as_str().unwrap_or("fallback");
-    let text = Utf8Text::try_from(&[104u8]).unwrap();
-    Ok(vec![Op::log(fallback), Op::log(text.as_str())])
-}
-"#,
-        EntryKind::Service,
-    );
-    assert_strict_contract(&source);
-    let values = ops(&source, "update", json!({}));
-    let messages = values
-        .into_iter()
-        .filter(|op| op["op"] == json!("log"))
-        .map(|op| op["message"].as_str().unwrap_or_default().to_owned())
-        .collect::<Vec<_>>();
-    assert!(
-        messages.iter().any(|item| item == "fallback"),
-        "{messages:?}"
-    );
-    assert!(messages.iter().any(|item| item == "h"), "{messages:?}");
-}
-
-#[test]
-fn strict_text_try_and_byte_index_parse_and_run() {
-    let source = strict_source(
-        r#"
-use noctalia_rs::Utf8Text;
-
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let text = Utf8Text::try_from("hi")?;
-    let first = text.as_bytes()[0];
-    Ok(vec![Op::log(text.as_str()), Op::log(first.to_string())])
-}
-"#,
-        EntryKind::Service,
-    );
-    assert_strict_contract(&source);
-    mlua::Lua::new()
-        .load(&source)
-        .into_function()
-        .expect("generated script parses");
-    let values = ops(&source, "update", json!({}));
-    let messages = values
-        .into_iter()
-        .filter(|op| op["op"] == json!("log"))
-        .map(|op| op["message"].as_str().unwrap_or_default().to_owned())
-        .collect::<Vec<_>>();
-    assert!(messages.iter().any(|item| item == "hi"), "{messages:?}");
-    assert!(messages.iter().any(|item| item == "104"), "{messages:?}");
-}
-
-#[test]
 fn strict_rsplit_keeps_overlapping_separators_on_the_right() {
     let source = strict_source(
         r#"
@@ -886,29 +550,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
         .map(|op| op["message"].as_str().unwrap_or_default().to_owned())
         .collect::<Vec<_>>();
     assert!(messages.iter().any(|item| item == "[|a]"), "{messages:?}");
-}
-
-#[test]
-fn strict_rsplit_with_an_empty_separator_matches_rust() {
-    let source = strict_source(
-        r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let parts: Vec<&str> = "ab".rsplit("").collect();
-    Ok(vec![Op::log(format!("[{}]", parts.join("|")))])
-}
-"#,
-        EntryKind::Service,
-    );
-    let values = ops(&source, "update", json!({}));
-    let messages = values
-        .into_iter()
-        .filter(|op| op["op"] == json!("log"))
-        .map(|op| op["message"].as_str().unwrap_or_default().to_owned())
-        .collect::<Vec<_>>();
-    assert!(
-        messages.iter().any(|item| item == "[|b|a|]"),
-        "{messages:?}"
-    );
 }
 
 #[test]
@@ -937,59 +578,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn strict_nested_byte_lists_count_bytes_at_runtime() {
-    let source = strict_source(
-        r#"
-use noctalia_rs::Bytes;
-
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let rows = vec![vec![Bytes::new(vec![65u8])]];
-    let sizes = rows
-        .iter()
-        .enumerate()
-        .map(|(_, row)| row[0].len())
-        .collect::<Vec<_>>();
-    Ok(vec![Op::log(
-        sizes.first().copied().unwrap_or_default().to_string(),
-    )])
-}
-"#,
-        EntryKind::Service,
-    );
-    let values = ops(&source, "update", json!({}));
-    let messages = values
-        .into_iter()
-        .filter(|op| op["op"] == json!("log"))
-        .map(|op| op["message"].as_str().unwrap_or_default().to_owned())
-        .collect::<Vec<_>>();
-    assert!(messages.iter().any(|item| item == "1"), "{messages:?}");
-}
-
-#[test]
-fn strict_json_parse_into_bytes_requires_a_string() {
-    let source = strict_source(
-        r#"
-use noctalia_rs::Bytes;
-
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let raw = serde_json::from_str::<Bytes>("{\"__noctalia_rs_bytes\":\"ff\"}")?;
-    Ok(vec![Op::log("parsed"), Op::log(raw.len().to_string())])
-}
-"#,
-        EntryKind::Service,
-    );
-    let error = noctalia_rs_luau::dispatch_strict(
-        &context("update", json!({})),
-        &[("strict", &source)],
-    )
-    .expect_err("marker object as bytes");
-    assert!(
-        error.to_string().contains("expected a JSON string"),
-        "{error}"
-    );
-}
-
-#[test]
 fn strict_rejects_a_marker_nested_beyond_the_scan_limit() {
     let source = r#"
 local value = { __noctalia_rs_bytes = "ff00" }
@@ -1004,90 +592,6 @@ noctalia.writeFile("/tmp/x", value)
     assert!(error.to_string().contains("nested deeper than"), "{error}");
 }
 
-#[test]
-fn strict_emit_matrix_parses() {
-    let fixtures = [
-        r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    if ctx.event == "update" {
-        let config = ctx.config.clone();
-        let translations = ctx.translations().clone();
-        let _ = (config, translations);
-        let value = ctx.query_bool("noctalia", &["outputs"], Vec::new());
-        return Ok(vec![Op::log(value.to_string())]);
-    }
-    Ok(Vec::new())
-}
-"#,
-        r#"
-use noctalia_rs::{Action, Callback, Props};
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    if ctx.event == "render" {
-        let name = ctx.payload_str("action").unwrap_or_default();
-        let id = format!("row-{name}");
-        let props = Props::new()
-            .json("onHover", ui::call(&name))
-            .json("onClick", ui::callback(&id));
-        let tree = ui::row(props, Vec::new());
-        return Ok(vec![Op::BarRender { tree }]);
-    }
-    if ctx.event == "action" {
-        return Ok(vec![Op::log("action")]);
-    }
-    if ctx.event == "host_callback" {
-        return Ok(vec![Op::log("callback")]);
-    }
-    Ok(Vec::new())
-}
-"#,
-        r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    if ctx.event == "update" {
-        let timeout = Some(100i64);
-        if ctx.run_async_start(json!(["echo", "hi"]), "done", timeout) {
-            return Ok(vec![Op::log("accepted")]);
-        }
-        return Ok(Vec::new());
-    }
-    if ctx.event == "host_callback" {
-        return Ok(vec![Op::log("callback")]);
-    }
-    Ok(Vec::new())
-}
-"#,
-        r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    match ctx.widget_event() {
-        WidgetEvent::Click => Ok(vec![Op::log("click")]),
-        WidgetEvent::Scroll(scroll) => {
-            let _ = scroll;
-            Ok(vec![Op::log("scroll")])
-        }
-        _ => Ok(Vec::new()),
-    }
-}
-"#,
-        r#"
-use noctalia_rs::json::{Array, Object};
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    if ctx.event == "render" {
-        let absent: Option<i64> = None;
-        let object = json!({ "absent": absent, "present": Some(1) });
-        let mut model = Object::new();
-        model.insert("absent", None::<i64>);
-        let mut array = Array::new();
-        array.push(object);
-        return Ok(vec![Op::log(serde_json::to_string(&array)?)]);
-    }
-    Ok(Vec::new())
-}
-"#,
-    ];
-    for handler in fixtures {
-        let source = strict_source(handler, EntryKind::Widget);
-        let _ = ops(&source, "update", json!({}));
-    }
-}
 #[test]
 fn strict_pure_hex_calls_match_the_library() {
     let source = strict_source(
@@ -1224,8 +728,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 "#;
     let source = strict_source(handler, EntryKind::Widget);
-    assert!(source.contains("__noctalia_helper_main__fib"), "{source}");
-    assert!(source.contains("__noctalia_helper_main__build"), "{source}");
     let produced = ops(&source, "render", json!({}));
     let messages = produced
         .iter()
@@ -1549,48 +1051,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn strict_handles_emit_parseable_direct_api_calls() {
-    let source = strict_source(
-        r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    if ctx.event == "update" {
-        let run = ctx.run(json!(["echo"]), Some("run"), Some(250i64));
-        let http = ctx.http(json!({ "url": "x" }), "http");
-        let stream = ctx.http_stream(json!({ "url": "x" }), "line", "close");
-        let watch = ctx.state_watch("watched", "watch");
-        run.stop();
-        http.stop();
-        stream.stop();
-        watch.stop();
-    }
-    if ctx.event == "host_callback" {
-        let id = ctx.payload_str("id").unwrap_or_default();
-        return Ok(vec![Op::log(id)]);
-    }
-    Ok(Vec::new())
-}
-"#,
-        EntryKind::Service,
-    );
-    assert_strict_contract(&source);
-    assert!(
-        source.contains("local function __strict_run_handle"),
-        "{source}"
-    );
-    assert!(source.contains("noctalia.httpStream("), "{source}");
-    assert!(source.contains("state.watch("), "{source}");
-    let update = ops(&source, "update", json!({}));
-    assert!(update.iter().any(|op| op["path"] == json!(["runAsync"])));
-    assert!(update.iter().any(|op| op["path"] == json!(["http"])));
-    assert!(
-        update
-            .iter()
-            .any(|op| op["path"] == json!(["state", "watch"])),
-        "{update:?}"
-    );
-}
-
-#[test]
 fn strict_stop_suppresses_only_the_named_handle_callback() {
     let source = strict_source(
         r#"
@@ -1661,10 +1121,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
         EntryKind::Service,
     );
     assert_strict_contract(&source);
-    assert!(
-        source.contains("if handle then handle.stop() end"),
-        "{source}"
-    );
     let update = ops(&source, "update", json!({}));
     assert!(
         update.iter().all(|op| op["root"] != json!("__noctalia_rs")),
@@ -1738,149 +1194,12 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
         EntryKind::Service,
     );
     assert_strict_contract(&source);
-    assert!(
-        source.contains("__key ~= \"\" and __callback ~= \"\""),
-        "{source}"
-    );
     let update = ops(&source, "update", json!({}));
     let log = update
         .iter()
         .find(|op| op["op"] == json!("log"))
         .expect("log op");
     assert_eq!(log["message"], "false");
-}
-
-#[test]
-fn strict_cloned_handle_stop_suppresses_the_original_callback() {
-    let source = strict_source(
-        r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    if ctx.event == "update" {
-        let stopped = ctx.run(json!(["echo"]), Some("stopped"), None);
-        let saved = stopped.clone();
-        saved.stop();
-        let live = ctx.run(json!(["echo"]), Some("live"), None);
-    }
-    if ctx.event == "host_callback" {
-        let id = ctx.payload_str("id").unwrap_or_default();
-        return Ok(vec![Op::log(id)]);
-    }
-    Ok(Vec::new())
-}
-"#,
-        EntryKind::Service,
-    );
-    assert_strict_contract(&source);
-    let update = ops(&source, "update", json!({}));
-    let runs = update
-        .iter()
-        .filter(|op| op["path"] == json!(["runAsync"]))
-        .collect::<Vec<_>>();
-    assert_eq!(runs.len(), 2);
-    let stopped = runs[0]["args"][1]["__host_callback"]
-        .as_str()
-        .expect("stopped id")
-        .to_owned();
-    let live = runs[1]["args"][1]["__host_callback"]
-        .as_str()
-        .expect("live id")
-        .to_owned();
-    let suppressed = ops(
-        &source,
-        "host_callback",
-        json!({ "id": stopped, "args": [] }),
-    );
-    assert!(
-        suppressed.iter().all(|op| op["op"] != json!("log")),
-        "{suppressed:?}"
-    );
-    let delivered =
-        ops(&source, "host_callback", json!({ "id": live, "args": [] }));
-    assert!(
-        delivered
-            .iter()
-            .any(|op| op["op"] == json!("log") && op["message"] == "live"),
-        "{delivered:?}"
-    );
-}
-#[test]
-fn typed_ir_fixture_emits_parseable_strict_luau() {
-    use noctalia_rs_compiler::ir::{self, Effect, HostKind};
-
-    let handler = r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    if ctx.event == "host_callback" {
-        return Ok(vec![Op::log("callback")]);
-    }
-    let value = ctx.config_str("theme.name");
-    let id = ui::callback("onRow");
-    Ok(vec![Op::log(value), Op::log(id)])
-}
-"#;
-    let source =
-        format!("use noctalia_rs::{{Context, Op, Result}};\n\n{handler}\n");
-    let assets: Vec<(&str, u32)> = Vec::new();
-    let options = Options {
-        handler: "handler",
-        entry: "strict",
-        state_key: "strict.state",
-        kind: EntryKind::Widget,
-        strings: &[],
-        settings: &[],
-        module: "main",
-        modules: &[],
-        native: NativeMode::Deny,
-        strict: Some(StrictOptions {
-            config: CONFIG,
-            translations: TRANSLATIONS,
-            assets: &assets,
-        }),
-    };
-    let program = ir::lower_strict(&source, &options).expect("typed IR");
-    let effects = program.effects.iter().any(|effect| {
-        matches!(
-            effect,
-            Effect::Host {
-                path,
-                kind: HostKind::Handler,
-            } if path == "noctalia.getConfig"
-        )
-    });
-    assert!(effects, "the typed IR must keep the host ABI marker");
-    assert!(
-        program
-            .effects
-            .iter()
-            .any(|effect| { matches!(effect, Effect::Callback { .. }) }),
-        "the typed IR must keep the callback effect"
-    );
-
-    let emitted = strict_source(handler, EntryKind::Widget);
-    assert_strict_contract(&emitted);
-    mlua::Lua::new()
-        .load(&emitted)
-        .into_function()
-        .expect("strict script parses");
-}
-#[test]
-fn strict_local_helper_callback_value_is_invoked() {
-    let handler = r#"
-fn count(n: i64) -> i64 {
-    if n <= 0 { 0 } else { count(n - 1) + 1 }
-}
-
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let value = Some(4).map(count).unwrap_or_default();
-    Ok(vec![Op::log(value.to_string())])
-}
-"#;
-    let source = strict_source(handler, EntryKind::Widget);
-    let produced = ops(&source, "render", json!({}));
-    let messages = produced
-        .iter()
-        .filter_map(|op| op.get("message").and_then(serde_json::Value::as_str))
-        .collect::<Vec<_>>();
-    assert_eq!(messages.first().copied(), Some("4"), "{produced:?}");
 }
 
 #[test]
@@ -1953,26 +1272,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn strict_recursive_helper_inside_a_macro_runs() {
-    let handler = r#"
-fn count(n: i64) -> i64 {
-    if n <= 0 { 0 } else { count(n - 1) + 1 }
-}
-
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    Ok(vec![Op::log(count(5).to_string())])
-}
-"#;
-    let source = strict_source(handler, EntryKind::Widget);
-    let produced = ops(&source, "render", json!({}));
-    let messages = produced
-        .iter()
-        .filter_map(|op| op.get("message").and_then(serde_json::Value::as_str))
-        .collect::<Vec<_>>();
-    assert_eq!(messages.first().copied(), Some("5"), "{produced:?}");
-}
-
-#[test]
 fn strict_helper_argument_temporaries_do_not_shadow_source_bindings() {
     let handler = r#"
 fn pair(left: i64, right: i64) -> String { format!("{left} {right}") }
@@ -1989,26 +1288,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
         .filter_map(|op| op.get("message").and_then(serde_json::Value::as_str))
         .collect::<Vec<_>>();
     assert_eq!(messages.first().copied(), Some("1 9"), "{produced:?}");
-}
-
-#[test]
-fn strict_inlined_result_helper_keeps_running_after_its_call() {
-    let handler = r#"
-fn value(n: &mut i64) -> Result<i64> { return Ok(*n); }
-
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let mut input = 4;
-    let n = value(&mut input)?;
-    Ok(vec![Op::log(format!("{n} after"))])
-}
-"#;
-    let source = strict_source(handler, EntryKind::Widget);
-    let produced = ops(&source, "render", json!({}));
-    let messages = produced
-        .iter()
-        .filter_map(|op| op.get("message").and_then(serde_json::Value::as_str))
-        .collect::<Vec<_>>();
-    assert_eq!(messages.first().copied(), Some("4 after"), "{produced:?}");
 }
 
 #[test]

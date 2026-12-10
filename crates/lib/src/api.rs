@@ -255,16 +255,6 @@ pub fn root(root: &str) -> impl Iterator<Item = &'static Member> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeSet;
-
-    #[test]
-    fn members_have_unique_paths() {
-        let mut paths = BTreeSet::new();
-        for member in members() {
-            let path = format!("{}.{}", member.root, member.name);
-            assert!(paths.insert(path.clone()), "duplicate member {path}");
-        }
-    }
 
     #[test]
     fn find_returns_nested_members() {

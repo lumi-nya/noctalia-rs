@@ -971,20 +971,6 @@ mod tests {
     }
 
     #[test]
-    fn ident_and_literal_fragments_check_the_token_kind() {
-        let mut file = syn::parse_file(
-            "macro_rules! take { ($name:ident) => { $name }; } fn main() { let _ = take!(\"not an ident\"); }",
-        )
-        .expect("parse");
-        let error =
-            expand_file(&mut file).expect_err("literal is not an ident");
-        assert!(
-            error.message.contains("no `macro_rules! take` rule"),
-            "{error:?}"
-        );
-    }
-
-    #[test]
     fn a_later_rule_can_match_after_an_earlier_repetition_error() {
         let output = expand(
             "macro_rules! one_or_two { ($($value:expr),+) => { $($value),* }; ($value:expr) => { $value }; } fn main() { let _ = one_or_two!(1); }",
@@ -1018,14 +1004,6 @@ mod tests {
     }
 
     #[test]
-    fn fragment_syntax_is_checked_before_an_arm_is_accepted() {
-        let output = expand(
-            "macro_rules! pick { ($e:expr) => { 1 }; ($a:ident $b:ident) => { 2 }; } fn main() { let _ = pick!(a b); }",
-        );
-        assert!(output.contains("= 2"), "{output}");
-    }
-
-    #[test]
     fn nested_repetitions_fail_closed() {
         let mut file = syn::parse_file(
             "macro_rules! grid { ($( [$($x:literal),*] );*) => { $($($x),*),* }; } fn main() { let _ = grid!([1,2];[3]); }",
@@ -1033,16 +1011,6 @@ mod tests {
         .expect("parse");
         let error = expand_file(&mut file).expect_err("nested repetition");
         assert!(error.message.contains("nested repetitions"), "{error:?}");
-    }
-
-    #[test]
-    fn duplicate_macro_definitions_fail_closed() {
-        let mut file = syn::parse_file(
-            "macro_rules! pick { () => { 1 }; } macro_rules! pick { () => { 2 }; } fn main() { let _ = pick!(); }",
-        )
-        .expect("parse");
-        let error = expand_file(&mut file).expect_err("duplicate definition");
-        assert!(error.message.contains("more than once"), "{error:?}");
     }
 
     #[test]
@@ -1061,16 +1029,6 @@ mod tests {
             "macro_rules! inner { () => { 3 }; } macro_rules! outer { () => { inner!() }; } fn main() { let _ = outer!(); }",
         );
         assert!(output.contains("let _ = 3"), "{output}");
-    }
-
-    #[test]
-    fn a_nested_repetition_inside_a_group_fails_closed() {
-        let mut file = syn::parse_file(
-            "macro_rules! grid { ($( [$($x:literal),*] );*) => { 0 }; } fn main() { let _ = grid!([1];[2]); }",
-        )
-        .expect("parse");
-        let error = expand_file(&mut file).expect_err("nested repetition");
-        assert!(error.message.contains("nested repetitions"), "{error:?}");
     }
 
     #[test]

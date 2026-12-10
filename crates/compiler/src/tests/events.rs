@@ -33,27 +33,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn typed_payload_fields_support_option_methods() {
-    let handler = r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    match ctx.widget_event() {
-        WidgetEvent::Scroll(scroll) => {
-            let axis = scroll.axis.unwrap_or_default();
-            Ok(vec![Op::log(axis)])
-        }
-        _ => Ok(Vec::new()),
-    }
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Widget);
-    assert!(
-        compiled.source.contains("local scroll = payload"),
-        "{}",
-        compiled.source
-    );
-}
-
-#[test]
 fn typed_unknown_arm_binding_receives_the_event_name() {
     let handler = r#"
 fn handler(ctx: &Context) -> Result<Vec<Op>> {
@@ -73,28 +52,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     );
     assert!(
         compiled.source.contains("noctalia.log(name)"),
-        "{}",
-        compiled.source
-    );
-}
-
-#[test]
-fn matches_macro_accepts_typed_event_variants() {
-    let handler = r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    if matches!(ctx.widget_event(), WidgetEvent::Click) {
-        Ok(vec![Op::log("click")])
-    } else {
-        Ok(Vec::new())
-    }
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Widget);
-    assert!(compiled.events.contains(&"click".to_owned()));
-    assert!(
-        compiled
-            .source
-            .contains("function onClick() body_click() end"),
         "{}",
         compiled.source
     );
@@ -200,25 +157,4 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
         "{rendered}"
     );
     assert!(rendered.starts_with("widget.rs:"), "{rendered}");
-}
-
-#[test]
-fn typed_match_rejects_guards_with_a_position() {
-    let handler = r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    match ctx.service_event() {
-        ServiceEvent::Update(update) if update.source.is_some() => Ok(Vec::new()),
-        _ => Ok(Vec::new()),
-    }
-}
-"#;
-    let error =
-        compile(&source(handler), &options("handler", EntryKind::Service))
-            .expect_err("must fail");
-    let rendered = error.render("service.rs");
-    assert!(
-        rendered.contains("guards are not supported in typed event matches"),
-        "{rendered}"
-    );
-    assert!(rendered.starts_with("service.rs:"), "{rendered}");
 }

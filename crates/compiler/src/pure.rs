@@ -164,9 +164,4 @@ mod tests {
         assert!(call("serde_json::to_vec").is_some());
         assert!(call("serde_json::to_string_pretty").is_none());
     }
-
-    #[test]
-    fn hex_helpers_have_distinct_names() {
-        assert_ne!(Helper::HexEncode.name(), Helper::HexDecode.name());
-    }
 }

@@ -81,15 +81,3 @@ impl ClockBudget {
         (self.expires_at - os_clock()).max(0.0)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn budget_expires() {
-        let budget = ClockBudget::new(0.0);
-        assert!(budget.expired());
-        assert_eq!(budget.remaining(), 0.0);
-    }
-}

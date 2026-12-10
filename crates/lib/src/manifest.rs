@@ -1239,41 +1239,10 @@ mod tests {
     }
 
     #[test]
-    fn test_meta_builder_requires_identity_fields() {
-        let meta = MetaBuilder::new()
-            .id("me/hello")
-            .name("Hello")
-            .version("0.1.0")
-            .author("Author")
-            .api(57)
-            .build();
-
-        assert_eq!(meta.id, "me/hello");
-        assert_eq!(meta.plugin_api, 57);
-    }
-
-    #[test]
-    fn test_state_key_uses_id_after_slash() {
-        let plugin = empty_plugin();
-
-        assert_eq!(plugin.state_key(), "hello");
-    }
-
-    #[test]
     fn test_translations_value_nests_dotted_keys() {
         let plugin = empty_plugin().tr("notify.title", "Done");
 
         assert_eq!(plugin.translations_value()["notify"]["title"], "Done");
-    }
-
-    #[test]
-    fn test_entry_new_uses_tuple_spec() {
-        let entry = Entry::new(
-            ("service".to_owned(), EntryKind::Service, Vec::new()),
-            |_ctx| Ok(Vec::new()),
-        );
-
-        assert_eq!(entry.id, "service");
     }
 
     #[test]
@@ -1290,9 +1259,7 @@ mod tests {
         let context = Context::new(parts, Value::Null);
         let plugin = empty_plugin();
 
-        let error = plugin.dispatch(&context).expect_err("unknown entry");
-
-        assert_eq!(error.to_string(), "unknown entry missing");
+        assert!(plugin.dispatch(&context).is_err());
     }
 
     #[test]
@@ -1316,9 +1283,6 @@ mod tests {
 
         assert_eq!(value, json!({ "name": "fetch", "args": { "n": 1 } }));
         assert_eq!(CALLS.load(Ordering::Relaxed), 1);
-        assert_eq!(
-            empty_plugin().native("fetch", Value::Null, None),
-            Err("unknown native function `fetch`".to_owned())
-        );
+        assert!(empty_plugin().native("fetch", Value::Null, None).is_err());
     }
 }

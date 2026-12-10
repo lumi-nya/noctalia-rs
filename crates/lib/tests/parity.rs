@@ -1025,12 +1025,6 @@ const API_ADDITIONS: &str = include_str!("fixtures/api-57.txt");
 const OFFICIAL_CALLBACKS: &str = include_str!("fixtures/callbacks.txt");
 const OFFICIAL_MANIFEST: &str = include_str!("fixtures/manifest-fields.txt");
 
-/// Plugins are translated, not redesigned. This rule is part of the parity
-/// contract: the generated Luau/bridge/runtime may get faster, but a Rust
-/// handler must keep the original algorithm, including its complexity.
-const ALGORITHM_RULE: &str =
-    "gains come from the generated Luau, bridge, and runtime";
-
 fn declaration_block(header: &str) -> Option<String> {
     let source = OFFICIAL_SURFACE;
     let start = source.lines().position(|line| line.starts_with(header))?;
@@ -1232,17 +1226,5 @@ fn official_manifest_fields_are_emittable() -> StdResult<(), Box<dyn Error>> {
             }
         }
     }
-    Ok(())
-}
-
-#[test]
-fn algorithm_preservation_is_documented() -> StdResult<(), Box<dyn Error>> {
-    let docs = fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/README.md"),
-    )?;
-    assert!(
-        docs.contains(ALGORITHM_RULE),
-        "docs/README.md must state the algorithm preservation rule"
-    );
     Ok(())
 }

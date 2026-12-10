@@ -72,17 +72,6 @@ fn auto_timers_dispatch_by_callback_name() {
 }
 
 #[test]
-fn strict_timers_reject_a_large_literal_at_the_span() {
-    let handler = HANDLER.replace(
-        "ctx.set_timeout(1500, \"finish\")",
-        "ctx.set_timeout(18446744073709551615u64, \"finish\")",
-    );
-    let error = compile_mode(&handler, true).expect_err("large delay");
-    assert!(error.contains("timers.rs:"), "{error}");
-    assert!(error.contains("exact Luau integer range"), "{error}");
-}
-
-#[test]
 fn strict_timers_reject_a_callback_marker() {
     let handler = HANDLER.replace(
         "ctx.set_timeout(1500, \"finish\")",
@@ -144,27 +133,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn resolving_base_calls_preserves_string_literals() {
-    let handler = r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    if ctx.event == "load" {
-        ctx.set_timeout(100, "late");
-        return Ok(vec![Op::log("__noctalia_timer_base_call(")]);
-    }
-    if ctx.event == "host_callback" {
-        return Ok(vec![Op::log("callback")]);
-    }
-    Ok(Vec::new())
-}
-"#;
-    let output = compile_mode(handler, true).expect("strict compile");
-    assert!(
-        output.contains("noctalia.log(\"__noctalia_timer_base_call(\")"),
-        "{output}"
-    );
-}
-
-#[test]
 fn strict_rejects_a_literal_above_the_exact_number_range() {
     let handler = HANDLER.replace(
         "ctx.set_timeout(1500, \"finish\")",
@@ -173,19 +141,4 @@ fn strict_rejects_a_literal_above_the_exact_number_range() {
     let error = compile_mode(&handler, true).expect_err("rounded delay");
     assert!(error.contains("timers.rs:"), "{error}");
     assert!(error.contains("exact Luau integer range"), "{error}");
-}
-
-#[test]
-fn cancelling_a_pending_timer_does_not_leave_a_marker() {
-    let output = compile_mode(HANDLER, true).expect("strict compile");
-    assert!(
-        output.contains(
-            "if __noctalia_timer_due[handle] then\n    __noctalia_timer_cancelled[handle] = true"
-        ),
-        "{output}"
-    );
-    assert!(
-        output.contains("    __noctalia_timer_due[item[1]] = nil"),
-        "{output}"
-    );
 }

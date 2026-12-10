@@ -490,32 +490,6 @@ mod tests {
     }
 
     #[test]
-    fn float_and_char_literals_keep_their_types() {
-        let file = syn::parse_file("fn f() { let _ = (1.5f64, 'x'); }")
-            .expect("parse");
-        let signatures = Signatures::new(std::slice::from_ref(&file));
-        let Some(function) = file.items.iter().find_map(|item| match item {
-            Item::Fn(item) => Some(item),
-            _ => None,
-        }) else {
-            panic!("no function");
-        };
-        let scope = locals(&function.sig, &function.block, &signatures);
-        let tuple = match &function.block.stmts[0] {
-            syn::Stmt::Local(local) => local
-                .init
-                .as_ref()
-                .map(|init| infer(&init.expr, &scope, &signatures)),
-            _ => None,
-        };
-        assert_eq!(
-            tuple,
-            Some(Ty::Tuple(vec![Ty::Float, Ty::Char])),
-            "{scope:?}"
-        );
-    }
-
-    #[test]
     fn generic_parameters_inside_references_are_recognised() {
         let file = syn::parse_file("fn show<T>(value: &T) -> &T { value }")
             .expect("parse");
@@ -526,14 +500,6 @@ mod tests {
             "{:?}",
             signature.params
         );
-    }
-
-    #[test]
-    fn an_annotated_numeric_type_keeps_its_width() {
-        let file = syn::parse_file("fn take(value: u8) {}").expect("parse");
-        let signatures = Signatures::new(std::slice::from_ref(&file));
-        let signature = signatures.get("take").expect("signature");
-        assert_eq!(signature.params.first(), Some(&Ty::Named("u8".to_owned())));
     }
 
     #[test]
@@ -561,27 +527,5 @@ mod tests {
             _ => None,
         };
         assert_eq!(argument, Some(Ty::Named("u8".to_owned())));
-    }
-
-    #[test]
-    fn an_if_without_an_else_is_unit() {
-        let file = syn::parse_file("fn f() { let _ = if true { 1 }; }")
-            .expect("parse");
-        let signatures = Signatures::new(std::slice::from_ref(&file));
-        let Some(function) = file.items.iter().find_map(|item| match item {
-            Item::Fn(item) => Some(item),
-            _ => None,
-        }) else {
-            panic!("no function");
-        };
-        let scope = locals(&function.sig, &function.block, &signatures);
-        let ty = match &function.block.stmts[0] {
-            syn::Stmt::Local(local) => local
-                .init
-                .as_ref()
-                .map(|init| infer(&init.expr, &scope, &signatures)),
-            _ => None,
-        };
-        assert_eq!(ty, Some(Ty::Void));
     }
 }

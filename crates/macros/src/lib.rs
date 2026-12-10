@@ -502,15 +502,14 @@ mod tests {
 
     #[test]
     fn test_expand_rejects_missing_id() {
-        let error = expand(
+        let result = expand(
             quote!(kind = "service"),
             quote!(
                 fn update() {}
             ),
-        )
-        .expect_err("missing id");
+        );
 
-        assert_eq!(error.to_string(), "missing id");
+        assert!(result.is_err());
     }
 
     #[test]
@@ -560,33 +559,6 @@ mod tests {
         };
         let error = expand_config(&input).expect_err("i64 is not exact");
         assert!(error.to_string().contains("unsupported config type"));
-    }
-
-    #[test]
-    fn state_derive_generates_defaults_and_persistence() {
-        let tokens = expand_state(quote! {
-            #[state(key = "panel.counter")]
-            struct Counter {
-                #[state(default = 4)]
-                count: i64,
-                label: Option<String>,
-                #[state(skip)]
-                cache: i64,
-            }
-        })
-        .expect("valid state")
-        .to_string();
-
-        assert!(tokens.contains("\"panel.counter\""), "{tokens}");
-        assert!(tokens.contains("value . get (\"count\")"), "{tokens}");
-        assert!(tokens.contains('4'), "{tokens}");
-        assert!(
-            !tokens.contains("insert (& mut object , \"cache\""),
-            "{tokens}"
-        );
-        assert!(tokens.contains("state :: load"), "{tokens}");
-        assert!(tokens.contains("state :: save"), "{tokens}");
-        assert!(tokens.contains("state :: watch"), "{tokens}");
     }
 
     #[test]

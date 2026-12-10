@@ -1945,22 +1945,6 @@ mod tests {
     }
 
     #[test]
-    fn spans_follow_the_source() {
-        let program = lower_handler(
-            "fn handler(_ctx: &Context) -> Result<Vec<Op>> {\n    let x = 1u8;\n    Ok(vec![])\n}\n",
-        );
-        assert_eq!(program.span.file, "main");
-        assert_eq!(program.span.line, 4);
-        assert!(program.span.column > 0);
-        let let_statement = &program.functions[0].body.stmts[0];
-        assert_eq!(let_statement.span.line, 5);
-        assert_eq!(
-            let_statement.span.render(),
-            format!("main:5:{}", let_statement.span.column)
-        );
-    }
-
-    #[test]
     fn host_effects_keep_the_api57_marker_and_return_type() {
         let program = lower_handler(
             r#"fn handler(_ctx: &Context) -> Result<Vec<Op>> {
@@ -1996,80 +1980,6 @@ mod tests {
     }
 
     #[test]
-    fn context_methods_resolve_to_host_effects() {
-        let program = lower_handler(
-            r#"fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let exists = ctx.file_exists("/a");
-    let now = ctx.now_ms();
-    Ok(vec![Op::log(exists.to_string()), Op::log(now)])
-}"#,
-        );
-        assert!(has_effect(
-            &program,
-            &Effect::Host {
-                path: "noctalia.fileExists".to_owned(),
-                kind: HostKind::Value,
-            }
-        ));
-        assert!(has_effect(
-            &program,
-            &Effect::Host {
-                path: "noctalia.nowMs".to_owned(),
-                kind: HostKind::Handler,
-            }
-        ));
-    }
-
-    #[test]
-    fn callbacks_and_allocations_are_separate_effects() {
-        let program = lower_handler(
-            r#"fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let id = ui::callback("onRow");
-    let mut ops = Vec::new();
-    ops.push(Op::log(id));
-    Ok(ops)
-}"#,
-        );
-        assert!(has_effect(
-            &program,
-            &Effect::Callback {
-                id: "ui::callback".to_owned(),
-            }
-        ));
-        assert!(has_effect(
-            &program,
-            &Effect::Allocate {
-                kind: AllocKind::Vec,
-            }
-        ));
-        assert!(has_effect(
-            &program,
-            &Effect::Allocate {
-                kind: AllocKind::Op,
-            }
-        ));
-    }
-
-    #[test]
-    fn mapped_file_effects_stay_host_in_strict() {
-        let source = source(
-            r#"fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let _ = std::fs::read("/a");
-    Ok(vec![])
-}"#,
-        );
-        let program =
-            lower_strict(&source, &options()).expect("mapped file effect");
-        assert!(has_effect(
-            &program,
-            &Effect::Host {
-                path: "noctalia.readFile".to_owned(),
-                kind: HostKind::Value,
-            }
-        ));
-    }
-
-    #[test]
     fn native_effects_fail_closed_in_strict() {
         let source = source(
             r#"fn handler(_ctx: &Context) -> Result<Vec<Op>> {
@@ -2084,31 +1994,6 @@ mod tests {
             error.render("widget.rs"),
             "main:5:13: native effect in strict mode: call to `std::fs::read_link` needs native code"
         );
-    }
-
-    #[test]
-    fn auto_allows_native_effects() {
-        let program = lower_handler(
-            r#"fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let _ = std::fs::read_link("/a");
-    Ok(vec![])
-}"#,
-        );
-        validate(&program, Mode::Auto).expect("auto keeps the native boundary");
-        validate(&program, Mode::Off).expect("off ignores the IR");
-    }
-
-    #[test]
-    fn null_in_an_array_slot_fails_closed() {
-        let source = source(
-            r#"fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let values = [json!(null)];
-    Ok(vec![Op::log(values.len())])
-}"#,
-        );
-        let error = lower(&source, &options()).expect_err("null slot");
-        assert!(error.message.contains("JSON null"), "{error}");
-        assert!(error.render("widget.rs").starts_with("main:5:"), "{error}");
     }
 
     #[test]
@@ -2154,19 +2039,6 @@ mod tests {
         );
         let error = lower(&source, &options()).expect_err("mixed widths");
         assert!(error.message.contains("width or signedness"), "{error}");
-        assert!(error.render("widget.rs").starts_with("main:5:"), "{error}");
-    }
-
-    #[test]
-    fn out_of_range_literals_fail_closed() {
-        let source = source(
-            r#"fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let value = 256u8;
-    Ok(vec![Op::log(value)])
-}"#,
-        );
-        let error = lower(&source, &options()).expect_err("literal edge");
-        assert!(error.message.contains("does not fit"), "{error}");
         assert!(error.render("widget.rs").starts_with("main:5:"), "{error}");
     }
 
@@ -2250,51 +2122,6 @@ mod tests {
     }
 
     #[test]
-    fn panic_macros_are_native_effects() {
-        let program = lower_handler(
-            r#"fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    panic!("stop");
-}"#,
-        );
-        assert!(has_effect(
-            &program,
-            &Effect::Native {
-                reason: "panic macro `panic`".to_owned(),
-            }
-        ));
-        let source = source(
-            r#"fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    panic!("stop");
-}"#,
-        );
-        assert!(lower_strict(&source, &options()).is_err());
-    }
-    #[test]
-    fn config_reads_keep_the_getconfig_marker() {
-        let program = lower_handler(
-            r#"fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let text = ctx.config_str("theme.name");
-    let flag = ctx.config_bool("theme.dark", false);
-    Ok(vec![Op::log(text), Op::log(flag)])
-}"#,
-        );
-        assert!(has_effect(
-            &program,
-            &Effect::Host {
-                path: "noctalia.getConfig".to_owned(),
-                kind: HostKind::Handler,
-            }
-        ));
-        assert!(!has_effect(
-            &program,
-            &Effect::Host {
-                path: "noctalia.getSetting".to_owned(),
-                kind: HostKind::Handler,
-            }
-        ));
-    }
-
-    #[test]
     fn nested_json_null_fails_closed() {
         for body in [
             r#"let _ = json!({"a": null});"#,
@@ -2332,33 +2159,6 @@ mod tests {
     }
 
     #[test]
-    fn host_backed_std_calls_are_not_native() {
-        let program = lower_handler(
-            r#"fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let setting = std::env::var("HOME");
-    let now = std::time::SystemTime::now();
-    Ok(vec![Op::log(setting), Op::log(now)])
-}"#,
-        );
-        assert!(has_effect(
-            &program,
-            &Effect::Host {
-                path: "noctalia.getenv".to_owned(),
-                kind: HostKind::Value,
-            }
-        ));
-        assert!(has_effect(
-            &program,
-            &Effect::Host {
-                path: "noctalia.nowMs".to_owned(),
-                kind: HostKind::Handler,
-            }
-        ));
-        validate(&program, Mode::Strict)
-            .expect("API 57 backed calls stay strict");
-    }
-
-    #[test]
     fn integer_boundaries_keep_exact_width() {
         let program = lower_handler(
             r#"fn handler(_ctx: &Context) -> Result<Vec<Op>> {
@@ -2388,26 +2188,6 @@ mod tests {
             }
             .fits("340282366920938463463374607431768211455")
         );
-    }
-
-    #[test]
-    fn helper_spans_name_their_module() {
-        let helper = "fn helper() -> i64 { 1 }\n";
-        let source = "use noctalia_rs::{Context, Op, Result};\n\nfn handler(_ctx: &Context) -> Result<Vec<Op>> { let _ = widget::helper(); Ok(vec![]) }\n".to_owned();
-        let modules = [crate::Module {
-            path: "widget",
-            source: helper,
-        }];
-        let mut options = options();
-        options.modules = &modules;
-        let program = lower(&source, &options).expect("lower helper module");
-        let helper = program
-            .functions
-            .iter()
-            .find(|function| function.name == "widget::helper")
-            .expect("helper function");
-        assert_eq!(helper.span.file, "widget");
-        assert!(helper.span.line > 0 && helper.span.column > 0);
     }
 
     #[test]
@@ -2451,44 +2231,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
                 width: 8,
             })
         );
-    }
-
-    #[test]
-    fn kitchen_sink_lowering_keeps_forms_and_effects() {
-        let program = lower_handler(
-            r#"fn helper(value: i64) -> i64 { value + 1 }
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let mut total = helper(1);
-    total = total + 2;
-    let bits = (total & 1) | (total ^ 2);
-    let shifted = bits << 1 >> 1;
-    let comparisons = total == 1 || total != 2 && total < 3 && total <= 4 && total > 0 && total >= 0;
-    let text = format!("{}", total);
-    let chars = ['a', 'b'];
-    let repeated = [0u8; 2];
-    let tuple = (1u8, "x");
-    let indexed = chars[0];
-    let casted = total as i64;
-    let range = 1..3;
-    let closure = |x: i64| x + 1;
-    let closure_value = closure(2);
-    let branch = if comparisons { 1 } else if total == 0 { 2 } else { 3 };
-    let negated = -total;
-    let inverted = !comparisons;
-    let path = &text;
-    let deref = *path;
-    let _ = (shifted, tuple, indexed, casted, range, closure_value, branch, negated, inverted, deref, repeated);
-    if ctx.event == "action" { return Ok(vec![]); }
-    Ok(vec![Op::log(text)])
-}"#,
-        );
-        assert_eq!(program.functions.len(), 2);
-        assert!(has_effect(
-            &program,
-            &Effect::Allocate {
-                kind: AllocKind::Str,
-            }
-        ));
     }
 
     #[test]

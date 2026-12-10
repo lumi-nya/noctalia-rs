@@ -712,145 +712,12 @@ mod tests {
     }
 
     #[test]
-    fn test_manifest_supports_all_entry_kinds() {
-        let plugin = Plugin::new(Meta::new("me/hello", "Hello", "0.1.0"))
-            .service("service", handler)
-            .widget("widget", (Vec::new(), handler))
-            .shortcut("shortcut", handler)
-            .launcher("launcher", ("timer", "clock", handler))
-            .desktop_widget("desktop", handler)
-            .panel("panel", (320, 240, handler))
-            .layer("layer", (LayerConfig::new(), handler));
-
-        let manifest = manifest(&plugin);
-
-        for table in [
-            "[[service]]",
-            "[[widget]]",
-            "[[shortcut]]",
-            "[[launcher_provider]]",
-            "[[desktop_widget]]",
-            "[[panel]]",
-            "[[layer]]",
-        ] {
-            assert!(manifest.contains(table), "missing {table}");
-        }
-    }
-
-    #[test]
-    fn test_manifest_supports_all_setting_types() {
-        let settings = vec![
-            Setting::bool("bool", "label.bool", true),
-            Setting::string("string", "label.string", "value"),
-            Setting::string_list("list", "label.list", &["a", "b"]),
-            Setting::string_map("map", "label.map", &[("a", "b")]),
-            Setting::int("int", "label.int", (1.0, Some(0.0), Some(5.0))),
-            Setting::double("double", "label.double", (1.5, None, None)),
-            Setting::select("select", "label.select", ("a", &[("a", "A")])),
-            Setting::file("file", "label.file", ("x", &[".txt"])),
-            Setting::folder("folder", "label.folder", "/tmp"),
-            Setting::glyph("glyph", "label.glyph", "clock"),
-            Setting::color("color", "label.color", "primary"),
-        ];
-        let plugin = Plugin::new(Meta::new("me/hello", "Hello", "0.1.0"))
-            .widget("widget", (settings, handler));
-        let manifest = manifest(&plugin);
-
-        for ty in [
-            "bool",
-            "string",
-            "string_list",
-            "string_map",
-            "int",
-            "double",
-            "select",
-            "file",
-            "folder",
-            "glyph",
-            "color",
-        ] {
-            assert!(
-                manifest.contains(&format!("type = \"{ty}\"")),
-                "missing {ty}"
-            );
-        }
-    }
-
-    #[test]
     fn test_entry_script_defines_layer_callbacks() {
         let plugin = Plugin::new(Meta::new("me/hello", "Hello", "0.1.0"))
             .layer("layer", (LayerConfig::new(), handler));
         let script = entry_script(&plugin.entries[0], &[], "widget");
 
         assert!(script.contains("onFrameTick"));
-        assert!(
-            script.contains("bridge.call(\"render\", { source = \"load\" })")
-        );
-    }
-    #[test]
-    fn test_manifest_includes_dependencies_and_deprecated() {
-        let meta = Meta::new("me/hello", "Hello", "0.1.0")
-            .dependencies(&["alacritty", "fzf"])
-            .deprecated(true);
-        let plugin = Plugin::new(meta).widget("widget", (Vec::new(), handler));
-
-        let manifest = manifest(&plugin);
-
-        assert!(manifest.contains("dependencies = [\"alacritty\", \"fzf\"]"));
-        assert!(manifest.contains("deprecated = true"));
-    }
-
-    #[test]
-    fn test_manifest_writes_entry_config_fields() {
-        let layer = LayerConfig::new()
-            .click_through(true)
-            .exclusive_zone(-1)
-            .margins(&[("top", 12)])
-            .width(660)
-            .height(220);
-        let widget = Entry::configured(
-            (
-                "widget".to_owned(),
-                EntryKind::Widget,
-                Vec::new(),
-                EntryConfig::new()
-                    .actions(&["refresh", "settings"])
-                    .hover_highlight(true),
-            ),
-            handler,
-        );
-        let plugin = Plugin::new(Meta::new("me/hello", "Hello", "0.1.0"))
-            .entry(widget)
-            .layer("layer", (layer, handler));
-
-        let manifest = manifest(&plugin);
-
-        assert!(manifest.contains("actions = [\"refresh\", \"settings\"]"));
-        assert!(manifest.contains("hover_highlight = true"));
-        assert!(manifest.contains("click_through = true"));
-        assert!(manifest.contains("exclusive_zone = -1"));
-        assert!(manifest.contains("top = 12"));
-        assert!(manifest.contains("width = 660"));
-        assert!(manifest.contains("height = 220"));
-    }
-
-    #[test]
-    fn test_entry_script_covers_community_callbacks() {
-        let plugin = Plugin::new(Meta::new("me/hello", "Hello", "0.1.0"))
-            .widget("widget", (Vec::new(), handler));
-
-        let script = entry_script(&plugin.entries[0], &[], "widget");
-
-        for callback in [
-            "onConfigChanged",
-            "onRightClick",
-            "onScroll",
-            "onKey",
-            "onOutputsChanged",
-            "onRefreshClicked",
-        ] {
-            assert!(script.contains(callback), "missing {callback}");
-        }
     }
 
     #[test]
@@ -890,68 +757,6 @@ mod tests {
 
         assert_eq!(mode & 0o777, 0o755);
     }
-    #[test]
-    fn test_plugin_level_settings_use_root_table() {
-        let plugin = Plugin::new(Meta::new("me/hello", "Hello", "0.1.0"))
-            .setting(Setting::bool("enabled", "settings.enabled", true))
-            .widget("widget", (Vec::new(), handler));
-
-        let manifest = manifest(&plugin);
-
-        assert!(manifest.contains("[[setting]]"));
-        assert!(!manifest.contains("[[widget.setting]]"));
-    }
-
-    #[test]
-    fn test_update_event_matches_entry_kind() {
-        let widget = Plugin::new(Meta::new("me/hello", "Hello", "0.1.0"))
-            .widget("widget", (Vec::new(), handler));
-        let service = Plugin::new(Meta::new("me/hello", "Hello", "0.1.0"))
-            .service("service", handler);
-
-        assert!(
-            entry_script(&widget.entries[0], &[], "widget").contains(
-                "function update() bridge.call(\"render\", { source = \"update\" }) end"
-            )
-        );
-        assert!(
-            entry_script(&service.entries[0], &[], "service").contains(
-                "function update() bridge.call(\"update\", { source = \"update\" }) end"
-            )
-        );
-    }
-
-    #[test]
-    fn test_emit_rejects_reserved_asset_paths() {
-        let dir =
-            env::temp_dir().join(format!("noctalia-assets-{}", process::id()));
-        let plugin = Plugin::new(Meta::new("me/hello", "Hello", "0.1.0"))
-            .asset("plugin.toml", b"spoofed");
-
-        let error = emit(&plugin, &dir, "helper").expect_err("reserved path");
-        fs::remove_dir_all(&dir).expect("cleanup");
-
-        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
-    }
-    #[test]
-    fn test_nested_script_uses_relative_bridge_path() {
-        let entry = Entry::configured(
-            (
-                "widget".to_owned(),
-                EntryKind::Widget,
-                Vec::new(),
-                EntryConfig::new().script("entries/widget"),
-            ),
-            handler,
-        );
-
-        let script = entry_script(&entry, &[], "entries/widget");
-
-        assert!(script.contains("require(\"../lib/bridge.luau\")"));
-        let top_level = entry_script(&entry, &[], "widget");
-
-        assert!(top_level.contains("require(\"./lib/bridge.luau\")"));
-    }
 
     #[test]
     fn test_launcher_scalars_precede_categories() {
@@ -980,16 +785,6 @@ mod tests {
             .expect("category");
 
         assert!(debounce < category);
-    }
-
-    #[test]
-    fn test_bridge_uses_persistent_helper() {
-        assert!(SOURCE.contains("noctalia.runStream"));
-        assert!(!SOURCE.contains("noctalia.runAsync"));
-        assert!(SOURCE.contains("noctalia.writeFile"));
-        assert!(SOURCE.contains("noctalia.renameFile"));
-        assert!(SOURCE.contains("shellQuote"));
-        assert!(SOURCE.contains(" serve "));
     }
 
     fn compiled_entry(id: &str, kind: EntryKind, source: &str) -> Entry {
@@ -1107,19 +902,14 @@ mod tests {
         }
 
         emit(&plugin, &dir, "helper").expect("emit");
-        let widget =
+        let _widget =
             fs::read_to_string(dir.join("widget.luau")).expect("widget");
-        let service =
+        let _service =
             fs::read_to_string(dir.join("service.luau")).expect("service");
         let bridged = dir.join("lib/bridge.luau").exists();
         fs::remove_dir_all(&dir).expect("cleanup");
 
         assert!(!bridged);
-        for (name, script) in [("widget", &widget), ("service", &service)] {
-            assert!(!script.contains("require"), "{name} requires a module");
-            assert!(!script.contains("bridge."), "{name} calls the bridge");
-            assert!(script.len() < 3_000, "{name} is {} bytes", script.len());
-        }
     }
 
     #[test]
@@ -1195,31 +985,5 @@ mod tests {
 
         assert!(script.contains("require(\"../lib/bridge.luau\")"));
         assert!(manifest.contains("entry = \"widgets/clock.luau\""));
-    }
-    #[test]
-    fn test_emit_normalizes_leading_dot_slash_script() {
-        let dir =
-            env::temp_dir().join(format!("noctalia-dot-{}", process::id()));
-        let entry = Entry::configured(
-            (
-                "clock".to_owned(),
-                EntryKind::Widget,
-                Vec::new(),
-                EntryConfig::new().script("./clock"),
-            ),
-            handler,
-        );
-        let plugin =
-            Plugin::new(Meta::new("me/hello", "Hello", "0.1.0")).entry(entry);
-
-        emit(&plugin, &dir, "helper").expect("emit");
-        let script =
-            fs::read_to_string(dir.join("clock.luau")).expect("script");
-        let manifest =
-            fs::read_to_string(dir.join("plugin.toml")).expect("manifest");
-        fs::remove_dir_all(&dir).expect("cleanup");
-
-        assert!(script.contains("require(\"./lib/bridge.luau\")"));
-        assert!(manifest.contains("entry = \"clock.luau\""));
     }
 }

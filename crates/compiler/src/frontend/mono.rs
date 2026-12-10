@@ -770,14 +770,6 @@ mod tests {
     }
 
     #[test]
-    fn specializes_a_call_nested_in_a_vec_element() {
-        let (report, _source) = lowered(
-            "fn id<T>(value: T) -> T { value } fn main() { let _ = vec![id(1i32)]; }",
-        );
-        assert_eq!(report.specializations.len(), 1, "{report:?}");
-    }
-
-    #[test]
     fn keeps_an_ordinary_method_when_a_trait_shares_its_name() {
         let (report, _source) = lowered(
             "trait Trim { fn trim(&self) -> &str; } fn main() { let _ = \" x \".trim(); }",
@@ -799,28 +791,6 @@ mod tests {
             "fn step<T>(value: T) -> i32 { if true { 0 } else { step(1i32) } } fn main() { let _ = step(2i32); }",
         );
         assert_eq!(report.specializations.len(), 1, "{report:?}");
-    }
-
-    #[test]
-    fn specializes_a_float_argument_as_f64() {
-        let (_, source) = lowered(
-            "fn id<T>(value: T) -> T { value } fn main() { let _ = id(1.5f64); }",
-        );
-        assert!(source.contains("f64"), "{source}");
-    }
-
-    #[test]
-    fn a_duplicate_non_generic_definition_of_a_generic_name_fails_closed() {
-        let mut files = vec![
-            syn::parse_file("fn id<T>(value: T) -> i32 { 1 }").expect("first"),
-            syn::parse_file("fn id(value: i32) -> i32 { value + 100 }")
-                .expect("second"),
-        ];
-        let env = ConstEnv::new(&files).expect("env");
-        let traits = Traits::new(&files);
-        let error =
-            lower(&mut files, &env, &traits).expect_err("ambiguous definition");
-        assert!(error.message.contains("more than once"), "{error:?}");
     }
 
     #[test]

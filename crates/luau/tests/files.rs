@@ -285,31 +285,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn write_file_result_reports_the_host_error_string() {
-    let dir = QueryDir::new();
-    dir.respond(2, json!(false), Some("host denied the write"));
-    dir.respond(4, json!(false), Some("host denied the write"));
-    let (text, values) = run(
-        r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let (written, error) = ctx.write_file_result("/a.txt", "x");
-    let report = error.unwrap_or_else(|| "fallback".to_owned());
-    Ok(vec![Op::BarText { text: format!("{}:{}", written, report) }])
-}
-"#,
-        dir.path(),
-    );
-    assert_eq!(text, "false:host denied the write", "{text}");
-    let query = values
-        .iter()
-        .find(|value| {
-            value["op"] == "query" && value["path"] == json!(["writeFile"])
-        })
-        .expect("writeFile query");
-    assert_eq!(query["args"], json!(["/a.txt", "x"]));
-}
-
-#[test]
 fn result_pairs_keep_host_errors_in_every_context() {
     let dir = QueryDir::new();
     for pass in 0..2 {

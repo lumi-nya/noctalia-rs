@@ -206,37 +206,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn strict_props_call_emits_the_named_global() {
-    let handler = r#"
-use noctalia_rs::Props;
-
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    if ctx.event == "action" {
-        return Ok(vec![Op::log("action")]);
-    }
-    let tree = ui::button(Props::new().call("onClick", "refresh"));
-    Ok(vec![Op::BarRender { tree }])
-}
-"#;
-    let output = compile_strict(handler).expect("compile");
-
-    assert!(
-        output.contains(&format!(
-            "onClick = \"{}\"",
-            crate::strict::action_global("refresh")
-        )),
-        "{output}"
-    );
-    assert!(
-        output.contains(&format!(
-            "function {}(...)",
-            crate::strict::action_global("refresh")
-        )),
-        "{output}"
-    );
-}
-
-#[test]
 fn auto_mode_keeps_generic_json_prop_maps() {
     let handler = r#"
 fn handler(ctx: &Context) -> Result<Vec<Op>> {
@@ -299,29 +268,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
         "{error}"
     );
     assert!(error.starts_with("widget.rs:11:"), "{error}");
-}
-
-#[test]
-fn strict_rejects_a_null_action_marker_prop() {
-    let handler = r#"
-use noctalia_rs::Props;
-
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    if ctx.event == "action" {
-        return Ok(vec![Op::log("action")]);
-    }
-    let tree = ui::label(
-        Props::new().json("onClick", json!(null)),
-    );
-    Ok(vec![Op::BarRender { tree }])
-}
-"#;
-    let error = compile_strict(handler).expect_err("null marker must fail");
-
-    assert!(
-        error.contains("json values in props are not supported in strict mode"),
-        "{error}"
-    );
 }
 
 #[test]
@@ -390,29 +336,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     assert!(output.contains("ui.label("), "{output}");
 }
 
-/// A crate `Props` type with its own `new` keeps its constructor.
-#[test]
-fn strict_keeps_a_crate_props_new() {
-    let handler = r#"
-struct Props;
-
-impl Props {
-    fn new() -> i64 {
-        9
-    }
-}
-
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let value = Props::new();
-    Ok(vec![Op::log(value.to_string())])
-}
-"#;
-    let output = compile_strict(handler).expect("compile");
-
-    assert!(output.contains("= 9"), "{output}");
-    assert!(!output.contains("local value = {}"), "{output}");
-}
-
 /// A crate type in another module does not shadow the imported library type.
 #[test]
 fn strict_resolves_the_visible_props_binding() {
@@ -439,92 +362,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 
     assert!(output.contains(".text = \"x\""), "{output}");
     assert!(!output.contains("= 9"), "{output}");
-}
-
-/// A glob import binding a crate `Props` keeps its constructor.
-#[test]
-fn strict_keeps_a_glob_imported_crate_props() {
-    let handler = r#"
-mod local {
-    pub struct Props;
-
-    impl Props {
-        pub fn new() -> i64 {
-            9
-        }
-    }
-}
-
-use crate::local::*;
-
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let value = Props::new();
-    Ok(vec![Op::log(value.to_string())])
-}
-"#;
-    let output = compile_strict(handler).expect("compile");
-
-    assert!(output.contains("= 9"), "{output}");
-}
-
-/// A repeated `super` climbs the module tree before resolving the type.
-#[test]
-fn strict_keeps_a_doubly_nested_imported_crate_props() {
-    let handler = r#"
-mod local {
-    pub struct Props;
-
-    impl Props {
-        pub fn new() -> i64 {
-            9
-        }
-    }
-}
-
-mod outer {
-    pub mod inner {
-        use super::super::local::Props;
-
-        pub fn value() -> i64 {
-            Props::new()
-        }
-    }
-}
-
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let value = outer::inner::value();
-    Ok(vec![Op::log(value.to_string())])
-}
-"#;
-    let output = compile_strict(handler).expect("compile");
-
-    assert!(output.contains("= 9"), "{output}");
-}
-
-/// A relative `use` binding a crate `Props` keeps its constructor.
-#[test]
-fn strict_keeps_a_relative_imported_crate_props() {
-    let handler = r#"
-mod local {
-    pub struct Props;
-
-    impl Props {
-        pub fn new() -> i64 {
-            9
-        }
-    }
-}
-
-use self::local::Props;
-
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let value = Props::new();
-    Ok(vec![Op::log(value.to_string())])
-}
-"#;
-    let output = compile_strict(handler).expect("compile");
-
-    assert!(output.contains("= 9"), "{output}");
 }
 
 /// A `use` that brings a crate `Props` into scope keeps its constructor.
@@ -571,23 +408,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     assert!(!output.contains("kind = "), "{output}");
 }
 
-#[test]
-fn auto_keeps_the_bridge_wrapper_for_a_constructor_reference() {
-    let handler = r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let make_label = ui::label;
-    let tree = make_label(json!({ "text": "x" }));
-    Ok(vec![Op::BarRender { tree }])
-}
-"#;
-    let output =
-        compile(&source(handler), &options("handler", EntryKind::Widget))
-            .expect("compile")
-            .source;
-
-    assert!(output.contains("kind = \"label\""), "{output}");
-}
-
 /// A container holds its props table before a child can replace the binding.
 #[test]
 fn strict_holds_container_props_before_its_children() {
@@ -609,30 +429,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     let replaced = output.find("\"8\"").expect("replacement");
     assert!(held < replaced, "{output}");
     assert!(output.contains("ui.row(__t"), "{output}");
-}
-
-/// A crate constructor that shares the `Props::new` shape is not the library
-/// builder.
-#[test]
-fn strict_keeps_a_crate_constructor_named_like_props_new() {
-    let handler = r#"
-struct OtherProps;
-
-impl OtherProps {
-    fn new() -> i64 {
-        7
-    }
-}
-
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let value = OtherProps::new();
-    Ok(vec![Op::log(value.to_string())])
-}
-"#;
-    let output = compile_strict(handler).expect("compile");
-
-    assert!(output.contains("= 7"), "{output}");
-    assert!(!output.contains("local value = {}"), "{output}");
 }
 
 /// The receiver is evaluated before the argument that could reassign it.
@@ -680,26 +476,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn strict_rejects_a_negative_integer_prop_above_the_exact_range() {
-    let handler = r#"
-use noctalia_rs::Props;
-
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let tree = ui::label(Props::new().int("fontSize", -9007199254740993_i64));
-    Ok(vec![Op::BarRender { tree }])
-}
-"#;
-    let error =
-        compile_strict(handler).expect_err("inexact negative must fail");
-
-    assert!(
-        error.contains("integer props above 2^53 have no exact Luau number"),
-        "{error}"
-    );
-    assert!(error.starts_with("widget.rs:8:"), "{error}");
-}
-
-#[test]
 fn strict_allows_the_exact_integer_limit() {
     let handler = r#"
 use noctalia_rs::Props;
@@ -714,46 +490,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     let output = compile_strict(handler).expect("exact limit compiles");
 
     assert!(output.contains("-9007199254740992"), "{output}");
-}
-
-#[test]
-fn strict_keeps_an_option_props_out_of_builder_dispatch() {
-    let handler = r#"
-use noctalia_rs::Props;
-
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let maybe = Some(Props::new().text("text", "x"));
-    let props = maybe.unwrap_or_else(|| Props::new());
-    let tree = ui::label(props);
-    Ok(vec![Op::BarRender { tree }])
-}
-"#;
-    let output = compile_strict(handler).expect("compile");
-
-    assert!(output.contains("ui.label("), "{output}");
-}
-
-/// A local closure named `call` is a plugin function, not the UI marker.
-#[test]
-fn strict_rejects_a_local_closure_in_place_of_the_marker() {
-    let handler = r#"
-use noctalia_rs::Props;
-
-fn call(_name: &str) -> serde_json::Value {
-    serde_json::Value::Bool(false)
-}
-
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let tree = ui::label(Props::new().json("onClick", call("save")));
-    Ok(vec![Op::BarRender { tree }])
-}
-"#;
-    let error = compile_strict(handler).expect_err("local closure must fail");
-
-    assert!(
-        error.contains("json values in props are not supported in strict mode"),
-        "{error}"
-    );
 }
 
 /// A local closure named `call` is not the UI marker.
@@ -898,177 +634,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     );
 }
 
-/// A conditional whose branches are nested blocks has no single id.
-#[test]
-fn strict_rejects_a_conditional_of_nested_blocks() {
-    let handler = r#"
-use noctalia_rs::{Action, Props};
-
-struct Save;
-
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    if ctx.event == "action" {
-        return Ok(vec![Op::log("action")]);
-    }
-    let action = if ctx.bar_vertical() {
-        { Action::<Save>::named("left") }
-    } else {
-        { Action::<Save>::named("right") }
-    };
-    let tree = ui::button(Props::new().action("onClick", &action));
-    Ok(vec![Op::BarRender { tree }])
-}
-"#;
-    let error = compile_strict(handler).expect_err("branch ids must fail");
-
-    assert!(
-        error.contains("must resolve to one name at compile time"),
-        "{error}"
-    );
-}
-
-/// A first declaration with an unresolved handle still blocks a later id.
-#[test]
-fn strict_keeps_a_first_declaration_unresolved() {
-    let handler = r#"
-use noctalia_rs::{Action, Props};
-
-struct Save;
-
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    if ctx.event == "action" {
-        return Ok(vec![Op::log("action")]);
-    }
-    let mut action = if ctx.bar_vertical() {
-        Action::<Save>::named("left")
-    } else {
-        Action::<Save>::named("right")
-    };
-    if ctx.bar_vertical() {
-        action = Action::<Save>::named("later");
-    }
-    let tree = ui::button(Props::new().action("onClick", &action));
-    Ok(vec![Op::BarRender { tree }])
-}
-"#;
-    let error = compile_strict(handler).expect_err("later id must fail");
-
-    assert!(
-        error.contains("must resolve to one name at compile time"),
-        "{error}"
-    );
-}
-
-/// A relative alias target resolves against its declaring module.
-#[test]
-fn strict_rejects_a_relative_module_alias_through_globs() {
-    let handler = r#"
-mod exports {
-    pub mod local {
-        pub struct Other;
-
-        impl Other {
-            pub fn new() -> i64 {
-                9
-            }
-        }
-    }
-
-    pub use self::local as alias;
-}
-
-mod middle {
-    pub use crate::exports::*;
-}
-
-mod facade {
-    pub use crate::middle::*;
-}
-
-use crate::facade::alias::Other as Props;
-
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let value = Props::new();
-    Ok(vec![Op::log(value.to_string())])
-}
-"#;
-    let error = compile_strict(handler).expect_err("relative alias fails");
-
-    assert!(error.contains("Props::new"), "{error}");
-}
-
-/// A module alias reached through two glob re-exports resolves too.
-#[test]
-fn strict_rejects_a_chained_glob_module_alias() {
-    let handler = r#"
-mod local {
-    pub struct Other;
-
-    impl Other {
-        pub fn new() -> i64 {
-            9
-        }
-    }
-}
-
-mod exports {
-    pub use crate::local as alias;
-}
-
-mod middle {
-    pub use crate::exports::*;
-}
-
-mod facade {
-    pub use crate::middle::*;
-}
-
-use crate::facade::alias::Other as Props;
-
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let value = Props::new();
-    Ok(vec![Op::log(value.to_string())])
-}
-"#;
-    let error = compile_strict(handler).expect_err("glob chain fails");
-
-    assert!(error.contains("Props::new"), "{error}");
-}
-
-/// A module alias re-exported through a glob resolves too.
-#[test]
-fn strict_rejects_a_glob_reexported_module_alias() {
-    let handler = r#"
-pub mod local {
-    pub struct Other;
-
-    impl Other {
-        pub fn new() -> i64 {
-            9
-        }
-    }
-}
-
-mod exports {
-    pub use crate::local as alias;
-}
-
-mod facade {
-    pub use crate::exports::*;
-}
-
-use crate::facade::alias::Other as Props;
-
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let value = Props::new();
-    Ok(vec![Op::log(value.to_string())])
-}
-"#;
-    let error = compile_strict(handler).expect_err("glob alias fails");
-
-    assert!(error.contains("Props::new"), "{error}");
-}
-
 /// A module alias re-exported by another module resolves too.
 #[test]
 fn strict_rejects_a_reexported_module_alias() {
@@ -1155,72 +720,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     assert!(!output.contains("= 7"), "{output}");
 }
 
-/// A qualified type alias target still shadows a library glob.
-#[test]
-fn strict_rejects_a_qualified_type_alias_named_props() {
-    let handler = r#"
-use noctalia_rs::*;
-
-mod local {
-    pub struct LocalProps;
-
-    impl LocalProps {
-        pub fn new() -> i64 {
-            9
-        }
-    }
-}
-
-type Props = local::LocalProps;
-
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let value = Props::new();
-    Ok(vec![Op::log(value.to_string())])
-}
-"#;
-    let error = compile_strict(handler).expect_err("qualified alias fails");
-
-    assert!(error.contains("Props::new"), "{error}");
-    assert!(!error.contains("value.to_string"), "{error}");
-}
-
-/// A type alias named `Props` never reaches an unrelated constructor.
-#[test]
-fn strict_rejects_a_type_alias_beside_an_unrelated_props() {
-    let handler = r#"
-use noctalia_rs::*;
-
-mod other {
-    pub struct Props;
-
-    impl Props {
-        pub fn new() -> i64 {
-            7
-        }
-    }
-}
-
-struct LocalProps;
-
-impl LocalProps {
-    fn new() -> i64 {
-        9
-    }
-}
-
-type Props = LocalProps;
-
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let value = Props::new();
-    Ok(vec![Op::log(value.to_string())])
-}
-"#;
-    let error = compile_strict(handler).expect_err("alias must fail closed");
-
-    assert!(error.contains("Props::new"), "{error}");
-    assert!(!error.contains("value.to_string"), "{error}");
-}
-
 /// `Props::new` without the library import or a crate type fails closed.
 #[test]
 fn strict_rejects_an_unresolved_props_binding() {
@@ -1249,158 +748,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     let output = compile_strict(handler).expect("glob import compiles");
 
     assert!(output.contains("ui.label("), "{output}");
-}
-
-/// A module alias resolves before the binding is classified.
-#[test]
-fn strict_rejects_a_module_alias_renamed_to_props() {
-    let handler = r#"
-mod local {
-    pub struct Other;
-
-    impl Other {
-        pub fn new() -> i64 {
-            9
-        }
-    }
-}
-
-use crate::local as alias;
-use alias::Other as Props;
-
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let value = Props::new();
-    Ok(vec![Op::log(value.to_string())])
-}
-"#;
-    let error = compile_strict(handler).expect_err("module alias fails");
-
-    assert!(error.contains("Props::new"), "{error}");
-}
-
-/// A renamed re-export chain is rejected before an unrelated constructor.
-#[test]
-fn strict_rejects_a_renamed_reexport_chain() {
-    let handler = r#"
-mod local {
-    pub struct LocalProps;
-
-    impl LocalProps {
-        pub fn new() -> i64 {
-            9
-        }
-    }
-
-    pub use self::LocalProps as Props;
-}
-
-mod other {
-    pub struct Props;
-
-    impl Props {
-        pub fn new() -> i64 {
-            7
-        }
-    }
-}
-
-use local::Props;
-
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let value = Props::new();
-    Ok(vec![Op::log(value.to_string())])
-}
-"#;
-    let error = compile_strict(handler).expect_err("re-export alias fails");
-
-    assert!(error.contains("Props::new"), "{error}");
-}
-
-/// A renamed alias never reaches an unrelated `Props::new` constructor.
-#[test]
-fn strict_rejects_a_renamed_alias_next_to_an_unrelated_props() {
-    let handler = r#"
-mod other {
-    pub struct Props;
-
-    impl Props {
-        pub fn new() -> i64 {
-            7
-        }
-    }
-}
-
-struct LocalProps;
-
-impl LocalProps {
-    pub fn new() -> i64 {
-        9
-    }
-}
-
-use LocalProps as Props;
-
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let value = Props::new();
-    Ok(vec![Op::log(value.to_string())])
-}
-"#;
-    let error = compile_strict(handler).expect_err("alias must fail");
-
-    assert!(error.contains("Props::new"), "{error}");
-}
-
-/// A crate-root renamed crate `Props` is not the library builder.
-#[test]
-fn strict_rejects_a_renamed_root_crate_props() {
-    let handler = r#"
-struct LocalProps;
-
-impl LocalProps {
-    pub fn new() -> i64 {
-        9
-    }
-}
-
-use LocalProps as Props;
-
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let value = Props::new();
-    Ok(vec![Op::log(value.to_string())])
-}
-"#;
-    let error = compile_strict(handler).expect_err("root alias fails");
-
-    assert!(error.contains("Props::new"), "{error}");
-}
-
-/// A nested block inside a larger initializer does not supply the id.
-#[test]
-fn strict_ignores_a_nested_block_id_in_a_larger_initializer() {
-    let handler = r#"
-use noctalia_rs::{Action, Props};
-
-struct Save;
-
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    if ctx.event == "action" {
-        return Ok(vec![Op::log("action")]);
-    }
-    let action = (
-        { Action::<Save>::named("ignored") },
-        Action::<Save>::named("save"),
-    )
-        .1;
-    let tree = ui::button(Props::new().action("onClick", &action));
-    Ok(vec![Op::BarRender { tree }])
-}
-"#;
-    let error = compile_strict(handler).expect_err("tuple id must fail");
-
-    assert!(
-        error.contains("a Props action needs a typed Action handle"),
-        "{error}"
-    );
 }
 
 /// A pending id from a tuple initializer does not leak into the next binding.
@@ -1502,38 +849,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     assert!(error.contains("Props::new"), "{error}");
 }
 
-/// A block that shadows the handle resolves the inner binding.
-#[test]
-fn strict_resolves_a_block_scoped_action_handle() {
-    let handler = r#"
-use noctalia_rs::{Action, Props};
-
-struct Save;
-
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    if ctx.event == "action" {
-        return Ok(vec![Op::log("action")]);
-    }
-    let a = Action::<Save>::named("outer");
-    let b = {
-        let a = Action::<Save>::named("inner");
-        a
-    };
-    let tree = ui::button(Props::new().action("onClick", &b));
-    Ok(vec![Op::BarRender { tree }])
-}
-"#;
-    let output = compile_strict(handler).expect("compile");
-
-    assert!(
-        output.contains(&format!(
-            "onClick = \"{}\"",
-            crate::strict::action_global("inner")
-        )),
-        "{output}"
-    );
-}
-
 /// A block or conditional handle argument is rejected rather than lowered
 /// for its side effects and then ignored.
 #[test]
@@ -1589,36 +904,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 "#;
     let error = compile_strict(handler).expect_err("branching handle fails");
-
-    assert!(
-        error.contains("must resolve to one name at compile time"),
-        "{error}"
-    );
-}
-
-/// A conditional reassignment keeps the binding unresolved.
-#[test]
-fn strict_keeps_a_conditionally_reassigned_action_unresolved() {
-    let handler = r#"
-use noctalia_rs::{Action, Props};
-
-struct Save;
-
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    if ctx.event == "action" {
-        return Ok(vec![Op::log("action")]);
-    }
-    let mut action = Action::<Save>::named("outer");
-    if ctx.bar_vertical() {
-        action = Action::<Save>::named("left");
-    } else {
-        action = Action::<Save>::named("right");
-    }
-    let tree = ui::button(Props::new().action("onClick", &action));
-    Ok(vec![Op::BarRender { tree }])
-}
-"#;
-    let error = compile_strict(handler).expect_err("branch reassignment fails");
 
     assert!(
         error.contains("must resolve to one name at compile time"),

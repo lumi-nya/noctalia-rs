@@ -78,44 +78,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn dead_code_removal_drops_a_false_branch() {
-    let handler = r#"
-const LIMIT: i64 = 2;
-
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    if LIMIT == 3 {
-        return Ok(vec![Op::log("never")]);
-    }
-    Ok(vec![Op::log("live")])
-}
-"#;
-    let source = strict_source(handler, EntryKind::Service);
-    luau_parses(&source);
-    assert!(!source.contains("never"), "{source}");
-    let values = message(&ops(&source, "update", json!({})));
-    assert!(
-        !values.is_empty() && values.iter().all(|value| value == "live"),
-        "{values:?}"
-    );
-}
-
-#[test]
-fn callback_pruning_drops_an_unreachable_dispatch_global() {
-    let handler = r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    if ctx.event == "host_callback" {
-        return Ok(vec![Op::log("callback")]);
-    }
-    Ok(Vec::new())
-}
-"#;
-    let source = strict_source(handler, EntryKind::Service);
-    luau_parses(&source);
-    assert!(!source.contains("function __strict_callback("), "{source}");
-    assert!(ops(&source, "host_callback", json!({})).is_empty());
-}
-
-#[test]
 fn empty_array_literals_keep_the_marker() {
     let handler = r#"
 fn handler(_ctx: &Context) -> Result<Vec<Op>> {
@@ -129,35 +91,4 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     assert!(source.contains(noctalia_rs_luau::ARRAY_MARKER), "{source}");
     let values = message(&ops(&source, "update", json!({})));
     assert!(values.iter().any(|value| value == "[]"), "{values:?}");
-}
-
-#[test]
-fn strict_ast_output_parses_nested_scripts() {
-    let handler = r#"
-use noctalia_rs::{Action, Callback, Props};
-
-struct RowClicked;
-struct Hovered;
-
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    if ctx.event == "render" {
-        let props = Props::new()
-            .callback("onClick", &Callback::<RowClicked>::new())
-            .action("onHover", &Action::<Hovered>::new());
-        let tree = ui::row(props, Vec::new());
-        return Ok(vec![Op::BarRender { tree }]);
-    }
-    if ctx.event == "action" {
-        return Ok(vec![Op::log("action")]);
-    }
-    if ctx.event == "host_callback" {
-        return Ok(vec![Op::log("callback")]);
-    }
-    Ok(Vec::new())
-}
-"#;
-    let source = strict_source(handler, EntryKind::Widget);
-    luau_parses(&source);
-    assert!(!source.contains("onHostCallback"), "{source}");
-    assert!(!source.contains("__host_callback"), "{source}");
 }

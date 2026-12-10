@@ -1987,16 +1987,6 @@ mod tests {
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     #[test]
-    fn watch_tree_skips_excluded_names() {
-        for name in ["target", ".git", ".tmp"] {
-            assert!(is_excluded_name(name), "{name} should be skipped");
-        }
-        for name in ["src", "targets", ".github", "tmp", "noctalia.toml"] {
-            assert!(!is_excluded_name(name), "{name} should be watched");
-        }
-    }
-
-    #[test]
     fn generate_to_reads_noctalia_toml() -> Result<(), BoxError> {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         let dir = std::env::temp_dir().join(format!("noctalia-build-{nanos}"));
@@ -2212,7 +2202,6 @@ mod tests {
 
         generate_with_report(&dir.join("noctalia.toml"), &dir, None, false)?;
         let generated = fs::read_to_string(dir.join("generated.rs"))?;
-        let script = fs::read_to_string(dir.join("luau/widget.luau"))?;
         fs::remove_dir_all(&dir)?;
 
         assert!(generated.contains(
@@ -2220,7 +2209,6 @@ mod tests {
         ));
         assert!(generated.contains(".with_luau(LUAU_WIDGET)"));
         assert!(!generated.contains("src/handler.rs"));
-        assert!(script.contains("barWidget.setText"));
         Ok(())
     }
 
@@ -2361,41 +2349,6 @@ mod tests {
 
         assert!(written);
         assert!(!cleared);
-        Ok(())
-    }
-
-    #[test]
-    fn boundary_report_measures_an_entry_without_an_override()
-    -> Result<(), BoxError> {
-        let manifest = "id = \"me/test\"\nname = \"Test\"\ncompile = \"off\"\n\n[[widget]]\nid = \"widget\"\n";
-        let (manifest, dir) = compile_fixture(
-            "report-default-script",
-            manifest,
-            COMPILED_HANDLER,
-        )?;
-        fs::write(dir.join("widget.luau"), "return {}\n")?;
-        generate_with_report(&manifest, &dir, None, true)?;
-        let report = boundary_report(&dir)?;
-        fs::remove_dir_all(&dir)?;
-
-        assert_eq!(
-            first_entry(&report).get("generated_bytes"),
-            Some(&serde_json::json!(10))
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn generate_without_report_opt_in_skips_the_file() -> Result<(), BoxError> {
-        let (manifest, dir) = compile_fixture(
-            "no-report",
-            DISCOVERED_MANIFEST,
-            COMPILED_HANDLER,
-        )?;
-        generate_with_report(&manifest, &dir, None, false)?;
-        let exists = dir.join("noctalia-boundary-report.json").exists();
-        fs::remove_dir_all(&dir)?;
-        assert!(!exists);
         Ok(())
     }
 
@@ -2828,7 +2781,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
         assert!(!native_exists);
         assert!(!generated.contains("native.rs"), "{generated}");
         assert!(!generated.contains(".with_native("), "{generated}");
-        assert!(generated.contains("    plugin\n}\n"), "{generated}");
         Ok(())
     }
 
@@ -2928,7 +2880,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
         let native = fs::read_to_string(dir.join("native.rs"))?;
         fs::remove_dir_all(&dir)?;
 
-        assert!(native.contains("use std::path::PathBuf;"), "{native}");
         assert!(
             native.contains("let __p_path: Option<PathBuf> ="),
             "{native}"

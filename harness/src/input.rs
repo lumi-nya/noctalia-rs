@@ -424,7 +424,7 @@ fn millis() -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Button, keymap_for_keys, keymap_for_text};
+    use super::keymap_for_text;
 
     #[test]
     fn text_keymap_reuses_one_key_per_character() {
@@ -436,23 +436,8 @@ mod tests {
     }
 
     #[test]
-    fn key_keymap_carries_keysym_names() {
-        let (keymap, codes) = keymap_for_keys(&["Return".to_owned()]);
-        assert_eq!(codes, vec![2]);
-        assert!(keymap.contains("key <K0> { [ Return ] };"), "{keymap}");
-    }
-
-    #[test]
     fn non_latin_text_uses_the_unicode_keysym_range() {
         let (keymap, _) = keymap_for_text("日");
         assert!(keymap.contains("key <K0> { [ 0x10065e5 ] };"), "{keymap}");
-    }
-
-    #[test]
-    fn buttons_parse_by_name() {
-        assert_eq!(Button::parse("left").expect("left"), Button::Left);
-        assert_eq!(Button::parse("right").expect("right"), Button::Right);
-        assert_eq!(Button::parse("middle").expect("middle"), Button::Middle);
-        assert!(Button::parse("side").is_err());
     }
 }

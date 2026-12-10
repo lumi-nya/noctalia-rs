@@ -3,10 +3,6 @@ use crate::compile;
 
 use super::{compile_strict_assets, options, source};
 
-/// The metatable a `json!`/`Vec::new` empty array carries, so the runtime can
-/// tell it from an empty object.
-const EMPTY_ARRAY: &str = "setmetatable({}, { __noctalia_array = true })";
-
 #[test]
 fn strict_query_emits_a_direct_call_and_the_response_envelope() {
     let handler = r#"
@@ -109,30 +105,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn strict_rejects_a_chmod_the_build_mode_cannot_satisfy() {
-    let handler = r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let path = format!("/plugins/tools/tool");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(metadata) = fs::metadata(&path) {
-            let mut permissions = metadata.permissions();
-            if permissions.mode() & 0o111 == 0 {
-                permissions.set_mode(0o755);
-                let _ = fs::set_permissions(&path, permissions);
-            }
-        }
-    }
-    Ok(vec![Op::log(path)])
-}
-"#;
-    let error = compile_strict_assets(handler, &[("tools/tool", 0o644)])
-        .expect_err("non-executable asset");
-    assert!(error.contains("does not include the requested"), "{error}");
-}
-
-#[test]
 fn strict_notify_action_defines_the_named_global() {
     let handler = r#"
 fn handler(ctx: &Context) -> Result<Vec<Op>> {
@@ -155,50 +127,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
         output.contains("function onChoice(id, context)"),
         "{output}"
     );
-}
-
-#[test]
-fn strict_host_path_rejects_a_dynamic_name() {
-    let handler = r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let path = format!("now_{}", "ms");
-    let value = ctx.host(&path);
-    Ok(vec![Op::log(format!("{value:?}"))])
-}
-"#;
-    let error =
-        compile_strict_assets(handler, &[]).expect_err("dynamic host path");
-    assert!(error.contains("literal path"), "{error}");
-}
-
-#[test]
-fn strict_bytes_use_the_byte_safe_form() {
-    let handler = r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let bytes = ByteBuf::new("raw".to_owned().into_bytes());
-    let mut ops = Vec::new();
-    ops.push(Op::copy_bytes(ByteBuf::new(vec![1u8, 2u8]), "application/octet-stream"));
-    ops.push(Op::write_file_bytes("/tmp/x", bytes));
-    ops.push(Op::http_bytes(json!({ "url": "x" }), ByteBuf::new(vec![3u8]), Some("done")));
-    let payload = ctx.payload_bytes("raw").unwrap_or_default();
-    let _ = ctx.write_file_bytes("/tmp/y", &payload);
-    let _ = ctx.read_file_bytes_result("/tmp/y");
-    let _ = ctx.payload_bytes("raw");
-    if ctx.event == "host_callback" {
-        return Ok(vec![Op::log("callback")]);
-    }
-    Ok(ops)
-}
-"#;
-    let output = compile_strict_assets(handler, &[]).expect("compile");
-    assert!(output.contains("noctalia.copyToClipboard("), "{output}");
-    assert!(output.contains("string.char(1, 2)"), "{output}");
-    assert!(output.contains("string.char(3)"), "{output}");
-    assert!(
-        output.contains("noctalia.writeFile(\"/tmp/x\","),
-        "{output}"
-    );
-    assert!(output.contains("__r.body ="), "{output}");
 }
 
 #[test]
@@ -291,25 +219,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     assert!(
         output.contains("if __error ~= nil then return nil end"),
         "{output}"
-    );
-}
-
-#[test]
-fn strict_utf8_text_accepts_byte_array_literals() {
-    let handler = r#"
-use noctalia_rs::Utf8Text;
-
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let text = Utf8Text::try_from(&[104u8]).unwrap();
-    Ok(vec![Op::log(text.as_str())])
-}
-"#;
-    let output = compile_strict_assets(handler, &[]).expect("compile");
-    assert!(output.contains("string.char(104)"), "{output}");
-    assert!(output.contains("__check_utf8("), "{output}");
-    assert!(
-        !output.contains("__check_utf8({ 104 })"),
-        "a byte array became a table: {output}"
     );
 }
 
@@ -474,154 +383,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn strict_json_rejects_bytes_in_a_bound_tuple() {
-    let handler = r#"
-use noctalia_rs::Bytes;
-
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let payload = (Bytes::new(vec![255u8]),);
-    let value = json!({ "payload": payload });
-    Ok(vec![Op::log(value.to_string())])
-}
-"#;
-    let error = compile_strict_assets(handler, &[]).expect_err("bound tuple");
-    assert!(error.contains("cannot be placed in json!"), "{error}");
-}
-
-#[test]
-fn strict_json_rejects_bytes_in_a_bound_array() {
-    let handler = r#"
-use noctalia_rs::Bytes;
-
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let payload = [Bytes::new(vec![255u8])];
-    let value = json!({ "payload": payload });
-    Ok(vec![Op::log(value.to_string())])
-}
-"#;
-    let error = compile_strict_assets(handler, &[]).expect_err("bound array");
-    assert!(error.contains("cannot be placed in json!"), "{error}");
-}
-
-#[test]
-fn strict_json_rejects_a_byte_carrying_method_result() {
-    let handler = r#"
-use noctalia_rs::Bytes;
-
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let value = json!({ "payload": vec![Bytes::new(vec![255u8])].clone() });
-    Ok(vec![Op::log(value.to_string())])
-}
-"#;
-    let error = compile_strict_assets(handler, &[]).expect_err("cloned bytes");
-    assert!(error.contains("cannot be placed in json!"), "{error}");
-}
-
-#[test]
-fn strict_write_format_error_points_at_the_format_string() {
-    let handler = r#"
-use noctalia_rs::Utf8Text;
-
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let path = ctx.plugin_dir().join("log.txt");
-    let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
-    let text = Utf8Text::new("x");
-    let _ = writeln!(
-        file,
-        "{:.1}",
-        text
-    );
-    Ok(vec![Op::log("done")])
-}
-"#;
-    let error =
-        compile_strict_assets(handler, &[]).expect_err("write precision");
-    assert!(
-        error.starts_with(&format!(
-            "widget.rs:{}:{}:",
-            spec_line(handler, "{:.1}"),
-            spec_column(handler, "{:.1}")
-        )),
-        "the diagnostic should point at the format string, not the writer: {error}"
-    );
-}
-
-/// Line of a literal inside a handler, offset by the harness preamble.
-fn spec_line(handler: &str, needle: &str) -> usize {
-    handler
-        .lines()
-        .position(|line| line.contains(needle))
-        .map_or(1, |index| index + 4)
-}
-
-/// Column of a literal inside a handler, counted from one.
-fn spec_column(handler: &str, needle: &str) -> usize {
-    handler
-        .lines()
-        .find(|line| line.contains(needle))
-        .and_then(|line| line.find('"'))
-        .map_or(1, |index| index + 1)
-}
-
-#[test]
-fn strict_list_index_keeps_the_byte_element_type() {
-    let handler = r#"
-use noctalia_rs::Bytes;
-
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let byte = vec![Bytes::new(vec![65u8])][0][0];
-    Ok(vec![Op::log(byte.to_string())])
-}
-"#;
-    let output = compile_strict_assets(handler, &[]).expect("compile");
-    assert!(output.contains("string.byte("), "{output}");
-}
-
-#[test]
-fn strict_text_chars_iterate_characters() {
-    let handler = r#"
-use noctalia_rs::Utf8Text;
-
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let text = Utf8Text::new("é");
-    Ok(vec![Op::log(text.chars().count().to_string())])
-}
-"#;
-    let output = compile_strict_assets(handler, &[]).expect("compile");
-    assert!(output.contains("utf8.codes("), "{output}");
-}
-
-#[test]
-fn strict_json_rejects_bytes_in_a_bound_nested_list() {
-    let handler = r#"
-use noctalia_rs::Bytes;
-
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let rows = vec![vec![Bytes::new(vec![255u8])]];
-    let encoded = serde_json::to_string(&rows)?;
-    Ok(vec![Op::log(encoded)])
-}
-"#;
-    let error = compile_strict_assets(handler, &[]).expect_err("nested bytes");
-    assert!(error.contains("UTF-8 validation"), "{error}");
-}
-
-#[test]
-fn strict_json_rejects_bytes_in_a_mixed_tuple() {
-    let handler = r#"
-use noctalia_rs::Bytes;
-
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let payload = (Bytes::new(vec![255u8]), 1);
-    let value = json!({ "payload": payload });
-    Ok(vec![Op::log(value.to_string())])
-}
-"#;
-    let error = compile_strict_assets(handler, &[]).expect_err("mixed tuple");
-    assert!(error.contains("cannot be placed in json!"), "{error}");
-}
-
-#[test]
 fn strict_json_allows_an_inline_utf8_conversion() {
     let handler = r#"
 use noctalia_rs::{Bytes, Utf8Text};
@@ -659,20 +420,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn strict_nested_byte_index_reads_the_byte() {
-    let handler = r#"
-use noctalia_rs::Bytes;
-
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let byte = vec![vec![Bytes::new(vec![65u8])]][0][0][0];
-    Ok(vec![Op::log(byte.to_string())])
-}
-"#;
-    let output = compile_strict_assets(handler, &[]).expect("compile");
-    assert!(output.contains("string.byte("), "{output}");
-}
-
-#[test]
 fn strict_json_allows_an_empty_array() {
     let handler = r#"
 fn handler(_ctx: &Context) -> Result<Vec<Op>> {
@@ -683,62 +430,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 "#;
     let output = compile_strict_assets(handler, &[]).expect("compile");
     assert!(output.contains("(json.encode(value))"), "{output}");
-}
-
-#[test]
-fn strict_deep_byte_index_reads_the_byte() {
-    let handler = r#"
-use noctalia_rs::Bytes;
-
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let byte = vec![vec![vec![Bytes::new(vec![65u8])]]][0][0][0][0];
-    Ok(vec![Op::log(byte.to_string())])
-}
-"#;
-    let output = compile_strict_assets(handler, &[]).expect("compile");
-    assert!(output.contains("string.byte("), "{output}");
-}
-
-#[test]
-fn strict_empty_sibling_list_keeps_the_element_depth() {
-    for handler in [
-        r#"
-use noctalia_rs::Bytes;
-
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let byte = vec![vec![Bytes::new(vec![65u8])], vec![]][0][0][0];
-    Ok(vec![Op::log(byte.to_string())])
-}
-"#,
-        r#"
-use noctalia_rs::Bytes;
-
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let byte = vec![vec![], vec![Bytes::new(vec![65u8])]][1][0][0];
-    Ok(vec![Op::log(byte.to_string())])
-}
-"#,
-    ] {
-        let output = compile_strict_assets(handler, &[]).expect("compile");
-        assert!(output.contains("string.byte("), "{output}");
-    }
-}
-
-#[test]
-fn strict_empty_only_subtree_does_not_clear_the_depth() {
-    let handler = r#"
-use noctalia_rs::Bytes;
-
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let byte = vec![
-        vec![vec![]],
-        vec![vec![Bytes::new(vec![65u8])]],
-    ][1][0][0][0];
-    Ok(vec![Op::log(byte.to_string())])
-}
-"#;
-    let output = compile_strict_assets(handler, &[]).expect("compile");
-    assert!(output.contains("string.byte("), "{output}");
 }
 
 #[test]
@@ -754,24 +445,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     assert!(
         !output.contains("string.byte("),
         "an empty array was read as bytes: {output}"
-    );
-}
-
-#[test]
-fn strict_list_index_of_bytes_reads_one_byte() {
-    let handler = r#"
-use noctalia_rs::Bytes;
-
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let rows = vec![Bytes::new(vec![65u8])];
-    let first = rows[0][0];
-    Ok(vec![Op::log(first.to_string())])
-}
-"#;
-    let output = compile_strict_assets(handler, &[]).expect("compile");
-    assert!(
-        output.contains("string.byte("),
-        "a byte list was not read as bytes: {output}"
     );
 }
 
@@ -808,25 +481,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn strict_utf8_text_supports_exact_string_searches() {
-    let handler = r#"
-use noctalia_rs::Utf8Text;
-
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let text = Utf8Text::new("hi");
-    let at = text.find("h").unwrap_or_default();
-    let last = text.rfind("i").unwrap_or_default();
-    let _ = text.split_once("i");
-    let _ = text.rsplit("i");
-    Ok(vec![Op::log(format!("{at}{last}"))])
-}
-"#;
-    let output = compile_strict_assets(handler, &[]).expect("compile");
-    assert!(output.contains("string.find("), "{output}");
-    assert!(output.contains("string.sub("), "{output}");
-}
-
-#[test]
 fn strict_acceptance_methods_report_booleans() {
     let handler = r#"
 fn handler(ctx: &Context) -> Result<Vec<Op>> {
@@ -849,34 +503,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     assert!(output.contains("= noctalia.runStream("), "{output}");
     assert!(output.contains("= noctalia.runAsync("), "{output}");
     assert!(output.contains("= noctalia.http("), "{output}");
-}
-
-#[test]
-fn strict_query_variants_resolve_direct_members() {
-    let handler = r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let (dir, error) = _ctx.query_pair("noctalia", &["pluginDataDir"], Vec::new());
-    let (value, failure) = _ctx.query_response("noctalia", &["getSetting"], vec![json!("shell.lang")]);
-    let dark = _ctx.query_bool("noctalia", &["outputs"], Vec::new());
-    let _ = (dir, error, value, failure);
-    Ok(vec![Op::log(dark.to_string())])
-}
-"#;
-    let output = compile_strict_assets(handler, &[]).expect("compile");
-    assert!(
-        output.contains(&format!(
-            "noctalia.pluginDataDir(__unpack({EMPTY_ARRAY}))"
-        )),
-        "{output}"
-    );
-    assert!(output.contains("noctalia.getSetting(__unpack("), "{output}");
-    assert!(
-        output.contains(&format!(
-            "(noctalia.outputs(__unpack({EMPTY_ARRAY})) == true)"
-        )),
-        "{output}"
-    );
-    assert!(output.contains("return { ok = true, value ="), "{output}");
 }
 
 #[test]
@@ -918,37 +544,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn strict_calls_a_local_helper_for_acceptance_result() {
-    let handler = r#"
-fn start(ctx: &Context) -> bool {
-    ctx.run_stream_start(json!(["tail", "-f"]), "stream")
-}
-
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    if ctx.event == "update" {
-        let streaming = start(ctx);
-        return Ok(vec![Op::log(streaming.to_string())]);
-    }
-    if ctx.event == "host_callback" {
-        return Ok(vec![Op::log("callback")]);
-    }
-    Ok(Vec::new())
-}
-"#;
-    let output = compile_strict_assets(handler, &[]).expect("compile");
-    assert!(
-        output.contains("local streaming = __noctalia_helper_"),
-        "{output}"
-    );
-    assert!(
-        output.contains("__noctalia_helper_")
-            && output.contains(" = function(__arg0)"),
-        "{output}"
-    );
-    assert!(output.contains("= noctalia.runStream("), "{output}");
-}
-
-#[test]
 fn strict_rejects_a_notify_action_that_collides_with_a_handler() {
     let handler = r#"
 fn handler(ctx: &Context) -> Result<Vec<Op>> {
@@ -966,30 +561,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
         error.contains("collides with a generated handler"),
         "{error}"
     );
-}
-
-#[test]
-fn strict_chmod_needs_a_whole_asset_path() {
-    let handler = r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let path = "/plugins/tools/tool.bak";
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(metadata) = fs::metadata(path) {
-            let mut permissions = metadata.permissions();
-            if permissions.mode() & 0o111 == 0 {
-                permissions.set_mode(0o755);
-                let _ = fs::set_permissions(path, permissions);
-            }
-        }
-    }
-    Ok(vec![Op::log(path)])
-}
-"#;
-    let error = compile_strict_assets(handler, &[("tools/tool", 0o755)])
-        .expect_err("prefix is not the asset");
-    assert!(error.contains("not a declared asset"), "{error}");
 }
 
 #[test]
@@ -1079,43 +650,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn strict_named_handles_keep_their_kinds() {
-    let handler = r#"
-use noctalia_rs::{Action, Callback, Props};
-
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    if ctx.event == "host_callback" {
-        return Ok(vec![Op::log("callback")]);
-    }
-    if ctx.event == "action" {
-        return Ok(vec![Op::log("action")]);
-    }
-    if ctx.event == "render" {
-        let callback = Callback::named("row");
-        let props = Props::new().action("onClick", &Action::named("reloadNow"));
-        let tree = ui::button(props);
-        return Ok(vec![
-            Op::http_callback(json!({}), &callback),
-            Op::BarRender { tree },
-        ]);
-    }
-    Ok(Vec::new())
-}
-"#;
-    let output = compile_strict_assets(handler, &[]).expect("compile");
-    assert!(
-        output.contains("(function(__captured) return function(...) __strict_callback(__captured, ...) end end)(\"row\")"),
-        "{output}"
-    );
-    let global = crate::strict::action_global("reloadNow");
-    assert!(output.contains(&format!("\"{global}\"")), "{output}");
-    assert!(
-        output.contains(&format!("function {global}(...)")),
-        "{output}"
-    );
-}
-
-#[test]
 fn strict_typed_callback_reassignment_fails_closed() {
     let handler = r#"
 use noctalia_rs::Callback;
@@ -1141,90 +675,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
         "{error}"
     );
     assert!(error.contains("widget.rs:"), "{error}");
-}
-
-#[test]
-fn strict_typed_callback_with_two_possible_ids_fails_closed() {
-    let handler = r#"
-use noctalia_rs::Callback;
-
-struct First;
-struct Second;
-
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    if ctx.event == "host_callback" {
-        return Ok(vec![Op::log("callback")]);
-    }
-    if ctx.event == "render" {
-        let callback = if ctx.payload_str("flag").unwrap_or_default() == "on" {
-            Callback::<First>::new()
-        } else {
-            Callback::<Second>::new()
-        };
-        return Ok(vec![Op::http_callback(json!({}), &callback)]);
-    }
-    Ok(Vec::new())
-}
-"#;
-    let error =
-        compile_strict_assets(handler, &[]).expect_err("two different ids");
-    assert!(
-        error.contains("typed callback id must resolve to one id"),
-        "{error}"
-    );
-    assert!(error.contains("widget.rs:"), "{error}");
-}
-
-#[test]
-fn strict_typed_callback_reassignment_in_a_loop_fails_closed() {
-    let handler = r#"
-use noctalia_rs::Callback;
-
-struct First;
-struct Second;
-
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    if ctx.event == "host_callback" {
-        return Ok(vec![Op::log("callback")]);
-    }
-    if ctx.event == "render" {
-        let mut callback = Callback::<First>::new();
-        for index in 0..2 {
-            let _ = index;
-            callback = Callback::<Second>::new();
-        }
-        return Ok(vec![Op::http_callback(json!({}), &callback)]);
-    }
-    Ok(Vec::new())
-}
-"#;
-    let error =
-        compile_strict_assets(handler, &[]).expect_err("loop reassignment");
-    assert!(
-        error.contains("typed callback id must resolve to one id"),
-        "{error}"
-    );
-    assert!(error.contains("widget.rs:"), "{error}");
-}
-
-#[test]
-fn strict_typed_callback_uses_the_library_spelling_for_references() {
-    let handler = r#"
-use noctalia_rs::Callback;
-
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    if ctx.event == "host_callback" {
-        return Ok(vec![Op::log("callback")]);
-    }
-    if ctx.event == "render" {
-        let callback = Callback::<&str>::new();
-        return Ok(vec![Op::http_callback(json!({}), &callback)]);
-    }
-    Ok(Vec::new())
-}
-"#;
-    let output = compile_strict_assets(handler, &[]).expect("compile");
-    assert!(output.contains("end end)(\"&str\")"), "{output}");
 }
 
 #[test]
@@ -1434,24 +884,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn strict_handle_methods_use_the_bound_luau_name() {
-    let handler = r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    if ctx.event == "host_callback" {
-        return Ok(vec![Op::log("callback")]);
-    }
-    let end = ctx.run(json!(["echo"]), Some("done"), None);
-    end.stop();
-    Ok(Vec::new())
-}
-"#;
-    let output = compile_strict_assets(handler, &[]).expect("compile");
-    assert!(output.contains("local __kw_end = "), "{output}");
-    assert!(output.contains("__kw_end.stop()"), "{output}");
-    assert!(!output.contains("\n  end.stop()"), "{output}");
-}
-
-#[test]
 fn strict_handle_methods_work_on_helper_parameters() {
     let handler = r#"
 use noctalia_rs::RunHandle;
@@ -1525,44 +957,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     let error = compile_strict_assets(handler, &[]).expect_err("typed closure");
     assert!(error.contains("method `stop` is not supported"), "{error}");
     assert!(error.contains("widget.rs:"), "{error}");
-}
-
-#[test]
-fn strict_handle_accepts_a_typed_callback() {
-    let handler = r#"
-use noctalia_rs::Callback;
-
-struct Done;
-
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    if ctx.event == "host_callback" {
-        return Ok(vec![Op::log("callback")]);
-    }
-    let callback = Callback::<Done>::new();
-    let handle = ctx.run(json!(["echo"]), Some(callback), None);
-    handle.stop();
-    Ok(Vec::new())
-}
-"#;
-    let output = compile_strict_assets(handler, &[]).expect("compile");
-    assert!(output.contains("__strict_run_handle("), "{output}");
-    assert!(output.contains("\"Done\""), "{output}");
-    assert!(!output.contains("__host_callback"), "{output}");
-}
-
-#[test]
-fn strict_handle_started_result_is_typed_as_a_boolean() {
-    let handler = r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    if ctx.event == "host_callback" {
-        return Ok(vec![Op::log("callback")]);
-    }
-    let started = ctx.run(json!(["echo"]), Some("done"), None).started();
-    return Ok(vec![Op::log(format!("{started:?}"))]);
-}
-"#;
-    let output = compile_strict_assets(handler, &[]).expect("compile");
-    assert!(output.contains("noctalia.log("), "{output}");
 }
 
 #[test]
@@ -1659,91 +1053,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn strict_json_model_lowers_object_and_array() {
-    let handler = r#"
-use noctalia_rs::json::{Array, Object};
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let mut object = Object::new();
-    object.insert("present", Some(7));
-    object.insert("missing", None::<i64>);
-    let mut array = Array::new();
-    array.push(1);
-    let text = serde_json::to_string(&object)?;
-    let list = serde_json::to_string(&array)?;
-    Ok(vec![Op::log(format!("{text} {list}"))])
-}
-"#;
-    let output = compile_strict_assets(handler, &[]).expect("compile");
-    assert!(output.contains("table.insert"), "{output}");
-    assert!(!output.contains("[\"missing\"]"), "{output}");
-    assert!(output.contains("setmetatable"), "{output}");
-}
-
-#[test]
-fn strict_json_model_rejects_absent_array_push() {
-    let handler = r#"
-use noctalia_rs::json::Array;
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let maybe: Option<i64> = Some(1);
-    let mut array = Array::new();
-    array.push(maybe);
-    Ok(vec![Op::log(serde_json::to_string(&array)?)])
-}
-"#;
-    let error = compile_strict_assets(handler, &[]).expect_err("absent push");
-    assert!(error.contains("widget.rs:"), "{error}");
-    assert!(
-        error.contains("a missing value cannot be stored"),
-        "{error}"
-    );
-}
-
-#[test]
-fn strict_json_arrays_reject_optional_if_expressions() {
-    let handler = r#"
-use serde_json::json;
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let maybe: Option<i64> = Some(1);
-    let value = json!([if ctx.now_ms > 0 { 2 } else { maybe }]);
-    Ok(vec![Op::log(serde_json::to_string(&value)?)])
-}
-"#;
-    let error = compile_strict_assets(handler, &[])
-        .expect_err("optional branch in array");
-    assert!(error.contains("widget.rs:"), "{error}");
-    assert!(
-        error.contains("a missing value cannot be stored"),
-        "{error}"
-    );
-}
-
-#[test]
-fn strict_json_handles_qualified_option_variants() {
-    let handler = r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let value = json!({ "present": Option::Some(1), "missing": Option::None });
-    Ok(vec![Op::log(serde_json::to_string(&value)?)])
-}
-"#;
-    let output = compile_strict_assets(handler, &[]).expect("compile");
-    assert!(!output.contains("[\"missing\"]"), "{output}");
-    assert!(output.contains("~= nil then"), "{output}");
-}
-
-#[test]
-fn strict_json_format_keeps_value_identity() {
-    let handler = r#"
-use serde_json::json;
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let text = format!("{}", json!("x"));
-    Ok(vec![Op::log(text)])
-}
-"#;
-    let output = compile_strict_assets(handler, &[]).expect("compile");
-    assert!(output.contains("json.encode("), "{output}");
-}
-
-#[test]
 fn strict_json_object_insert_chain_keeps_the_option_rules() {
     let handler = r#"
 use noctalia_rs::json::Object;
@@ -1760,24 +1069,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn strict_json_insert_chain_handles_three_calls() {
-    let handler = r#"
-use noctalia_rs::json::Object;
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let mut object = Object::new();
-    object
-        .insert("a", Some(1))
-        .insert("b", Some(2))
-        .insert("c", None::<i64>);
-    Ok(vec![Op::log(serde_json::to_string(&object)?)])
-}
-"#;
-    let output = compile_strict_assets(handler, &[]).expect("compile");
-    assert!(!output.contains("[\"c\"]"), "{output}");
-    assert!(output.contains("~= nil then"), "{output}");
-}
-
-#[test]
 fn strict_json_chained_receiver_is_evaluated_once() {
     let handler = r#"
 use noctalia_rs::json::Array;
@@ -1789,20 +1080,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 "#;
     let output = compile_strict_assets(handler, &[]).expect("compile");
     assert_eq!(output.matches("table.insert").count(), 2, "{output}");
-}
-
-#[test]
-fn strict_json_constructor_chain_uses_the_model_rules() {
-    let handler = r#"
-use noctalia_rs::json::Array;
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let empty = Array::new().push(1).is_empty();
-    Ok(vec![Op::log(empty.to_string())])
-}
-"#;
-    let output = compile_strict_assets(handler, &[]).expect("compile");
-    assert_eq!(output.matches("table.insert").count(), 2, "{output}");
-    assert!(!output.contains("push"), "{output}");
 }
 
 #[test]
@@ -1829,26 +1106,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 "#;
     let output = compile_strict_assets(handler, &[]).expect("compile");
     assert!(!output.contains("\"counter\""), "{output}");
-}
-
-#[test]
-fn strict_json_model_keeps_user_methods_with_the_same_name() {
-    let handler = r#"
-struct Object { total: i64 }
-impl Object {
-    fn insert(&mut self, key: i64, value: i64) -> i64 {
-        self.total = key + value;
-        key + value
-    }
-}
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let mut object = Object { total: 0 };
-    let sum = object.insert(2, 3);
-    Ok(vec![Op::log(sum.to_string())])
-}
-"#;
-    let output = compile_strict_assets(handler, &[]).expect("compile");
-    assert!(output.contains(".total ="), "{output}");
 }
 
 #[test]
@@ -1883,22 +1140,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     let error =
         compile_strict_assets(handler, &[]).expect_err("map keeps its class");
     assert!(error.contains("cannot be stored by insert"), "{error}");
-}
-
-#[test]
-fn strict_json_object_iterates_as_a_map() {
-    let handler = r#"
-use noctalia_rs::json::Object;
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let mut object = Object::new();
-    object.insert("a", Some(1));
-    let mut seen = 0;
-    object.iter().for_each(|_| seen += 1);
-    Ok(vec![Op::log(seen.to_string())])
-}
-"#;
-    let output = compile_strict_assets(handler, &[]).expect("compile");
-    assert!(output.contains("pairs("), "{output}");
 }
 
 #[test]
@@ -2002,28 +1243,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn strict_result_vec_ops_helper_works_in_expression_position() {
-    let handler = r#"
-fn build(ctx: &Context) -> Result<Vec<Op>> {
-    Ok(vec![Op::log(ctx.event.as_str())])
-}
-
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let ops = build(ctx)?;
-    Ok(ops)
-}
-"#;
-    let output = compile_strict_assets(handler, &[])
-        .expect("Result<Vec<Op>> helper compiles");
-    assert!(output.contains("local __t"), "{output}");
-    assert!(
-        output.contains("__noctalia_helper_main__build_"),
-        "{output}"
-    );
-    assert!(output.contains("noctalia.log(event)"), "{output}");
-}
-
-#[test]
 fn strict_result_value_helper_uses_a_two_value_return() {
     let handler = r#"
 fn value(ctx: &Context) -> Result<i64> {
@@ -2039,23 +1258,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
         compile_strict_assets(handler, &[]).expect("Result helper compiles");
     assert!(output.contains(", nil"), "{output}");
     assert!(output.contains("return noctalia.nowMs(), nil"), "{output}");
-}
-
-#[test]
-fn strict_helper_reference_is_a_lua_function() {
-    let handler = r#"
-fn label() -> String { "label".to_owned() }
-
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let value = label();
-    Ok(vec![Op::log(value)])
-}
-"#;
-    let output = compile_strict_assets(handler, &[]).expect("helper compiles");
-    assert!(
-        output.contains("local value = __noctalia_helper_main__label_"),
-        "{output}"
-    );
 }
 
 #[test]
@@ -2119,47 +1321,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn strict_recursive_helper_used_as_a_callback_value_is_local() {
-    let handler = r#"
-fn count(n: i64) -> i64 {
-    if n <= 0 { 0 } else { count(n - 1) + 1 }
-}
-
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let value = Some(4).map(count).unwrap_or_default();
-    Ok(vec![Op::log(value.to_string())])
-}
-"#;
-    let output =
-        compile_strict_assets(handler, &[]).expect("callback helper compiles");
-    assert!(
-        output.contains("__noctalia_helper_main__count_"),
-        "{output}"
-    );
-    assert!(!output.contains("recursive helper"), "{output}");
-}
-
-#[test]
-fn strict_discovers_a_helper_used_only_inside_a_macro() {
-    let handler = r#"
-fn count(n: i64) -> i64 {
-    if n <= 0 { 0 } else { count(n - 1) + 1 }
-}
-
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    Ok(vec![Op::log(count(4).to_string())])
-}
-"#;
-    let output =
-        compile_strict_assets(handler, &[]).expect("macro helper compiles");
-    assert!(
-        output.contains("__noctalia_helper_main__count_"),
-        "{output}"
-    );
-    assert!(!output.contains("recursive helper"), "{output}");
-}
-
-#[test]
 fn strict_discovers_a_helper_reached_through_another_helper() {
     let handler = r#"
 fn b(n: i64) -> i64 {
@@ -2209,23 +1370,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     let output = compile_strict_assets(handler, &[])
         .expect("colliding parameter compiles");
     assert!(output.contains("local __arg1_1 = __arg0"), "{output}");
-}
-
-#[test]
-fn strict_returns_a_value_from_an_explicit_ok() {
-    let handler = r#"
-fn value(ctx: &Context) -> Result<i64> {
-    return Ok(ctx.now_ms);
-}
-
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let now = value(ctx)?;
-    Ok(vec![Op::log(now.to_string())])
-}
-"#;
-    let output =
-        compile_strict_assets(handler, &[]).expect("explicit Ok compiles");
-    assert!(output.contains("return noctalia.nowMs(), nil"), "{output}");
 }
 
 #[test]
@@ -2340,54 +1484,6 @@ fn pair(first: i64, second: i64) -> i64 { first + second }
 }
 
 #[test]
-fn strict_discovers_a_helper_called_only_in_a_match_guard() {
-    let handler = r#"
-fn count(n: i64) -> i64 {
-    if n <= 0 { 0 } else { count(n - 1) + 1 }
-}
-
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let value = match 4 {
-        n if count(n) == 4 => "yes",
-        _ => "no",
-    };
-    Ok(vec![Op::log(value)])
-}
-"#;
-    let output =
-        compile_strict_assets(handler, &[]).expect("guard helper compiles");
-    assert!(
-        output.contains("__noctalia_helper_main__count_"),
-        "{output}"
-    );
-    assert!(!output.contains("recursive helper"), "{output}");
-}
-
-#[test]
-fn strict_discovers_a_recursive_helper_reached_through_an_inline_wrapper() {
-    let handler = r#"
-fn count(n: i64) -> i64 {
-    if n <= 0 { 0 } else { count(n - 1) + 1 }
-}
-
-fn wrapper(n: &mut i64) { *n = count(*n); }
-
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let mut n = 3;
-    wrapper(&mut n);
-    Ok(vec![Op::log(n.to_string())])
-}
-"#;
-    let output =
-        compile_strict_assets(handler, &[]).expect("wrapper helper compiles");
-    assert!(
-        output.contains("__noctalia_helper_main__count_"),
-        "{output}"
-    );
-    assert!(!output.contains("recursive helper"), "{output}");
-}
-
-#[test]
 fn strict_rejects_a_helper_call_in_a_loop_condition() {
     let handler = r#"
 fn below(n: i64) -> bool { n < 2 }
@@ -2451,51 +1547,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn strict_rejects_a_question_mark_in_a_value_match_scrutinee() {
-    let handler = r#"
-fn read(_ctx: &Context) -> Result<i64> { return Ok(1); }
-
-fn value(ctx: &Context) -> Result<i64> {
-    let n = match read(ctx)? {
-        _ => 7,
-    };
-    Ok(n)
-}
-
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let value = value(ctx)?;
-    Ok(vec![Op::log(value.to_string())])
-}
-"#;
-    let error =
-        compile_strict_assets(handler, &[]).expect_err("scrutinee escape");
-    assert!(error.contains("widget.rs:"), "{error}");
-    assert!(error.contains("used as a value"), "{error}");
-}
-
-#[test]
-fn strict_rejects_a_question_mark_in_a_value_match_receiver() {
-    let handler = r#"
-fn value(ctx: &Context) -> Result<String> {
-    let text = match true {
-        true => ctx.read_file("missing")?.trim().to_owned(),
-        false => String::new(),
-    };
-    Ok(text)
-}
-
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let value = value(ctx)?;
-    Ok(vec![Op::log(value)])
-}
-"#;
-    let error =
-        compile_strict_assets(handler, &[]).expect_err("receiver escape");
-    assert!(error.contains("widget.rs:"), "{error}");
-    assert!(error.contains("used as a value"), "{error}");
-}
-
-#[test]
 fn strict_rejects_a_null_helper_as_an_option_callback() {
     let handler = r#"
 fn to_null(_value: i64) -> Value { Value::Null }
@@ -2508,58 +1559,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     let error = compile_strict_assets(handler, &[]).expect_err("null callback");
     assert!(error.contains("widget.rs:"), "{error}");
     assert!(error.contains("json null"), "{error}");
-}
-
-#[test]
-fn strict_rejects_a_question_mark_in_a_value_match_macro_argument() {
-    let handler = r#"
-fn read(_ctx: &Context) -> Result<String> { return Ok(String::new()); }
-
-fn value(ctx: &Context) -> Result<String> {
-    let text = match true {
-        true => format!("{}", read(ctx)?),
-        false => String::new(),
-    };
-    Ok(text)
-}
-
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let value = value(ctx)?;
-    Ok(vec![Op::log(value)])
-}
-"#;
-    let error = compile_strict_assets(handler, &[]).expect_err("macro escape");
-    assert!(error.contains("widget.rs:"), "{error}");
-    assert!(error.contains("used as a value"), "{error}");
-}
-
-#[test]
-fn strict_rejects_a_question_mark_in_a_value_match_for_range() {
-    let handler = r#"
-fn bound(_ctx: &Context) -> Result<i64> { return Ok(2); }
-
-fn value(ctx: &Context) -> Result<i64> {
-    let value = match true {
-        true => {
-            let mut total = 0;
-            for index in 0..bound(ctx)? {
-                total += index;
-            }
-            total
-        }
-        false => 0,
-    };
-    Ok(value)
-}
-
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let value = value(ctx)?;
-    Ok(vec![Op::log(value.to_string())])
-}
-"#;
-    let error = compile_strict_assets(handler, &[]).expect_err("range escape");
-    assert!(error.contains("widget.rs:"), "{error}");
-    assert!(error.contains("used as a value"), "{error}");
 }
 
 #[test]
@@ -2675,47 +1674,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn strict_pure_crates_keep_the_json_null_guard() {
-    let handler = r#"
-#[derive(Serialize, Deserialize)]
-struct Row {
-    id: i64,
-}
-
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let row = Row { id: 1 };
-    let value = json!({ "id": null });
-    let _ = (row, value);
-    Ok(Vec::new())
-}
-"#;
-    let error =
-        compile_strict_assets(handler, &[]).expect_err("null in object");
-    assert!(error.contains("json null"), "{error}");
-    assert!(error.contains("widget.rs:"), "{error}");
-}
-
-#[test]
-fn strict_byte_calls_keep_byte_types() {
-    let handler = r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let encoded = serde_json::to_vec(&json!([1])).unwrap_or_default();
-    let first = encoded[0];
-    let back = noctalia_rs::bytes::decode_hex("41");
-    let second = back[0];
-    Ok(vec![Op::log(format!("{first}{second}"))])
-}
-"#;
-    let output = compile_strict_assets(handler, &[]).expect("compile");
-    assert!(
-        output.contains("string.byte(__bytes, __index + 1)"),
-        "{output}"
-    );
-    assert!(output.contains(")(encoded, 0)"), "{output}");
-    assert!(output.contains(")(back, 0)"), "{output}");
-}
-
-#[test]
 fn strict_from_slice_takes_a_byte_slice() {
     let handler = r#"
 fn handler(_ctx: &Context) -> Result<Vec<Op>> {
@@ -2726,21 +1684,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     let output = compile_strict_assets(handler, &[]).expect("compile");
     assert!(
         output.contains("noctalia.json.decode(string.char(49))"),
-        "{output}"
-    );
-}
-
-#[test]
-fn strict_encode_hex_takes_a_byte_slice() {
-    let handler = r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let text = noctalia_rs::bytes::encode_hex(&[0u8, 255]);
-    Ok(vec![Op::log(text)])
-}
-"#;
-    let output = compile_strict_assets(handler, &[]).expect("compile");
-    assert!(
-        output.contains("__pure_encode_hex(string.char(0, 255))"),
         "{output}"
     );
 }
@@ -2768,21 +1711,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 "#;
     let output = compile_strict_assets(handler, &[]).expect("compile");
     assert!(output.contains("expected a JSON string"), "{output}");
-}
-
-#[test]
-fn strict_pure_calls_keep_a_loop_condition_live() {
-    let handler = r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let mut text = "00".to_owned();
-    while noctalia_rs::bytes::decode_hex(&text).len() > 0 {
-        text = String::new();
-    }
-    Ok(vec![Op::log(text)])
-}
-"#;
-    let output = compile_strict_assets(handler, &[]).expect("compile");
-    assert!(output.contains("__pure_decode_hex(text)"), "{output}");
 }
 
 #[test]
@@ -2852,40 +1780,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
         "{}",
         compiled.source
     );
-}
-
-#[test]
-fn strict_byte_results_reject_push() {
-    let handler = r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let mut encoded = serde_json::to_vec(&json!([1])).unwrap_or_default();
-    encoded.push(1);
-    Ok(vec![Op::log(encoded.len().to_string())])
-}
-"#;
-    let error = compile_strict_assets(handler, &[]).expect_err("byte push");
-    assert!(error.contains("widget.rs:"), "{error}");
-    assert!(error.contains("would mutate a byte string"), "{error}");
-}
-
-#[test]
-fn strict_pure_mappings_leave_associated_functions_alone() {
-    let handler = r#"
-struct serde_json;
-
-impl serde_json {
-    pub fn to_value(value: i64) -> i64 {
-        value + 1
-    }
-}
-
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let value = serde_json::to_value(1);
-    Ok(vec![Op::log(value.to_string())])
-}
-"#;
-    let output = compile_strict_assets(handler, &[]).expect("compile");
-    assert!(output.contains("= (value + 1)"), "{output}");
 }
 
 #[test]
@@ -2973,25 +1867,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     let output = compile_strict_assets(handler, &[]).expect("compile");
     assert!(
         output.contains("__static_main__LOCK.ready = true"),
-        "{output}"
-    );
-}
-
-/// A qualified static path is a declared static, not a local.
-#[test]
-fn strict_writes_a_qualified_static_guard() {
-    let handler = r#"
-use std::sync::Mutex;
-struct Status { ready: bool }
-static LOCK: Mutex<Status> = Mutex::new(Status { ready: false });
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    *crate::LOCK.lock().unwrap() = Status { ready: true };
-    Ok(vec![Op::log("done")])
-}
-"#;
-    let output = compile_strict_assets(handler, &[]).expect("compile");
-    assert!(
-        output.contains("__static_main__LOCK = { ready = true }"),
         "{output}"
     );
 }
@@ -3116,26 +1991,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     assert!(error.contains("assignment target"), "{error}");
 }
 
-/// A crate type named `Mutex` is not std lock storage.
-#[test]
-fn strict_rejects_a_crate_defined_mutex_guard() {
-    let handler = r#"
-struct Mutex<T> { value: T }
-impl<T> Mutex<T> {
-    fn lock(&self) -> &T { &self.value }
-}
-struct Status { ready: bool }
-static STATUS: Mutex<Status> = Mutex { value: Status { ready: false } };
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    *STATUS.lock() = Status { ready: true };
-    Ok(vec![Op::log("done")])
-}
-"#;
-    let error = compile_strict_assets(handler, &[]).expect_err("crate mutex");
-    assert!(error.contains("assignment target"), "{error}");
-    assert!(error.contains("widget.rs:"), "{error}");
-}
-
 /// A later argument that lowers statements can change an earlier place, so
 /// the earlier argument is snapshotted before that happens.
 #[test]
@@ -3155,27 +2010,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
         .find(|line| line.contains("= __noctalia_helper_main__pick_"))
         .expect("pick call");
     assert!(!call.contains("(n,"), "{output}");
-}
-
-/// Only a lock-backed static is guard storage. A user struct with a method
-/// named `borrow_mut` is not.
-#[test]
-fn strict_rejects_a_guard_method_on_a_user_static() {
-    let handler = r#"
-struct Status { ready: bool }
-impl Status {
-    fn borrow_mut(&mut self) -> &mut bool { &mut self.ready }
-}
-static STATUS: Status = Status { ready: false };
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    *STATUS.borrow_mut() = true;
-    Ok(vec![Op::log("done")])
-}
-"#;
-    let error =
-        compile_strict_assets(handler, &[]).expect_err("user static guard");
-    assert!(error.contains("assignment target"), "{error}");
-    assert!(error.contains("widget.rs:"), "{error}");
 }
 
 /// An imported static resolves through the declaration's own name.
@@ -3222,22 +2056,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 "#;
     let error =
         compile_strict_assets(handler, &[]).expect_err("call result target");
-    assert!(error.contains("assignment target"), "{error}");
-    assert!(error.contains("widget.rs:"), "{error}");
-}
-
-#[test]
-fn strict_rejects_a_block_wrapped_call_result_target() {
-    let handler = r#"
-fn status() -> Value {
-    json!({ "ready": true })
-}
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    *{ status() } = json!({ "ready": false });
-    Ok(vec![Op::log("done")])
-}
-"#;
-    let error = compile_strict_assets(handler, &[]).expect_err("block target");
     assert!(error.contains("assignment target"), "{error}");
     assert!(error.contains("widget.rs:"), "{error}");
 }

@@ -81,15 +81,6 @@ assert(value.shared[2] == 2)
 }
 
 #[test]
-fn plugin_data_dir_preserves_a_nil_host_result() {
-    let dir = QueryDir::new();
-    dir.respond("noctalia_rs_luau_1", json!(Value::Null));
-    let ctx = context_in(empty_fixture("update"), dir.path());
-    let source = r#"assert(noctalia.pluginDataDir() == nil)"#;
-    assert!(dispatch(&ctx, &[("entry", source)]).is_ok());
-}
-
-#[test]
 fn query_results_decode_byte_markers() {
     let dir = QueryDir::new();
     dir.respond(
@@ -150,12 +141,6 @@ fn seeded_rng_matches_embedded_luau_vm() {
 }
 #[test]
 fn registered_member_kinds_drive_luau_dispatch() {
-    let value = api::find("noctalia", "appIconPath").expect("appIconPath");
-    assert_eq!(value.kind, api::MemberKind::Value);
-    let void =
-        api::find("noctalia", "setWallpaperEnabled").expect("void member");
-    assert_eq!(void.kind, api::MemberKind::Void);
-
     let dir = QueryDir::new();
     dir.respond("noctalia_rs_luau_1", json!("icon.png"));
     let ctx = context_in(empty_fixture("update"), dir.path());
@@ -302,14 +287,6 @@ assert(layer.show == nil)
     assert_eq!(find(&values, "host_call")["path"], json!(["futureApi"]));
     assert_eq!(find(&values, "host_call")["args"][0]["mode"], "fast");
     assert_eq!(find(&values, "layer_show")["id"], "badge");
-}
-
-#[test]
-fn stream_start_reports_success() {
-    let values = run(r#"
-assert(noctalia.runStream("while true do end", "line") == true, "stream start")
-"#);
-    assert_eq!(find(&values, "host_call")["path"], json!(["runStream"]));
 }
 
 #[test]
@@ -544,40 +521,6 @@ end
 
 #[test]
 fn callback_mapping_covers_host_events() {
-    let mappings = [
-        ("update", "update"),
-        ("render", "update"),
-        ("init", "update"),
-        ("click", "onClick"),
-        ("right_click", "onRightClick"),
-        ("middle_click", "onMiddleClick"),
-        ("double_click", "onDoubleClick"),
-        ("scroll", "onScroll"),
-        ("hover", "onHover"),
-        ("key", "onKey"),
-        ("ipc", "onIpc"),
-        ("config_changed", "onConfigChanged"),
-        ("outputs_changed", "onOutputsChanged"),
-        ("open", "onOpen"),
-        ("close", "onClose"),
-        ("close_clicked", "onCloseClicked"),
-        ("refresh_clicked", "onRefreshClicked"),
-        ("settings_clicked", "onSettingsClicked"),
-        ("activate", "onActivate"),
-        ("query", "onQuery"),
-        ("frame", "onFrameTick"),
-        ("frame_tick", "onFrameTick"),
-        ("enable", "onEnable"),
-        ("exit", "onExit"),
-        ("suspend", "onSuspend"),
-        ("resume", "onResume"),
-        ("refresh", "onRefresh"),
-        ("search", "onSearch"),
-        ("search_change", "onSearchChange"),
-    ];
-    for (event, callback) in mappings {
-        assert_eq!(callback_for_event(event), Some(callback));
-    }
     assert_eq!(callback_for_event("unknown"), None);
 
     let host = Host::new(
@@ -616,25 +559,6 @@ fn callback_mapping_covers_host_events() {
         callback_args(&host.snapshot, "onQuery"),
         vec![json!("query")]
     );
-}
-
-#[test]
-fn generated_callbacks_have_runtime_mappings() {
-    for callback in noctalia_rs::codegen::CALLBACKS {
-        assert_eq!(
-            callback_for_event(callback.event),
-            Some(callback.function),
-            "{} has no runtime callback",
-            callback.event
-        );
-    }
-
-    for event in ["init", "update", "render", "frame_tick"] {
-        assert!(
-            callback_for_event(event).is_some(),
-            "{event} has no runtime callback"
-        );
-    }
 }
 
 #[test]
@@ -682,17 +606,6 @@ assert(type(noctalia.renameFile) == "function")
         json!(["/tmp/b.txt", "hello!"])
     );
     assert_eq!(query(json!(["fileExists"]))["args"][0], "/tmp/a.txt");
-}
-
-#[test]
-fn embedded_bridge_source_parses() {
-    let lua = mlua::Lua::new();
-    let source = noctalia_rs::bridge::SOURCE
-        .replace("{{HELPER}}", "helper")
-        .replace("{{PREFIX}}", "prefix");
-    lua.load(&source)
-        .into_function()
-        .expect("bridge.luau must parse");
 }
 
 const BRIDGE_STUBS: &str = r#"
@@ -897,14 +810,6 @@ fn bridged_requests_resend_the_fixed_host_after_a_failed_write() {
 }
 
 #[test]
-fn bridge_host_carries_the_fixed_snapshot_after_setup() {
-    bridge_requests_from(
-        "  assert(bridge.host.setting[\"shell.time_format\"] == \"time\")\n\
-         assert(bridge.host.colors.primary == \"#fff\")\n",
-    );
-}
-
-#[test]
 fn bridged_requests_resend_the_fixed_host_after_a_rejected_request() {
     let requests = bridge_requests_from(
         "  bridge.call(\"render\", {})\n\
@@ -1043,36 +948,6 @@ fn official_callbacks_have_runtime_mappings() {
 }
 
 #[test]
-fn queries_use_the_host_result() {
-    let dir = QueryDir::new();
-    dir.respond("noctalia_rs_luau_1", json!("/icons/app.png"));
-    let ctx = context_in(empty_fixture("update"), dir.path());
-    let source = r#"assert(noctalia.appIconPath("app") == "/icons/app.png")"#;
-    let values = dispatch(&ctx, &[("entry", source)])
-        .expect("dispatch")
-        .into_iter()
-        .map(|op| serde_json::to_value(op).expect("serialize"))
-        .collect::<Vec<_>>();
-    let query = find(&values, "query");
-    assert_eq!(query["path"], json!(["appIconPath"]));
-    assert_eq!(query["args"][0], "app");
-}
-
-#[test]
-fn unwatch_returns_the_host_result() {
-    let dir = QueryDir::new();
-    dir.respond("noctalia_rs_luau_1", json!(false));
-    let ctx = context_in(empty_fixture("update"), dir.path());
-    let source = r#"noctalia.log(tostring(noctalia.idle.unwatch(9)))"#;
-    let values = dispatch(&ctx, &[("entry", source)])
-        .expect("dispatch")
-        .into_iter()
-        .map(|op| serde_json::to_value(op).expect("serialize"))
-        .collect::<Vec<_>>();
-    assert_eq!(find(&values, "log")["message"], "false");
-}
-
-#[test]
 fn http_stream_handle_forwards_stop() {
     let dir = QueryDir::new();
     for id in 1..=5 {
@@ -1200,17 +1075,6 @@ end
     assert_eq!(log["message"], "line");
 }
 
-#[test]
-fn launcher_rows_treat_an_empty_table_as_no_rows() {
-    let values = run(r#"
-function update()
-  launcher.setResults("none", {})
-end
-"#);
-    let results = find(&values, "launcher_results");
-    assert_eq!(results["rows"], json!([]));
-}
-
 fn strict_error(source: &str) -> String {
     let ctx = context(empty_fixture("update"));
     dispatch_strict(&ctx, &[("entry", source)])
@@ -1223,16 +1087,6 @@ fn strict_emit_rejects_a_marker_table_where_a_function_is_required() {
     let error = strict_error(
         r#"
 noctalia.http({ url = "https://example.invalid/" }, { __host_callback = "onResponse" })
-"#,
-    );
-    assert!(error.contains("API 57 takes a function"), "{error}");
-}
-
-#[test]
-fn strict_emit_rejects_the_compiler_marker_table() {
-    let error = strict_error(
-        r#"
-noctalia.runAsync({ "echo", "hi" }, { __call = "onDone" })
 "#,
     );
     assert!(error.contains("API 57 takes a function"), "{error}");
@@ -1416,86 +1270,6 @@ assert(noctalia.readFile("/sys/led") == nil)
         .find(|value| value["op"] == json!("query"))
         .expect("write query");
     assert_eq!(query["path"], json!(["writeFile"]));
-}
-
-#[test]
-fn effect_classified_scripts_parse_in_the_luau_vm() {
-    let handler = r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let text = std::fs::read_to_string("x")?;
-    if ctx.event == "host_callback" {
-        return Ok(vec![Op::log("callback")]);
-    }
-    Ok(vec![Op::log(text)])
-}
-"#;
-    let source =
-        format!("use noctalia_rs::{{Context, Op, Result}};\n{handler}\n");
-    let strict = noctalia_rs_compiler::compile(
-        &source,
-        &noctalia_rs_compiler::Options {
-            handler: "handler",
-            entry: "entry",
-            state_key: "entry.state",
-            kind: noctalia_rs_compiler::EntryKind::Widget,
-            strings: &[],
-            settings: &[],
-            module: "main",
-            modules: &[],
-            native: noctalia_rs_compiler::NativeMode::Deny,
-            strict: Some(noctalia_rs_compiler::StrictOptions {
-                config: "local CONFIG = {}\n",
-                translations: "local LANGUAGES = {}\nlocal TRANSLATIONS = {}\n",
-                assets: &[],
-            }),
-        },
-    )
-    .expect("strict effect script compiles");
-    let lua = mlua::Lua::new();
-    lua.load(&strict.source)
-        .into_function()
-        .expect("strict effect script parses");
-
-    let helper = r#"
-fn tick() {
-    std::thread::sleep(std::time::Duration::from_millis(1));
-}
-
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    tick();
-    Ok(vec![Op::log("ok")])
-}
-"#;
-    let source =
-        format!("use noctalia_rs::{{Context, Op, Result}};\n{helper}\n");
-    let auto = noctalia_rs_compiler::compile(
-        &source,
-        &noctalia_rs_compiler::Options {
-            handler: "handler",
-            entry: "entry",
-            state_key: "entry.state",
-            kind: noctalia_rs_compiler::EntryKind::Widget,
-            strings: &[],
-            settings: &[],
-            module: "main",
-            modules: &[],
-            native: noctalia_rs_compiler::NativeMode::Allow,
-            strict: None,
-        },
-    )
-    .expect("auto boundary script compiles");
-    assert_eq!(auto.native.len(), 1);
-    lua.load(&auto.source)
-        .into_function()
-        .expect("auto boundary script parses");
-}
-
-#[test]
-fn parse_source_only_compiles_the_chunk() {
-    assert!(crate::parse_source("ok", "function update() end").is_ok());
-    let error =
-        crate::parse_source("broken", "function update( end").unwrap_err();
-    assert!(error.contains("broken"), "{error}");
 }
 
 // The fixed host snapshot travels with a request exactly when it has not

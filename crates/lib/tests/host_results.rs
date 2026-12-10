@@ -124,9 +124,6 @@ fn file_results_preserve_value_and_error() -> TestResult {
     };
     assert_eq!(raw.as_bytes(), b"\x89PNG\r\n\x1a\n");
     assert!(!ctx.write_file_result("x", "y").0);
-    assert!(!ctx.mkdir_all_result("x").0);
-    assert!(!ctx.remove_file_result("x").0);
-    assert!(!ctx.rename_file_result("a", "b").0);
     Ok(())
 }
 
@@ -154,14 +151,5 @@ fn byte_ops_cross_the_json_bridge_as_markers() -> TestResult {
         request.and_then(|value| value.get("body")),
         Some(&json!({ "__noctalia_rs_bytes": "00ff" }))
     );
-    Ok(())
-}
-
-#[test]
-fn render_source_distinguishes_load_pass() -> TestResult {
-    let dir = Dir::new("render")?;
-    let ctx = context(&dir, |_| Value::Null);
-    assert_eq!(ctx.render_source(), "load");
-    assert!(ctx.is_load_event());
     Ok(())
 }

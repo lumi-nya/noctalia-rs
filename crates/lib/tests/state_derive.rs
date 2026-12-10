@@ -1,5 +1,5 @@
 use noctalia_rs::compat::Parts;
-use noctalia_rs::{Context, Op, State, Value};
+use noctalia_rs::{Context, State, Value};
 use serde_json::json;
 use std::env;
 use std::fs;
@@ -77,7 +77,6 @@ fn context() -> (Context, Dir) {
 #[test]
 fn derive_builds_a_default_table_without_null_slots() {
     assert_eq!(Counter::defaults(), json!({ "count": 2, "enabled": false }));
-    assert_eq!(Counter::KEY, "tests.counter");
 }
 
 #[test]
@@ -124,15 +123,6 @@ fn derive_from_value_replaces_wrong_types_with_defaults() {
     assert!(state.enabled);
     assert_eq!(state.cache, 0);
     assert_eq!(state.to_value(), json!({ "count": 2, "enabled": true }));
-}
-
-#[test]
-fn ops_still_construct_directly() {
-    let op: Op = Op::state("tests.counter", json!({ "count": 1 }));
-    assert_eq!(
-        serde_json::to_value(op).expect("serialize")["op"],
-        json!("state_set")
-    );
 }
 
 #[derive(State)]

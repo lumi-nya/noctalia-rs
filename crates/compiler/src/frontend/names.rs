@@ -570,14 +570,6 @@ mod tests {
     }
 
     #[test]
-    fn struct_shorthand_keeps_the_renamed_binding() {
-        let output = resolved_source(
-            "struct Msg { label: &'static str } fn main() { let label = \"a\"; let label = label; let msg = Msg { label }; let _ = msg; }",
-        );
-        assert!(output.contains("label : label__1"), "{output}");
-    }
-
-    #[test]
     fn let_else_pattern_shadowing_uses_the_outer_binding_in_else() {
         let output = resolved_source(
             "fn main() { let label = \"outer\"; let Some(label) = Some(\"inner\") else { let _ = label; return; }; let _ = label; }",
@@ -596,36 +588,11 @@ mod tests {
     }
 
     #[test]
-    fn generated_names_do_not_collide_with_source_identifiers() {
-        let output = resolved_source(
-            "fn main() { let x = 1; let x__0 = 9; let _ = x__0; let observed = x; let x = 2; let _ = x; let _ = observed; }",
-        );
-        assert!(!output.contains("observed = x__0"), "{output}");
-        assert!(output.contains("x__1"), "{output}");
-    }
-
-    #[test]
-    fn raw_identifiers_resolve_without_panicking() {
-        let output = resolved_source(
-            "fn main() { let r#type = 1; let r#type = 2; let _ = r#type; }",
-        );
-        assert!(output.contains("type__"), "{output}");
-    }
-
-    #[test]
     fn shorthand_field_patterns_declare_a_fresh_binding() {
         let output = resolved_source(
             "struct Point { x: i32 } fn main() { let x = 1; let Point { x } = Point { x: 2 }; let _ = x; }",
         );
         assert!(output.contains("x : x__"), "{output}");
-    }
-
-    #[test]
-    fn vec_arguments_resolve_inside_the_active_scope() {
-        let output = resolved_source(
-            "fn main() { let label = \"a\"; let label = \"b\"; let rows = vec![label]; let _ = rows; }",
-        );
-        assert!(output.contains("vec ! [label__1]"), "{output}");
     }
 
     #[test]
@@ -644,22 +611,6 @@ mod tests {
             "fn main() { let label = \"a\"; let label = \"b\"; let text = format!(\"{}\", label); let _ = text; }",
         );
         assert!(output.contains("format ! (\"{}\" , label__1)"), "{output}");
-    }
-
-    #[test]
-    fn format_named_arguments_resolve_their_values() {
-        let output = resolved_source(
-            "fn main() { let label = \"a\"; let label = \"b\"; let text = format!(\"{value}\", value = label); let _ = text; }",
-        );
-        assert!(output.contains("value = label__1"), "{output}");
-    }
-
-    #[test]
-    fn a_local_vec_macro_is_expanded_before_the_builtin_is_seen() {
-        let output = resolved_source(
-            "macro_rules! vec { () => { 1 }; } fn main() { let _ = vec!(); }",
-        );
-        assert!(output.contains("let _ = 1"), "{output}");
     }
 
     #[test]

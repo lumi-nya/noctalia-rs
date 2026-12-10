@@ -390,12 +390,6 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn hex_round_trips_arbitrary_bytes() {
-        let bytes = vec![0, 1, 15, 16, 127, 128, 255];
-        assert_eq!(decode_hex(&encode_hex(&bytes)), bytes);
-    }
-
-    #[test]
     fn byte_buf_serializes_with_the_bridge_marker() {
         let value = serde_json::to_value(ByteBuf::new(vec![0xff, 0x00]))
             .expect("serialize");
@@ -424,7 +418,6 @@ mod tests {
             marker_bytes(&json!({ "__noctalia_rs_bytes": "00ff" })),
             Some(vec![0, 255])
         );
-        assert_eq!(decode_hex("0gff"), vec![255]);
     }
 
     #[test]

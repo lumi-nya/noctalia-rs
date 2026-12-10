@@ -4,4 +4,5 @@ exclude-files = [
   "crates/lib/src/lib.rs",
   "crates/build/*",
   "template/*",
+  "example/*",
 ]

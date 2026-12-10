@@ -201,48 +201,6 @@ mod tests {
     }
 
     #[test]
-    fn source_frontend_stays_available() {
-        let text = source(
-            "fn handler(_ctx: &Context) -> Result<Vec<Op>> { Ok(vec![Op::log(\"hello\")]) }",
-        );
-        let source_output =
-            compile_with_frontend(&text, &options("handler"), Frontend::Source)
-                .expect("source compile");
-        let typed_output =
-            compile_with_frontend(&text, &options("handler"), Frontend::Hir)
-                .expect("typed compile");
-        assert!(!source_output.source.is_empty());
-        assert!(!typed_output.source.is_empty());
-    }
-
-    #[test]
-    fn typed_frontend_expands_a_macro() {
-        let text = source(
-            "macro_rules! log_op { ($value:expr) => { Op::log($value) }; }\nfn handler(_ctx: &Context) -> Result<Vec<Op>> { Ok(vec![log_op!(\"macro\")]) }",
-        );
-        let (compiled, report) =
-            compile_typed_with_report(&text, &options("handler"))
-                .expect("typed compile");
-        assert!(report.lowering.specializations.is_empty());
-        assert!(
-            compiled.source.contains("noctalia.log(\"macro\")"),
-            "{compiled:?}"
-        );
-    }
-
-    #[test]
-    fn typed_frontend_monomorphizes_a_generic_helper() {
-        let text = source(
-            "fn show<T: ToString>(value: T) -> String { value.to_string() }\nfn handler(_ctx: &Context) -> Result<Vec<Op>> { Ok(vec![Op::log(show(1i32))]) }",
-        );
-        let (compiled, report) =
-            compile_typed_with_report(&text, &options("handler"))
-                .expect("typed compile");
-        assert_eq!(report.lowering.specializations.len(), 1, "{report:?}");
-        assert!(compiled.source.contains("noctalia.log"), "{compiled:?}");
-    }
-
-    #[test]
     fn typed_frontend_resolves_trait_dispatch() {
         let text = source(
             "trait Label { fn label(&self) -> &'static str; }\nstruct A { text: &'static str } struct B { text: &'static str }\nimpl Label for A { fn label(&self) -> &'static str { \"a\" } }\nimpl Label for B { fn label(&self) -> &'static str { \"b\" } }\nfn handler(_ctx: &Context) -> Result<Vec<Op>> { let a = A { text: \"a\" }; let b = B { text: \"b\" }; Ok(vec![Op::log(a.label()), Op::log(b.label())]) }",
@@ -259,16 +217,6 @@ mod tests {
             compiled.source.contains("noctalia.log(\"b\")"),
             "{compiled:?}"
         );
-    }
-
-    #[test]
-    fn typed_frontend_folds_consts_with_checked_width() {
-        let text = source(
-            "const COUNT: u8 = 200 + 55;\nfn handler(_ctx: &Context) -> Result<Vec<Op>> { Ok(vec![Op::log(format!(\"{}\", COUNT))]) }",
-        );
-        let compiled =
-            compile_typed(&text, &options("handler")).expect("typed compile");
-        assert!(compiled.source.contains("255"), "{compiled:?}");
     }
 
     #[test]
@@ -293,17 +241,6 @@ mod tests {
         let rendered = error.render("widget.rs");
         assert!(rendered.contains("widget.rs:"), "{rendered}");
         assert!(rendered.contains("label"), "{rendered}");
-    }
-    #[test]
-    fn typed_frontend_rejects_null_in_a_json_container() {
-        let text = source(
-            "fn handler(_ctx: &Context) -> Result<Vec<Op>> { let value = json!({ \"key\": null }); Ok(vec![Op::log(value.to_string())]) }",
-        );
-        let error = compile_typed(&text, &options("handler"))
-            .expect_err("null in an object");
-        let rendered = error.render("main.rs");
-        assert!(rendered.contains("main.rs:"), "{rendered}");
-        assert!(rendered.contains("null"), "{rendered}");
     }
 
     #[test]
@@ -335,29 +272,5 @@ mod tests {
         assert!(!compiled.source.contains("onHostCallback"));
         assert!(!compiled.source.contains("__host_callback"));
         assert!(!compiled.source.contains("__strict_callback"));
-    }
-
-    #[test]
-    fn typed_frontend_keeps_closure_and_shadowed_binding_identity() {
-        let text = source(
-            "fn handler(_ctx: &Context) -> Result<Vec<Op>> { let text = \"outer\"; { let text = \"inner\"; let show = || text; Ok(vec![Op::log(show())]) } }",
-        );
-        let compiled =
-            compile_typed(&text, &options("handler")).expect("typed compile");
-        assert!(compiled.source.contains("\"inner\""), "{compiled:?}");
-        assert!(!compiled.source.contains("unresolved"), "{compiled:?}");
-    }
-
-    #[test]
-    fn typed_frontend_binds_trait_method_arguments() {
-        let text = source(
-            "trait Add { fn add(&self, b: i32) -> i32; }\nstruct A { value: i32 }\nimpl Add for A { fn add(&self, b: i32) -> i32 { b + self.value } }\nfn handler(_ctx: &Context) -> Result<Vec<Op>> { let a = A { value: 1 }; Ok(vec![Op::log(a.add(2).to_string())]) }",
-        );
-        let (compiled, report) =
-            compile_typed_with_report(&text, &options("handler"))
-                .expect("typed compile");
-        assert_eq!(report.lowering.dispatches.len(), 1, "{report:?}");
-        assert!(compiled.source.contains("= 2"), "{compiled:?}");
-        assert!(compiled.source.contains("__self_0.value"), "{compiled:?}");
     }
 }

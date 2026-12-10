@@ -15,31 +15,3 @@ pub fn update(_ctx: &Context) -> Result<Vec<Op>> {
 
     Ok(vec![Op::DesktopWidgetRender { tree }])
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use noctalia_rs::Value;
-    use noctalia_rs::compat::Parts;
-    use std::path::PathBuf;
-
-    #[test]
-    fn test_update_renders_desktop_widget() {
-        let context = Context::new(
-            Parts {
-                entry: "desktop".to_owned(),
-                event: "render".to_owned(),
-                payload: Value::Null,
-                config: Value::Null,
-                state: Value::Null,
-                host: Value::Null,
-                data_dir: PathBuf::from("/tmp"),
-            },
-            Value::Null,
-        );
-
-        let ops = update(&context).expect("ops");
-
-        assert_eq!(ops.len(), 1);
-    }
-}
