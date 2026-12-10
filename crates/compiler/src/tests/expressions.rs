@@ -22,7 +22,7 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     );
     assert_all(
         &compiled.source,
-        &["noctalia.getConfig(\"message\")", "== nil then __t"],
+        &["noctalia.getConfig(\"message\")", "or \"\""],
     );
     assert_all(
         &compiled.source,

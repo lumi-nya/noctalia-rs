@@ -115,11 +115,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
         "{}",
         compiled.source
     );
-    assert!(
-        compiled.source.contains("== nil then __t"),
-        "{}",
-        compiled.source
-    );
+    assert!(compiled.source.contains("or \"\""), "{}", compiled.source);
     assert!(
         compiled
             .source
@@ -128,7 +124,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
         compiled.source
     );
     assert!(
-        compiled.source.contains("= \"fallback\" end"),
+        compiled.source.contains("or \"fallback\""),
         "{}",
         compiled.source
     );

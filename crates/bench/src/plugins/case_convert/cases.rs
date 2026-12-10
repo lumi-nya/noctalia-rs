@@ -446,12 +446,20 @@ fn split_first(word: &str) -> (&str, &str) {
 
 fn upper_first(word: &str) -> String {
     let (first, rest) = split_first(word);
-    format!("{}{rest}", upper(first))
+    let first = upper(first);
+    let mut out = String::with_capacity(first.len() + rest.len());
+    out.push_str(&first);
+    out.push_str(rest);
+    out
 }
 
 fn lower_first(word: &str) -> String {
     let (first, rest) = split_first(word);
-    format!("{}{rest}", lower(first))
+    let first = lower(first);
+    let mut out = String::with_capacity(first.len() + rest.len());
+    out.push_str(&first);
+    out.push_str(rest);
+    out
 }
 
 fn norm(word: &str, preserve: bool) -> String {
@@ -462,17 +470,40 @@ fn norm(word: &str, preserve: bool) -> String {
     }
 }
 
+fn norm_upper_first(word: &str, preserve: bool) -> String {
+    if preserve {
+        upper_first(word)
+    } else {
+        upper_first(&lower(word))
+    }
+}
+
+fn norm_lower_first(word: &str, preserve: bool) -> String {
+    if preserve {
+        lower_first(word)
+    } else {
+        lower_first(&lower(word))
+    }
+}
+
 fn join(
     tokens: &[String],
     separator: &str,
     transform: impl Fn(&str, usize, usize) -> String,
 ) -> String {
     let total = tokens.len();
-    let mut parts = Vec::with_capacity(total);
+    let capacity = tokens
+        .iter()
+        .map(|token| token.len() + separator.len())
+        .sum();
+    let mut out = String::with_capacity(capacity);
     for (index, token) in tokens.iter().enumerate() {
-        parts.push(transform(token, index + 1, total));
+        if index > 0 {
+            out.push_str(separator);
+        }
+        out.push_str(&transform(token, index + 1, total));
     }
-    parts.join(separator)
+    out
 }
 
 fn swap_case(text: &str) -> String {
@@ -514,18 +545,17 @@ fn alternating_case(text: &str) -> String {
 
 fn camel(ctx: &Ctx) -> String {
     join(&ctx.tokens, "", |token, index, _| {
-        let word = norm(token, ctx.preserve);
         if index == 1 {
-            lower_first(&word)
+            norm_lower_first(token, ctx.preserve)
         } else {
-            upper_first(&word)
+            norm_upper_first(token, ctx.preserve)
         }
     })
 }
 
 fn pascal(ctx: &Ctx) -> String {
     join(&ctx.tokens, "", |token, _, _| {
-        upper_first(&norm(token, ctx.preserve))
+        norm_upper_first(token, ctx.preserve)
     })
 }
 
@@ -551,7 +581,7 @@ fn path(ctx: &Ctx) -> String {
 
 fn pascal_snake(ctx: &Ctx) -> String {
     join(&ctx.tokens, "_", |token, _, _| {
-        upper_first(&norm(token, ctx.preserve))
+        norm_upper_first(token, ctx.preserve)
     })
 }
 
@@ -561,7 +591,7 @@ fn kebab_upper(ctx: &Ctx) -> String {
 
 fn header(ctx: &Ctx) -> String {
     join(&ctx.tokens, "-", |token, _, _| {
-        upper_first(&norm(token, ctx.preserve))
+        norm_upper_first(token, ctx.preserve)
     })
 }
 
@@ -591,20 +621,23 @@ fn title(ctx: &Ctx) -> String {
                 return lowered;
             }
         }
-        upper_first(&norm(token, ctx.preserve))
+        norm_upper_first(token, ctx.preserve)
     })
 }
 
 fn capital(ctx: &Ctx) -> String {
     join(&ctx.words, " ", |token, _, _| {
-        upper_first(&norm(token, ctx.preserve))
+        norm_upper_first(token, ctx.preserve)
     })
 }
 
 fn sentence(ctx: &Ctx) -> String {
     join(&ctx.words, " ", |token, index, _| {
-        let word = norm(token, ctx.preserve);
-        if index == 1 { upper_first(&word) } else { word }
+        if index == 1 {
+            norm_upper_first(token, ctx.preserve)
+        } else {
+            norm(token, ctx.preserve)
+        }
     })
 }
 

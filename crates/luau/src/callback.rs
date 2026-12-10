@@ -1,7 +1,5 @@
 use serde_json::Value;
 
-use crate::host::Snapshot;
-
 pub fn callback_for_event(event: &str) -> Option<&'static str> {
     match event {
         "update" | "render" | "init" => Some("update"),
@@ -39,15 +37,13 @@ pub fn callback_for_event(event: &str) -> Option<&'static str> {
     }
 }
 
-pub fn callback_args(snapshot: &Snapshot, callback: &str) -> Vec<Value> {
-    let payload = snapshot.payload();
+pub fn callback_args<'a>(payload: &'a Value, callback: &str) -> Vec<&'a Value> {
     if let Some(Value::Array(args)) = payload.get("args") {
-        return args.clone();
+        return args.iter().collect();
     }
-    if let Value::Array(args) = &payload {
-        return args.clone();
+    if let Value::Array(args) = payload {
+        return args.iter().collect();
     }
-
     let names: &[&str] = match callback {
         "onScroll" => &["axis", "steps", "starts_gesture", "startsGesture"],
         "onKey" => &["chord", "key", "pressed", "repeated", "modifiers"],
@@ -66,14 +62,14 @@ pub fn callback_args(snapshot: &Snapshot, callback: &str) -> Vec<Value> {
     let mut result = Vec::new();
     for name in names {
         if let Some(value) = payload.get(name) {
-            result.push(value.clone());
+            result.push(value);
         }
     }
     if !result.is_empty() {
         return result;
     }
     if matches!(callback, "onOpen") && payload.is_object() {
-        return vec![payload.clone()];
+        return vec![payload];
     }
     Vec::new()
 }

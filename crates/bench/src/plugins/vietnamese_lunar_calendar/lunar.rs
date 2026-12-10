@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::f64::consts::PI;
 
 const SYNODIC_MONTH: f64 = 29.530588853;
@@ -88,44 +89,75 @@ fn sun_longitude(jdn: f64) -> f64 {
     l
 }
 
-fn get_new_moon_day(k: i64, time_zone: f64) -> i64 {
-    int(new_moon(k as f64) + 0.5 + time_zone / 24.0)
+/// Batch-scoped memo for the pure calendar lookups. Converting a range of
+/// dates repeats the same new moons and month-11 starts many times over.
+#[derive(Default)]
+pub struct LunarCache {
+    new_moon_days: HashMap<(i64, u64), i64>,
+    month11: HashMap<(i64, u64), i64>,
+    leap_offsets: HashMap<(i64, u64), i64>,
+}
+
+fn get_new_moon_day(k: i64, time_zone: f64, cache: &mut LunarCache) -> i64 {
+    let key = (k, time_zone.to_bits());
+    *cache
+        .new_moon_days
+        .entry(key)
+        .or_insert_with(|| int(new_moon(k as f64) + 0.5 + time_zone / 24.0))
 }
 
 fn get_sun_longitude(day_number: i64, time_zone: f64) -> i64 {
     int(sun_longitude(day_number as f64 - 0.5 - time_zone / 24.0) / PI * 6.0)
 }
 
-fn get_lunar_month11(yy: i64, time_zone: f64) -> i64 {
+fn get_lunar_month11(yy: i64, time_zone: f64, cache: &mut LunarCache) -> i64 {
+    let key = (yy, time_zone.to_bits());
+    if let Some(value) = cache.month11.get(&key) {
+        return *value;
+    }
     let off = jd_from_date(31, 12, yy) - 2415021.0;
     let k = int(off / SYNODIC_MONTH);
-    let mut nm = get_new_moon_day(k, time_zone);
+    let mut nm = get_new_moon_day(k, time_zone, cache);
     let sun_long = get_sun_longitude(nm, time_zone);
 
     if sun_long >= 9 {
-        nm = get_new_moon_day(k - 1, time_zone);
+        nm = get_new_moon_day(k - 1, time_zone, cache);
     }
 
+    cache.month11.insert(key, nm);
     nm
 }
 
-fn get_leap_month_offset(a11: i64, time_zone: f64) -> i64 {
+fn get_leap_month_offset(
+    a11: i64,
+    time_zone: f64,
+    cache: &mut LunarCache,
+) -> i64 {
+    let key = (a11, time_zone.to_bits());
+    if let Some(value) = cache.leap_offsets.get(&key) {
+        return *value;
+    }
     let k = int(0.5 + (a11 as f64 - NEW_MOON_EPOCH) / SYNODIC_MONTH);
     let mut last = 0;
     let mut i = 1;
     let mut arc =
-        get_sun_longitude(get_new_moon_day(k + i, time_zone), time_zone);
+        get_sun_longitude(get_new_moon_day(k + i, time_zone, cache), time_zone);
 
     loop {
         last = arc;
         i += 1;
-        arc = get_sun_longitude(get_new_moon_day(k + i, time_zone), time_zone);
+        arc = get_sun_longitude(
+            get_new_moon_day(k + i, time_zone, cache),
+            time_zone,
+        );
         if arc == last || i >= 14 {
             break;
         }
     }
 
-    i - 1
+    let offset = i - 1;
+    cache.leap_offsets.insert(key, offset);
+    offset
 }
 
 pub struct Lunar {
@@ -136,24 +168,34 @@ pub struct Lunar {
 }
 
 pub fn solar_to_lunar(dd: i64, mm: i64, yy: i64, time_zone: f64) -> Lunar {
+    solar_to_lunar_cached(dd, mm, yy, time_zone, &mut LunarCache::default())
+}
+
+pub fn solar_to_lunar_cached(
+    dd: i64,
+    mm: i64,
+    yy: i64,
+    time_zone: f64,
+    cache: &mut LunarCache,
+) -> Lunar {
     let day_number = jd_from_date(dd, mm, yy);
     let k = int((day_number - NEW_MOON_EPOCH) / SYNODIC_MONTH);
 
-    let mut month_start = get_new_moon_day(k + 1, time_zone);
+    let mut month_start = get_new_moon_day(k + 1, time_zone, cache);
     if month_start as f64 > day_number {
-        month_start = get_new_moon_day(k, time_zone);
+        month_start = get_new_moon_day(k, time_zone, cache);
     }
 
-    let mut a11 = get_lunar_month11(yy, time_zone);
+    let mut a11 = get_lunar_month11(yy, time_zone, cache);
     let mut b11 = a11;
     let mut lunar_year;
 
     if a11 >= month_start {
         lunar_year = yy;
-        a11 = get_lunar_month11(yy - 1, time_zone);
+        a11 = get_lunar_month11(yy - 1, time_zone, cache);
     } else {
         lunar_year = yy + 1;
-        b11 = get_lunar_month11(yy + 1, time_zone);
+        b11 = get_lunar_month11(yy + 1, time_zone, cache);
     }
 
     let lunar_day = day_number - month_start as f64 + 1.0;
@@ -162,7 +204,7 @@ pub fn solar_to_lunar(dd: i64, mm: i64, yy: i64, time_zone: f64) -> Lunar {
     let mut lunar_month = diff + 11;
 
     if b11 - a11 > 365 {
-        let leap_month_diff = get_leap_month_offset(a11, time_zone);
+        let leap_month_diff = get_leap_month_offset(a11, time_zone, cache);
         if diff >= leap_month_diff {
             lunar_month = diff + 10;
             if diff == leap_month_diff {

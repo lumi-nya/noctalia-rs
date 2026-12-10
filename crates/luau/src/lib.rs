@@ -6,6 +6,7 @@ mod value;
 #[cfg(test)]
 mod tests;
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -80,10 +81,12 @@ impl Runtime {
         if let Some(callback) = callback_for_event(&ctx.event)
             && let Ok(function) = self.lua.globals().get::<Function>(callback)
         {
-            let args = callback_args(&self.host.snapshot, callback)
-                .iter()
-                .map(|value| from_json(&self.lua, value))
-                .collect::<mlua::Result<Vec<_>>>()?;
+            let args = self.host.snapshot.with_payload(|payload| {
+                callback_args(payload, callback)
+                    .iter()
+                    .map(|value| from_json(&self.lua, value))
+                    .collect::<mlua::Result<Vec<_>>>()
+            })?;
             self.call_labelled(&function, args, callback)?;
         }
         if ctx.event == "action"
@@ -99,13 +102,14 @@ impl Runtime {
     }
 
     fn payload_args(&self, ctx: &Context) -> mlua::Result<Vec<LuaValue>> {
-        let args = ctx
+        let empty: &[Json] = &[];
+        let slice = ctx
             .payload
             .get("args")
             .and_then(Json::as_array)
-            .cloned()
-            .unwrap_or_default();
-        args.iter()
+            .map_or(empty, Vec::as_slice);
+        slice
+            .iter()
             .map(|value| from_json_with_bytes(&self.lua, value))
             .collect()
     }
@@ -185,13 +189,53 @@ fn build_locks() -> &'static Mutex<BuildLocks> {
     reason = "the strict flag keeps strict runtimes out of the auto cache"
 )]
 fn cache_key(ctx: &Context, name: &str, source: &str, strict: bool) -> String {
+    struct Memo {
+        entry: String,
+        dir: PathBuf,
+        name: String,
+        pointer: usize,
+        len: usize,
+        strict: bool,
+        key: String,
+    }
+    thread_local! {
+        static MEMO: RefCell<Option<Memo>> = const { RefCell::new(None) };
+    }
     let pointer = source.as_ptr() as usize;
-    format!(
+    let hit = MEMO.with(|memo| {
+        let memo = memo.borrow();
+        memo.as_ref()
+            .filter(|memo| {
+                memo.entry == ctx.entry
+                    && memo.dir == ctx.data_dir
+                    && memo.name == name
+                    && memo.pointer == pointer
+                    && memo.len == source.len()
+                    && memo.strict == strict
+            })
+            .map(|memo| memo.key.clone())
+    });
+    if let Some(key) = hit {
+        return key;
+    }
+    let key = format!(
         "{}:{}:{name}:{pointer:x}:{}:{strict}",
         ctx.entry,
         ctx.data_dir.to_string_lossy(),
         source.len()
-    )
+    );
+    MEMO.with(|memo| {
+        *memo.borrow_mut() = Some(Memo {
+            entry: ctx.entry.clone(),
+            dir: ctx.data_dir.clone(),
+            name: name.to_owned(),
+            pointer,
+            len: source.len(),
+            strict,
+            key: key.clone(),
+        });
+    });
+    key
 }
 /// Compiles a Luau chunk without running it.
 ///
@@ -251,16 +295,14 @@ fn defines_host_callback(lua: &Lua) -> bool {
 }
 
 pub fn dispatch(ctx: &Context, sources: &[(&str, &str)]) -> Result<Vec<Op>> {
-    let entry = ctx.entry.clone();
-    dispatch_named(ctx, sources, &entry, false)
+    dispatch_named(ctx, sources, &ctx.entry, false)
 }
 
 pub fn dispatch_strict(
     ctx: &Context,
     sources: &[(&str, &str)],
 ) -> Result<Vec<Op>> {
-    let entry = ctx.entry.clone();
-    dispatch_named(ctx, sources, &entry, true)
+    dispatch_named(ctx, sources, &ctx.entry, true)
 }
 
 pub fn dispatch_entry(

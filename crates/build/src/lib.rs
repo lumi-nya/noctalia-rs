@@ -102,11 +102,11 @@ fn identifier(value: &str) -> String {
 fn is_excluded_name(name: &str) -> bool {
     matches!(name, "target" | ".git" | ".tmp")
 }
-
 fn watch_tree(dir: &Path) -> Result<(), BoxError> {
     if !dir.is_dir() {
         return Ok(());
     }
+    println!("cargo:rerun-if-changed={}", dir.display());
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
@@ -114,13 +114,12 @@ fn watch_tree(dir: &Path) -> Result<(), BoxError> {
             .file_name()
             .and_then(|value| value.to_str())
             .unwrap_or_default();
-        let excluded = is_excluded_name(name);
+        if is_excluded_name(name) {
+            continue;
+        }
         if entry.file_type()?.is_dir() {
-            println!("cargo:rerun-if-changed={}", dir.display());
-            if !excluded {
-                watch_tree(&path)?;
-            }
-        } else if !excluded {
+            watch_tree(&path)?;
+        } else {
             println!("cargo:rerun-if-changed={}", path.display());
         }
     }

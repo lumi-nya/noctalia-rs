@@ -534,7 +534,11 @@ fn callback_mapping_covers_host_events() {
         &[],
     );
     assert_eq!(
-        callback_args(&host.snapshot, "onClick"),
+        host.snapshot
+            .with_payload(|payload| callback_args(payload, "onClick")
+                .iter()
+                .map(|value| (*value).clone())
+                .collect::<Vec<_>>()),
         vec![json!(1), json!(2)]
     );
     host.snapshot.update(&context(Fixture {
@@ -545,7 +549,13 @@ fn callback_mapping_covers_host_events() {
         host: json!({}),
     }));
     assert_eq!(
-        callback_args(&host.snapshot, "onConfigChanged"),
+        host.snapshot.with_payload(|payload| callback_args(
+            payload,
+            "onConfigChanged"
+        )
+        .iter()
+        .map(|value| (*value).clone())
+        .collect::<Vec<_>>()),
         vec![json!("name"), json!("Rust")]
     );
     host.snapshot.update(&context(Fixture {
@@ -556,7 +566,11 @@ fn callback_mapping_covers_host_events() {
         host: json!({}),
     }));
     assert_eq!(
-        callback_args(&host.snapshot, "onQuery"),
+        host.snapshot
+            .with_payload(|payload| callback_args(payload, "onQuery")
+                .iter()
+                .map(|value| (*value).clone())
+                .collect::<Vec<_>>()),
         vec![json!("query")]
     );
 }
@@ -927,7 +941,11 @@ fn official_callbacks_have_runtime_mappings() {
         &[],
     );
     assert_eq!(
-        callback_args(&host.snapshot, "onKey"),
+        host.snapshot
+            .with_payload(|payload| callback_args(payload, "onKey")
+                .iter()
+                .map(|value| (*value).clone())
+                .collect::<Vec<_>>()),
         vec![json!("space"), json!(true), json!(true)]
     );
 
@@ -942,7 +960,13 @@ fn official_callbacks_have_runtime_mappings() {
         &[],
     );
     assert_eq!(
-        callback_args(&host.snapshot, "onAudioSpectrum"),
+        host.snapshot.with_payload(|payload| callback_args(
+            payload,
+            "onAudioSpectrum"
+        )
+        .iter()
+        .map(|value| (*value).clone())
+        .collect::<Vec<_>>()),
         vec![json!("1,2"), json!("ok")]
     );
 }

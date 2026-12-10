@@ -40,6 +40,7 @@ pub struct Spool {
     boot: String,
     request_dir: PathBuf,
     sequence: u64,
+    request_bytes: Vec<u8>,
 }
 
 impl Spool {
@@ -78,31 +79,29 @@ impl Spool {
             .and_then(Value::as_str)
             .ok_or("ready line has no spool dir")?;
 
-        Ok(Self {
-            child,
-            lines,
-            boot,
-            request_dir: PathBuf::from(request_dir),
-            sequence: 0,
-        })
-    }
-
-    pub fn request(&mut self) -> Result<()> {
-        self.sequence += 1;
-        let name = format!("{:012}.json", self.sequence);
-        let request = json!({
-            "boot": self.boot,
+        let request_bytes = serde_json::to_vec(&json!({
+            "boot": boot,
             "entry": "service",
             "event": "update",
             "payload": {},
             "config": { "message": "bench" },
             "state": {},
             "host": crate::sample_host(),
-        });
-        fs::write(
-            self.request_dir.join(&name),
-            serde_json::to_string(&request)?,
-        )?;
+        }))?;
+        Ok(Self {
+            child,
+            lines,
+            boot,
+            request_dir: PathBuf::from(request_dir),
+            sequence: 0,
+            request_bytes,
+        })
+    }
+
+    pub fn request(&mut self) -> Result<()> {
+        self.sequence += 1;
+        let name = format!("{:012}.json", self.sequence);
+        fs::write(self.request_dir.join(&name), &self.request_bytes)?;
         wait_line(&self.lines, |value| {
             value.get("control").and_then(Value::as_str) == Some("done")
                 && value.get("request").and_then(Value::as_str)

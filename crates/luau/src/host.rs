@@ -78,31 +78,22 @@ impl Snapshot {
 
     pub fn update(&self, ctx: &Context) {
         let mut data = write(&self.inner);
-        *data = SnapshotData::new(ctx);
-    }
-
-    pub fn payload(&self) -> Value {
-        read(&self.inner).payload.clone()
-    }
-
-    pub fn config(&self, key: &str) -> Value {
-        read(&self.inner)
-            .config
-            .get(key)
-            .cloned()
-            .unwrap_or(Value::Null)
-    }
-
-    pub fn state(&self, key: &str) -> Value {
-        read(&self.inner)
-            .state
-            .get(key)
-            .cloned()
-            .unwrap_or(Value::Null)
-    }
-
-    pub fn has_state(&self, key: &str) -> bool {
-        read(&self.inner).state.get(key).is_some()
+        if data.payload != ctx.payload {
+            data.payload = ctx.payload.clone();
+        }
+        if data.config != ctx.config {
+            data.config = ctx.config.clone();
+        }
+        if data.state != ctx.state {
+            data.state = ctx.state.clone();
+        }
+        if data.host != ctx.host {
+            data.host = ctx.host.clone();
+        }
+        if data.data_dir != ctx.data_dir {
+            data.data_dir = ctx.data_dir.clone();
+        }
+        data.now_ms = ctx.now_ms;
     }
 
     pub fn setting(&self, key: &str) -> Value {
@@ -114,25 +105,58 @@ impl Snapshot {
             .unwrap_or(Value::Null)
     }
 
-    pub fn color(&self, role: &str) -> Value {
-        read(&self.inner)
-            .host
-            .get("colors")
-            .and_then(|value| value.get(role))
-            .cloned()
-            .unwrap_or(Value::Null)
+    pub fn with_payload<R>(&self, f: impl FnOnce(&Value) -> R) -> R {
+        f(&read(&self.inner).payload)
     }
 
-    pub fn host_path(&self, path: &str) -> Value {
+    pub fn with_config<R>(&self, key: &str, f: impl FnOnce(&Value) -> R) -> R {
+        let data = read(&self.inner);
+        f(data.config.get(key).unwrap_or(&Value::Null))
+    }
+
+    pub fn with_state<R>(
+        &self,
+        key: &str,
+        f: impl FnOnce(Option<&Value>) -> R,
+    ) -> R {
+        let data = read(&self.inner);
+        f(data.state.get(key))
+    }
+
+    pub fn with_setting<R>(&self, key: &str, f: impl FnOnce(&Value) -> R) -> R {
+        let data = read(&self.inner);
+        let value = data
+            .host
+            .get("setting")
+            .and_then(|setting| setting.get(key))
+            .unwrap_or(&Value::Null);
+        f(value)
+    }
+
+    pub fn with_color<R>(&self, role: &str, f: impl FnOnce(&Value) -> R) -> R {
+        let data = read(&self.inner);
+        let value = data
+            .host
+            .get("colors")
+            .and_then(|colors| colors.get(role))
+            .unwrap_or(&Value::Null);
+        f(value)
+    }
+
+    pub fn with_host_path<R>(
+        &self,
+        path: &str,
+        f: impl FnOnce(&Value) -> R,
+    ) -> R {
         let data = read(&self.inner);
         let mut value = &data.host;
         for part in path.split('.') {
-            let Some(next) = value.get(part) else {
-                return Value::Null;
-            };
-            value = next;
+            match value.get(part) {
+                Some(next) => value = next,
+                None => return f(&Value::Null),
+            }
         }
-        value.clone()
+        f(value)
     }
 
     pub fn now_ms(&self) -> i64 {
@@ -210,6 +234,14 @@ fn translation_keys(sources: &[(&str, &str)]) -> Vec<String> {
 }
 
 fn build_templates(ctx: &Context, keys: &[String]) -> HashMap<String, String> {
+    let translations = ctx.translations();
+    if translations.is_null()
+        || translations
+            .as_object()
+            .is_some_and(serde_json::Map::is_empty)
+    {
+        return HashMap::new();
+    }
     let mut templates = HashMap::new();
     for key in keys {
         let template = ctx.tr(key, &[]);

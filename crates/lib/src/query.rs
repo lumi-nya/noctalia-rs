@@ -2,7 +2,7 @@ use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Returns the response file for one native host query.
 #[must_use]
@@ -13,16 +13,34 @@ pub fn query_path(data_dir: &Path, id: &str) -> PathBuf {
         .join(format!("{id}.json"))
 }
 
+fn try_parse(path: &Path) -> Option<Value> {
+    let text = fs::read_to_string(path).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+fn file_sig(path: &Path) -> Option<(u64, Option<SystemTime>)> {
+    fs::metadata(path)
+        .ok()
+        .map(|meta| (meta.len(), meta.modified().ok()))
+}
 /// Waits for a valid response file, consuming it once parsed.
 #[must_use]
 pub fn read_response(path: &Path, timeout: Duration) -> Option<Value> {
     let now = Instant::now();
     let deadline = now.checked_add(timeout).unwrap_or(now);
     let mut polls = 0usize;
+    let mut failed_sig: Option<(u64, Option<SystemTime>)> = None;
     loop {
-        let parsed = fs::read_to_string(path)
-            .ok()
-            .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+        let sig = file_sig(path);
+        let parsed = if sig == failed_sig {
+            None
+        } else {
+            // Record only the pre-parse signature. If the writer finishes
+            // during the read, the next poll sees a new signature and
+            // reparses instead of skipping a complete response.
+            failed_sig = sig;
+            try_parse(path)
+        };
         if let Some(value) = parsed {
             let _ = fs::remove_file(path);
             return Some(value);

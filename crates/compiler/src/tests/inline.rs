@@ -30,7 +30,7 @@ pub fn handle(ctx: &Context) -> Result<Vec<Op>> {
         &compiled.source,
         &["barWidget.setText(", "noctalia.getConfig(\"message\")"],
     );
-    assert!(compiled.source.contains("== nil then"));
+    assert!(compiled.source.contains("or \"\""));
     assert!(!compiled.source.contains("widget::handle"));
     assert!(compiled.source.contains("do\n"));
 }
