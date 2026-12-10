@@ -1,25 +1,9 @@
 //! Strict-mode rejection of helper-era APIs.
 
-use crate::{EntryKind, StrictOptions, compile};
+use crate::EntryKind;
+use crate::compile;
 
-use super::{native_options, strict_options};
-
-fn strict_source(source: &str) -> Result<String, String> {
-    compile(
-        source,
-        &strict_options(
-            "handler",
-            EntryKind::Widget,
-            StrictOptions {
-                config: "local CONFIG = {}\n",
-                translations: "local LANGUAGES = {}\nlocal TRANSLATIONS = {}\n",
-                assets: &[],
-            },
-        ),
-    )
-    .map(|compiled| compiled.source)
-    .map_err(|error| error.render("widget.rs"))
-}
+use super::{compile_source_strict, native_options};
 
 #[test]
 fn strict_rejects_compat_imports_with_a_source_position() {
@@ -30,7 +14,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log("ok")])
 }
 "#;
-    let error = strict_source(source).expect_err("compat import");
+    let error = compile_source_strict(source).expect_err("compat import");
     assert!(error.contains("widget.rs:1:"), "{error}");
     assert!(error.contains("noctalia_rs::compat"), "{error}");
 
@@ -45,7 +29,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     Ok(ctx.take_pending_ops())
 }
 "#;
-    let error = strict_source(source).expect_err("compat method");
+    let error = compile_source_strict(source).expect_err("compat method");
     assert!(error.contains("take_pending_ops"), "{error}");
     assert!(error.contains("widget.rs:"), "{error}");
 }
@@ -59,7 +43,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     Ok(Vec::new())
 }
 "#;
-    let error = strict_source(source).expect_err("yield");
+    let error = compile_source_strict(source).expect_err("yield");
     assert!(error.contains("yield_now"), "{error}");
     assert!(error.contains("helper runtime"), "{error}");
     assert!(error.contains("widget.rs:"), "{error}");
@@ -74,7 +58,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     Ok(Vec::new())
 }
 "#;
-    let error = strict_source(source).expect_err("raw pointer");
+    let error = compile_source_strict(source).expect_err("raw pointer");
     assert!(error.contains("raw pointer"), "{error}");
     assert!(error.contains("widget.rs:"), "{error}");
 }
@@ -91,7 +75,8 @@ fn strict_rejects_compat_aliases_and_old_module_paths() {
         "use std::thread as t;\nuse noctalia_rs::{Context, Op, Result};\nfn handler(_ctx: &Context) -> Result<Vec<Op>> { t::yield_now(); Ok(vec![Op::log(\"ok\")]) }\n",
     ];
     for case in cases {
-        let error = strict_source(case).expect_err("compat alias or old path");
+        let error =
+            compile_source_strict(case).expect_err("compat alias or old path");
         assert!(error.contains("helper runtime"), "{case}\n{error}");
     }
 }
@@ -109,7 +94,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(value.to_string())])
 }
 "#;
-    let output = strict_source(source).expect("local helper");
+    let output = compile_source_strict(source).expect("local helper");
     assert!(output.contains("noctalia.log"), "{output}");
 }
 
@@ -123,7 +108,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log("ok")])
 }
 "#;
-    let error = strict_source(source).expect_err("grouped alias");
+    let error = compile_source_strict(source).expect_err("grouped alias");
     assert!(error.contains("helper runtime"), "{error}");
 }
 
@@ -144,7 +129,7 @@ mod tests {
     }
 }
 "#;
-    let output = strict_source(source).expect("test-only import");
+    let output = compile_source_strict(source).expect("test-only import");
     assert!(output.contains("noctalia.log"), "{output}");
 }
 
@@ -165,7 +150,7 @@ mod tests {
     }
 }
 "#;
-    let output = strict_source(source).expect("nested cfg(test)");
+    let output = compile_source_strict(source).expect("nested cfg(test)");
     assert!(output.contains("noctalia.log"), "{output}");
 }
 
@@ -188,6 +173,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(Counter { value: 1 }.value.to_string())])
 }
 "#;
-    let output = strict_source(source).expect("cfg(test) impl method");
+    let output = compile_source_strict(source).expect("cfg(test) impl method");
     assert!(output.contains("noctalia.log"), "{output}");
 }

@@ -1,6 +1,6 @@
-use crate::{EntryKind, StrictOptions, compile};
+use crate::{EntryKind, compile};
 
-use super::{options, source, strict_options};
+use super::{default_strict, options, source, strict_options};
 
 const HANDLER: &str = r#"
 fn handler(ctx: &Context) -> Result<Vec<Op>> {
@@ -22,17 +22,8 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 "#;
 
 fn compile_mode(handler: &str, strict: bool) -> Result<String, String> {
-    let assets: Vec<(&str, u32)> = Vec::new();
     let options = if strict {
-        strict_options(
-            "handler",
-            EntryKind::Service,
-            StrictOptions {
-                config: "local CONFIG = {}\n",
-                translations: "local LANGUAGES = {}\nlocal TRANSLATIONS = {}\n",
-                assets: &assets,
-            },
-        )
+        strict_options("handler", EntryKind::Service, default_strict(&[]))
     } else {
         options("handler", EntryKind::Service)
     };

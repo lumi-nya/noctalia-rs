@@ -497,181 +497,79 @@ pub struct Callback {
     pub payload: &'static str,
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one row carries the full callback descriptor"
+)]
+const fn cb(
+    event: &'static str,
+    function: &'static str,
+    params: &'static str,
+    payload: &'static str,
+) -> Callback {
+    Callback {
+        event,
+        function,
+        params,
+        payload,
+    }
+}
+
 pub const CALLBACKS: &[Callback] = &[
-    Callback {
-        event: "click",
-        function: "onClick",
-        params: "",
-        payload: "",
-    },
-    Callback {
-        event: "right_click",
-        function: "onRightClick",
-        params: "",
-        payload: "",
-    },
-    Callback {
-        event: "middle_click",
-        function: "onMiddleClick",
-        params: "",
-        payload: "",
-    },
-    Callback {
-        event: "double_click",
-        function: "onDoubleClick",
-        params: "",
-        payload: "",
-    },
-    Callback {
-        event: "scroll",
-        function: "onScroll",
-        params: "axis, steps, startsGesture",
-        payload: "{ axis = axis, steps = steps, starts_gesture = startsGesture }",
-    },
-    Callback {
-        event: "hover",
-        function: "onHover",
-        params: "hovered",
-        payload: "{ hovered = hovered }",
-    },
-    Callback {
-        event: "key",
-        function: "onKey",
-        params: "chord, pressed, repeated",
-        payload: "{ chord = chord, pressed = pressed, repeated = repeated }",
-    },
-    Callback {
-        event: "ipc",
-        function: "onIpc",
-        params: "event, payload",
-        payload: "{ event = event, payload = payload }",
-    },
-    Callback {
-        event: "config_changed",
-        function: "onConfigChanged",
-        params: "",
-        payload: "",
-    },
-    Callback {
-        event: "outputs_changed",
-        function: "onOutputsChanged",
-        params: "",
-        payload: "",
-    },
-    Callback {
-        event: "enable",
-        function: "onEnable",
-        params: "",
-        payload: "",
-    },
-    Callback {
-        event: "disable",
-        function: "onDisable",
-        params: "",
-        payload: "",
-    },
-    Callback {
-        event: "exit",
-        function: "onExit",
-        params: "signal, reason",
-        payload: "{ signal = signal, reason = reason }",
-    },
-    Callback {
-        event: "audio_spectrum",
-        function: "onAudioSpectrum",
-        params: "valuesCsv, stateCsv",
-        payload: "{ values_csv = valuesCsv, state_csv = stateCsv }",
-    },
-    Callback {
-        event: "suspend",
-        function: "onSuspend",
-        params: "",
-        payload: "",
-    },
-    Callback {
-        event: "resume",
-        function: "onResume",
-        params: "",
-        payload: "",
-    },
-    Callback {
-        event: "refresh",
-        function: "onRefresh",
-        params: "",
-        payload: "",
-    },
-    Callback {
-        event: "open",
-        function: "onOpen",
-        params: "context",
-        payload: "{ context = context }",
-    },
-    Callback {
-        event: "close",
-        function: "onClose",
-        params: "",
-        payload: "",
-    },
-    Callback {
-        event: "close_clicked",
-        function: "onCloseClicked",
-        params: "",
-        payload: "",
-    },
-    Callback {
-        event: "refresh_clicked",
-        function: "onRefreshClicked",
-        params: "",
-        payload: "",
-    },
-    Callback {
-        event: "settings_clicked",
-        function: "onSettingsClicked",
-        params: "",
-        payload: "",
-    },
-    Callback {
-        event: "open_settings",
-        function: "onOpenSettings",
-        params: "",
-        payload: "",
-    },
-    Callback {
-        event: "close_panel",
-        function: "onClosePanel",
-        params: "",
-        payload: "",
-    },
-    Callback {
-        event: "frame",
-        function: "onFrameTick",
-        params: "delta",
-        payload: "{ delta = delta }",
-    },
-    Callback {
-        event: "query",
-        function: "onQuery",
-        params: "text",
-        payload: "",
-    },
-    Callback {
-        event: "activate",
-        function: "onActivate",
-        params: "id",
-        payload: "{ id = id }",
-    },
-    Callback {
-        event: "search",
-        function: "onSearch",
-        params: "text",
-        payload: "{ text = text }",
-    },
-    Callback {
-        event: "search_change",
-        function: "onSearchChange",
-        params: "text",
-        payload: "{ text = text }",
-    },
+    cb("click", "onClick", "", ""),
+    cb("right_click", "onRightClick", "", ""),
+    cb("middle_click", "onMiddleClick", "", ""),
+    cb("double_click", "onDoubleClick", "", ""),
+    cb(
+        "scroll",
+        "onScroll",
+        "axis, steps, startsGesture",
+        "{ axis = axis, steps = steps, starts_gesture = startsGesture }",
+    ),
+    cb("hover", "onHover", "hovered", "{ hovered = hovered }"),
+    cb(
+        "key",
+        "onKey",
+        "chord, pressed, repeated",
+        "{ chord = chord, pressed = pressed, repeated = repeated }",
+    ),
+    cb(
+        "ipc",
+        "onIpc",
+        "event, payload",
+        "{ event = event, payload = payload }",
+    ),
+    cb("config_changed", "onConfigChanged", "", ""),
+    cb("outputs_changed", "onOutputsChanged", "", ""),
+    cb("enable", "onEnable", "", ""),
+    cb("disable", "onDisable", "", ""),
+    cb(
+        "exit",
+        "onExit",
+        "signal, reason",
+        "{ signal = signal, reason = reason }",
+    ),
+    cb(
+        "audio_spectrum",
+        "onAudioSpectrum",
+        "valuesCsv, stateCsv",
+        "{ values_csv = valuesCsv, state_csv = stateCsv }",
+    ),
+    cb("suspend", "onSuspend", "", ""),
+    cb("resume", "onResume", "", ""),
+    cb("refresh", "onRefresh", "", ""),
+    cb("open", "onOpen", "context", "{ context = context }"),
+    cb("close", "onClose", "", ""),
+    cb("close_clicked", "onCloseClicked", "", ""),
+    cb("refresh_clicked", "onRefreshClicked", "", ""),
+    cb("settings_clicked", "onSettingsClicked", "", ""),
+    cb("open_settings", "onOpenSettings", "", ""),
+    cb("close_panel", "onClosePanel", "", ""),
+    cb("frame", "onFrameTick", "delta", "{ delta = delta }"),
+    cb("query", "onQuery", "text", ""),
+    cb("activate", "onActivate", "id", "{ id = id }"),
+    cb("search", "onSearch", "text", "{ text = text }"),
+    cb("search_change", "onSearchChange", "text", "{ text = text }"),
 ];
 
 fn write_callbacks(out: &mut String) {

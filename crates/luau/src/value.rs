@@ -143,10 +143,6 @@ pub fn string_arg(lua: &Lua, args: &[LuaValue], index: usize) -> String {
         .map_or_else(String::new, |value| display(lua, value.clone()))
 }
 
-pub fn as_string(lua: &Lua, value: LuaValue) -> String {
-    display(lua, value)
-}
-
 fn table_marker(table: &Table) -> LuaResult<Option<JsonValue>> {
     for (key, field) in
         [("__call", "__call"), ("__host_callback", "__host_callback")]
@@ -161,12 +157,7 @@ fn table_marker(table: &Table) -> LuaResult<Option<JsonValue>> {
     Ok(None)
 }
 
-/// The field a table's metatable carries to say the table is a JSON array.
-///
-/// An empty table is the one container shape Luau cannot tell from the other,
-/// so generated code and `json.decode` tag arrays with this marker and
-/// `to_json` honors it.
-pub const ARRAY_MARKER: &str = "__noctalia_array";
+pub use noctalia_rs::ARRAY_MARKER;
 
 pub fn array_marker(lua: &Lua) -> LuaResult<Table> {
     if let Ok(table) = lua.named_registry_value::<Table>(ARRAY_MARKER) {

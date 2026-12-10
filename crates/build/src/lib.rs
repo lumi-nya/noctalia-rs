@@ -204,15 +204,6 @@ pub fn generate_to(manifest: &Path, out_dir: &Path) -> Result<(), BoxError> {
     Ok(())
 }
 
-#[cfg(test)]
-fn generate_with(
-    manifest: &Path,
-    out_dir: &Path,
-    env_override: Option<&str>,
-) -> Result<Vec<String>, BoxError> {
-    generate_with_report(manifest, out_dir, env_override, false)
-}
-
 fn generate_with_report(
     manifest: &Path,
     out_dir: &Path,
@@ -2090,7 +2081,12 @@ mod tests {
             fs::Permissions::from_mode(0o755),
         )?;
 
-        generate_with(&dir.join("noctalia.toml"), &dir, Some("strict"))?;
+        generate_with_report(
+            &dir.join("noctalia.toml"),
+            &dir,
+            Some("strict"),
+            false,
+        )?;
         let generated = fs::read_to_string(dir.join("generated.rs"))?;
         fs::remove_dir_all(&dir)?;
 
@@ -2219,7 +2215,7 @@ mod tests {
         )?;
         fs::write(dir.join("src/handler.rs"), COMPILED_HANDLER)?;
 
-        generate_with(&dir.join("noctalia.toml"), &dir, None)?;
+        generate_with_report(&dir.join("noctalia.toml"), &dir, None, false)?;
         let generated = fs::read_to_string(dir.join("generated.rs"))?;
         let script = fs::read_to_string(dir.join("luau/widget.luau"))?;
         fs::remove_dir_all(&dir)?;
@@ -2248,7 +2244,8 @@ mod tests {
             "use noctalia_rs::{Context, Op, Result};\n\nfn handler(ctx: &Context) -> Result<Vec<Op>> {\n    Ok(vec![Op::Nope])\n}\n",
         )?;
 
-        let result = generate_with(&dir.join("noctalia.toml"), &dir, None);
+        let result =
+            generate_with_report(&dir.join("noctalia.toml"), &dir, None, false);
         fs::remove_dir_all(&dir)?;
 
         let message = result.expect_err("compile error").to_string();
@@ -2320,7 +2317,7 @@ mod tests {
             COMPILED_HANDLER,
         )?;
         fs::write(dir.join("widget.luau"), "return {}\n")?;
-        let result = generate_with(&manifest, &dir, None);
+        let result = generate_with_report(&manifest, &dir, None, false);
         let generated = fs::read_to_string(dir.join("luau/widget.luau")).ok();
         fs::remove_dir_all(&dir)?;
 
@@ -2363,7 +2360,7 @@ mod tests {
         )?;
         generate_with_report(&manifest, &dir, None, true)?;
         let written = dir.join("noctalia-boundary-report.json").exists();
-        generate_with(&manifest, &dir, None)?;
+        generate_with_report(&manifest, &dir, None, false)?;
         let cleared = dir.join("noctalia-boundary-report.json").exists();
         fs::remove_dir_all(&dir)?;
 
@@ -2400,7 +2397,7 @@ mod tests {
             DISCOVERED_MANIFEST,
             COMPILED_HANDLER,
         )?;
-        generate_with(&manifest, &dir, None)?;
+        generate_with_report(&manifest, &dir, None, false)?;
         let exists = dir.join("noctalia-boundary-report.json").exists();
         fs::remove_dir_all(&dir)?;
         assert!(!exists);
@@ -2419,7 +2416,7 @@ mod tests {
             DERIVED_CONFIG_WITHOUT_SETTING,
         )?;
         fs::write(dir.join("widget.luau"), "function render() end\n")?;
-        let warnings = generate_with(&manifest, &dir, None)?;
+        let warnings = generate_with_report(&manifest, &dir, None, false)?;
         let generated = dir.join("generated.rs").exists();
         fs::remove_dir_all(&dir)?;
 
@@ -2436,7 +2433,7 @@ mod tests {
             DISCOVERED_MANIFEST,
             DERIVED_CONFIG_WITHOUT_SETTING,
         )?;
-        let result = generate_with(&manifest, &dir, None);
+        let result = generate_with_report(&manifest, &dir, None, false);
         fs::remove_dir_all(&dir)?;
 
         let message = result.expect_err("undeclared config key").to_string();
@@ -2514,7 +2511,7 @@ mod tests {
             format!("compile = \"strict\"\n{DISCOVERED_MANIFEST}");
         let (manifest, dir) =
             compile_fixture("strict", &manifest_text, UNTRANSLATABLE_HANDLER)?;
-        let result = generate_with(&manifest, &dir, None);
+        let result = generate_with_report(&manifest, &dir, None, false);
         let generated = dir.join("generated.rs").exists();
         fs::remove_dir_all(&dir)?;
 
@@ -2532,7 +2529,7 @@ mod tests {
         let manifest = "id = \"me/test\"\nname = \"Test\"\ncompile = \"strict\"\n\n[[service]]\nid = \"service\"\nentry = \"service.luau\"\n";
         let (manifest, dir) =
             compile_fixture("strict-no-handler", manifest, COMPILED_HANDLER)?;
-        let result = generate_with(&manifest, &dir, None);
+        let result = generate_with_report(&manifest, &dir, None, false);
         fs::remove_dir_all(&dir)?;
 
         let message = result.expect_err("strict error").to_string();
@@ -2564,7 +2561,8 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 "#;
         let (manifest, dir) =
             compile_fixture("strict-derived-config", manifest, source)?;
-        let _warnings = generate_with(&manifest, &dir, Some("strict"))?;
+        let _warnings =
+            generate_with_report(&manifest, &dir, Some("strict"), false)?;
         let script = fs::read_to_string(dir.join("luau/widget.luau"))?;
         fs::remove_dir_all(&dir)?;
 
@@ -2602,7 +2600,8 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
             format!("compile = \"strict\"\n{DISCOVERED_MANIFEST}");
         let (manifest, dir) =
             compile_fixture("env-off", &manifest_text, UNTRANSLATABLE_HANDLER)?;
-        let warnings = generate_with(&manifest, &dir, Some("off"))?;
+        let warnings =
+            generate_with_report(&manifest, &dir, Some("off"), false)?;
         let generated = fs::read_to_string(dir.join("generated.rs"))?;
         fs::remove_dir_all(&dir)?;
 
@@ -2670,12 +2669,13 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
             format!("compile = \"fast\"\n{DISCOVERED_MANIFEST}");
         let (manifest, dir) =
             compile_fixture("bad-mode", &manifest_text, COMPILED_HANDLER)?;
-        let manifest_error = generate_with(&manifest, &dir, None)
+        let manifest_error = generate_with_report(&manifest, &dir, None, false)
             .expect_err("invalid manifest mode")
             .to_string();
-        let env_error = generate_with(&manifest, &dir, Some("fast"))
-            .expect_err("invalid env mode")
-            .to_string();
+        let env_error =
+            generate_with_report(&manifest, &dir, Some("fast"), false)
+                .expect_err("invalid env mode")
+                .to_string();
         fs::remove_dir_all(&dir)?;
 
         assert!(
@@ -2787,7 +2787,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
         let manifest = format!("compile = \"strict\"\n{DISCOVERED_MANIFEST}");
         let (manifest, dir) =
             compile_fixture("native-strict", &manifest, NATIVE_RESULT_SOURCE)?;
-        let result = generate_with(&manifest, &dir, None);
+        let result = generate_with_report(&manifest, &dir, None, false);
         let native_exists = dir.join("native.rs").exists();
         fs::remove_dir_all(&dir)?;
 
@@ -2804,7 +2804,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
             DISCOVERED_MANIFEST,
             LUAU_NATIVE_SOURCE,
         )?;
-        let result = generate_with(&manifest, &dir, None);
+        let result = generate_with_report(&manifest, &dir, None, false);
         let native_exists = dir.join("native.rs").exists();
         fs::remove_dir_all(&dir)?;
 
@@ -2824,7 +2824,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
             COMPILED_HANDLER,
         )?;
         fs::write(dir.join("native.rs"), "stale")?;
-        let warnings = generate_with(&manifest, &dir, None)?;
+        let warnings = generate_with_report(&manifest, &dir, None, false)?;
         let generated = fs::read_to_string(dir.join("generated.rs"))?;
         let native_exists = dir.join("native.rs").exists();
         fs::remove_dir_all(&dir)?;
@@ -2844,7 +2844,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
             DISCOVERED_MANIFEST,
             PLAIN_NATIVE_SOURCE,
         )?;
-        let warnings = generate_with(&manifest, &dir, None)?;
+        let warnings = generate_with_report(&manifest, &dir, None, false)?;
         let native = fs::read_to_string(dir.join("native.rs"))?;
         fs::remove_dir_all(&dir)?;
 
@@ -2865,7 +2865,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
             NATIVE_CONTEXT_MANIFEST,
             NATIVE_CONTEXT_SOURCE,
         )?;
-        let warnings = generate_with(&manifest, &dir, None)?;
+        let warnings = generate_with_report(&manifest, &dir, None, false)?;
         let native = fs::read_to_string(dir.join("native.rs"))?;
         let script = fs::read_to_string(dir.join("luau/widget.luau"))?;
         fs::remove_dir_all(&dir)?;
@@ -2929,7 +2929,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
             DISCOVERED_MANIFEST,
             NATIVE_PATH_SOURCE,
         )?;
-        let _warnings = generate_with(&manifest, &dir, None)?;
+        let _warnings = generate_with_report(&manifest, &dir, None, false)?;
         let native = fs::read_to_string(dir.join("native.rs"))?;
         fs::remove_dir_all(&dir)?;
 
@@ -2953,7 +2953,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
             NATIVE_ENTRY_SETTINGS_MANIFEST,
             NATIVE_ENTRY_SETTINGS_SOURCE,
         )?;
-        let _warnings = generate_with(&manifest, &dir, None)?;
+        let _warnings = generate_with_report(&manifest, &dir, None, false)?;
         let script = fs::read_to_string(dir.join("luau/widget.luau"))?;
         fs::remove_dir_all(&dir)?;
 

@@ -561,7 +561,7 @@ impl<'a> Emitter<'a> {
                 let cursor = self.temp();
                 self.line(&format!("local {meta} = getmetatable({receiver})"));
                 self.line(&format!(
-                    "local {cursor} = ((type({meta}) == \"table\" and {meta}.{CURSOR_MARKER} ~= nil and {meta}.{CURSOR_MARKER}) or (type({meta}) == \"table\" and {meta}.__noctalia_array and 0) or {receiver}.__next or 0) + 1"
+                    "local {cursor} = ((type({meta}) == \"table\" and {meta}.{CURSOR_MARKER} ~= nil and {meta}.{CURSOR_MARKER}) or (type({meta}) == \"table\" and {meta}.{ARRAY_MARKER} and 0) or {receiver}.__next or 0) + 1"
                 ));
                 self.line(&format!("local {value} = {receiver}[{cursor}]"));
                 self.line(&format!("if {value} ~= nil then"));

@@ -2493,7 +2493,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 "#;
     let source = compiled_source("review_round6", handler, EntryKind::Service);
     let ctx = context("review_round6", "render", json!({}), json!({}));
-    eprintln!("SOURCE6:\n{source}");
     let luau = ops("review_round6", &source, &ctx);
     let native = duplicated(vec![Op::log("0.5 3 4".to_owned())]);
     assert_eq!(luau, native);

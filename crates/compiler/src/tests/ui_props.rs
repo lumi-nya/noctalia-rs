@@ -1,23 +1,7 @@
-use crate::{EntryKind, StrictOptions, compile};
+use crate::EntryKind;
+use crate::compile;
 
-use super::{options, source, strict_options};
-
-fn compile_strict(handler: &str) -> Result<String, String> {
-    compile(
-        &source(handler),
-        &strict_options(
-            "handler",
-            EntryKind::Widget,
-            StrictOptions {
-                config: "local CONFIG = {}\n",
-                translations: "local LANGUAGES = {}\nlocal TRANSLATIONS = {}\n",
-                assets: &[],
-            },
-        ),
-    )
-    .map(|compiled| compiled.source)
-    .map_err(|error| error.render("widget.rs"))
-}
+use super::{compile_strict, options, source};
 
 const RENDER_WITH_ACTIONS: &str = r#"
 use noctalia_rs::{Action, Callback, Props};

@@ -1,23 +1,9 @@
-use crate::{EntryKind, Module, Options, StrictOptions, compile};
+use crate::{EntryKind, Module, Options, compile};
 
-use super::{module_options, native_options, source, strict_options};
-
-fn strict_compile(handler: &str) -> Result<String, String> {
-    compile(
-        &source(handler),
-        &strict_options(
-            "handler",
-            EntryKind::Widget,
-            StrictOptions {
-                config: "local CONFIG = {}\n",
-                translations: "local LANGUAGES = {}\nlocal TRANSLATIONS = {}\n",
-                assets: &[],
-            },
-        ),
-    )
-    .map(|compiled| compiled.source)
-    .map_err(|error| error.render("widget.rs"))
-}
+use super::{
+    compile_strict, default_strict, module_options, native_options, source,
+    strict_options,
+};
 
 #[test]
 fn strict_rejects_a_thread_effect_at_its_source_position() {
@@ -27,7 +13,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     Ok(Vec::new())
 }
 "#;
-    let error = strict_compile(handler).expect_err("thread effect");
+    let error = compile_strict(handler).expect_err("thread effect");
     assert!(error.starts_with("widget.rs:6:5:"), "{error}");
     assert!(
         error.contains("effect `std::thread::spawn` has no API 57 mapping"),
@@ -43,7 +29,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     Ok(Vec::new())
 }
 "#;
-    let error = strict_compile(handler).expect_err("ffi effect");
+    let error = compile_strict(handler).expect_err("ffi effect");
     assert!(error.starts_with("widget.rs:6:5:"), "{error}");
     assert!(error.contains("FFI calls have no API 57 member"), "{error}");
 }
@@ -96,7 +82,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(text)])
 }
 "#;
-    let strict = strict_compile(handler).expect("strict maps readFile");
+    let strict = compile_strict(handler).expect("strict maps readFile");
     assert!(strict.contains("noctalia.readFile(\"x\")"), "{strict}");
 
     let auto = compile(
@@ -134,11 +120,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
         module: "main",
         modules: &modules,
         native: crate::NativeMode::Deny,
-        strict: Some(StrictOptions {
-            config: "local CONFIG = {}\n",
-            translations: "local LANGUAGES = {}\nlocal TRANSLATIONS = {}\n",
-            assets: &[],
-        }),
+        strict: Some(default_strict(&[])),
     };
     let error = compile(&source(handler), &options)
         .expect_err("effect in another module");
@@ -203,7 +185,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(text)])
 }
 "#;
-    let error = strict_compile(handler).expect_err("pretty printer");
+    let error = compile_strict(handler).expect_err("pretty printer");
     assert!(
         error.contains("API 57 has no pretty JSON encoder"),
         "{error}"
@@ -220,19 +202,11 @@ fn strict_emit_and_typed_ir_agree_on_mapped_and_native_effects() {
         let handler = format!(
             "fn handler(_ctx: &Context) -> Result<Vec<Op>> {{ let _ = {call}; Ok(Vec::new()) }}"
         );
-        strict_compile(&handler)
+        compile_strict(&handler)
             .unwrap_or_else(|error| panic!("{call}: {error}"));
         let program = crate::ir::lower_strict(
             &source(&handler),
-            &strict_options(
-                "handler",
-                EntryKind::Widget,
-                StrictOptions {
-                    config: "local CONFIG = {}\n",
-                    translations: "local LANGUAGES = {}\nlocal TRANSLATIONS = {}\n",
-                    assets: &[],
-                },
-            ),
+            &strict_options("handler", EntryKind::Widget, default_strict(&[])),
         )
         .unwrap_or_else(|error| panic!("{call}: {error}"));
         assert!(
@@ -246,7 +220,7 @@ fn strict_emit_and_typed_ir_agree_on_mapped_and_native_effects() {
 
     let handler = "fn handler(_ctx: &Context) -> Result<Vec<Op>> { let _ = std::fs::read_link(\"x\"); Ok(Vec::new()) }";
     assert!(
-        strict_compile(handler).is_err(),
+        compile_strict(handler).is_err(),
         "emitter rejects read_link"
     );
     assert!(
@@ -267,7 +241,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     Ok(Vec::new())
 }
 "#;
-    let error = strict_compile(handler).expect_err("unmapped file effect");
+    let error = compile_strict(handler).expect_err("unmapped file effect");
     assert!(
         error.contains("effect `std::fs::read_link` has no API 57 mapping"),
         "{error}"
@@ -289,7 +263,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(text)])
 }
 "#;
-    strict_compile(handler)
+    compile_strict(handler)
         .expect("the local closure shadows the crate function");
 }
 
@@ -302,7 +276,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     Ok(Vec::new())
 }
 "#;
-    let error = strict_compile(handler).expect_err("parts is not supported");
+    let error = compile_strict(handler).expect_err("parts is not supported");
     assert!(
         !error.contains("Context::Parts"),
         "a user method was mistaken for Context::Parts: {error}"
@@ -348,7 +322,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     Ok(Vec::new())
 }
 "#;
-    let error = strict_compile(handler).expect_err("sleep is not supported");
+    let error = compile_strict(handler).expect_err("sleep is not supported");
     assert!(
         !error.contains("thread scheduling"),
         "a user method was mistaken for thread scheduling: {error}"
@@ -395,6 +369,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 "#;
     let error =
-        strict_compile(handler).expect_err("earlier call keeps its effect");
+        compile_strict(handler).expect_err("earlier call keeps its effect");
     assert!(error.contains("effect `std::thread::sleep`"), "{error}");
 }

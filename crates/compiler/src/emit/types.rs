@@ -70,29 +70,15 @@ impl Ty {
 
     pub(crate) const fn opt(base: Base) -> Self {
         Self {
-            base,
             optional: true,
-            result: false,
-            null: false,
-            absent: false,
-            element: None,
-            bytes: false,
-            element_bytes: 0,
-            empty: false,
+            ..Self::new(base)
         }
     }
 
     pub(crate) const fn result(base: Base) -> Self {
         Self {
-            base,
-            optional: false,
             result: true,
-            null: false,
-            absent: false,
-            element: None,
-            bytes: false,
-            element_bytes: 0,
-            empty: false,
+            ..Self::new(base)
         }
     }
 
@@ -112,15 +98,9 @@ impl Ty {
     pub(crate) const VALUE: Self = Self::new(Base::Value);
     pub(crate) const OPT_VALUE: Self = Self::opt(Base::Value);
     pub(crate) const ABSENT: Self = Self {
-        base: Base::Value,
         optional: true,
-        result: false,
-        null: false,
         absent: true,
-        element: None,
-        bytes: false,
-        element_bytes: 0,
-        empty: false,
+        ..Self::VALUE
     };
     pub(crate) const LIST: Self = Self::new(Base::List);
     pub(crate) const OPT_LIST: Self = Self::opt(Base::List);
@@ -132,37 +112,12 @@ impl Ty {
     pub(crate) const CONTEXT: Self = Self::new(Base::Context);
     pub(crate) const VOID: Self = Self::new(Base::Void);
     pub(crate) const NULL: Self = Self {
-        base: Base::Value,
-        optional: false,
-        result: false,
         null: true,
-        absent: false,
-        element: None,
-        bytes: false,
-        element_bytes: 0,
-        empty: false,
-    };
-    pub(crate) const LIST_OF_KEYS: Self = Self {
-        base: Base::List,
-        optional: false,
-        result: false,
-        null: false,
-        absent: false,
-        element: Some(Base::Str),
-        bytes: false,
-        element_bytes: 0,
-        empty: false,
+        ..Self::VALUE
     };
     pub(crate) const STRING_LIST: Self = Self {
-        base: Base::List,
-        optional: false,
-        result: false,
-        null: false,
-        absent: false,
         element: Some(Base::Str),
-        bytes: false,
-        element_bytes: 0,
-        empty: false,
+        ..Self::LIST
     };
 
     pub(crate) const fn is_numeric(self) -> bool {

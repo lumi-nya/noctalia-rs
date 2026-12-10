@@ -47,16 +47,18 @@ fn module_options<'a>(
     modules: &'a [Module<'a>],
 ) -> Options<'a> {
     Options {
-        handler,
-        entry: "widget",
-        state_key: "hello.state",
-        kind,
-        strings: &["message", "name"],
-        settings: &["message", "name"],
-        module: "main",
         modules,
-        native: NativeMode::Deny,
-        strict: None,
+        ..options(handler, kind)
+    }
+}
+
+fn default_strict<'a>(
+    assets: &'a [(&'a str, u32)],
+) -> crate::StrictOptions<'a> {
+    crate::StrictOptions {
+        config: "local CONFIG = {}\n",
+        translations: "local LANGUAGES = {}\nlocal TRANSLATIONS = {}\n",
+        assets,
     }
 }
 
@@ -66,16 +68,8 @@ fn strict_options<'a>(
     strict: crate::StrictOptions<'a>,
 ) -> Options<'a> {
     Options {
-        handler,
-        entry: "widget",
-        state_key: "hello.state",
-        kind,
-        strings: &["message", "name"],
-        settings: &["message", "name"],
-        module: "main",
-        modules: &[],
-        native: NativeMode::Deny,
         strict: Some(strict),
+        ..options(handler, kind)
     }
 }
 
@@ -85,35 +79,16 @@ fn module_strict_options<'a>(
     modules: &'a [Module<'a>],
 ) -> Options<'a> {
     Options {
-        handler,
-        entry: "widget",
-        state_key: "hello.state",
-        kind,
-        strings: &["message", "name"],
-        settings: &["message", "name"],
-        module: "main",
         modules,
-        native: NativeMode::Deny,
-        strict: Some(crate::StrictOptions {
-            config: "local CONFIG = {}\n",
-            translations: "local LANGUAGES = {}\nlocal TRANSLATIONS = {}\n",
-            assets: &[],
-        }),
+        strict: Some(default_strict(&[])),
+        ..options(handler, kind)
     }
 }
 
 fn native_options<'a>(handler: &'a str, kind: EntryKind) -> Options<'a> {
     Options {
-        handler,
-        entry: "widget",
-        state_key: "hello.state",
-        kind,
-        strings: &["message", "name"],
-        settings: &["message", "name"],
-        module: "main",
-        modules: &[],
         native: NativeMode::Allow,
-        strict: None,
+        ..options(handler, kind)
     }
 }
 
@@ -137,15 +112,33 @@ fn native_options_with<'a>(
     modules: &'a [Module<'a>],
 ) -> Options<'a> {
     Options {
-        handler,
-        entry: "widget",
-        state_key: "hello.state",
-        kind,
-        strings: &["message", "name"],
-        settings: &["message", "name"],
-        module: "main",
         modules,
         native: NativeMode::Allow,
-        strict: None,
+        ..options(handler, kind)
     }
+}
+
+fn compile_strict(handler: &str) -> Result<String, String> {
+    compile_strict_assets(handler, &[])
+}
+
+fn compile_strict_assets(
+    handler: &str,
+    assets: &[(&str, u32)],
+) -> Result<String, String> {
+    compile(
+        &source(handler),
+        &strict_options("handler", EntryKind::Widget, default_strict(assets)),
+    )
+    .map(|compiled| compiled.source)
+    .map_err(|error| error.render("widget.rs"))
+}
+
+fn compile_source_strict(source: &str) -> Result<String, String> {
+    compile(
+        source,
+        &strict_options("handler", EntryKind::Widget, default_strict(&[])),
+    )
+    .map(|compiled| compiled.source)
+    .map_err(|error| error.render("widget.rs"))
 }

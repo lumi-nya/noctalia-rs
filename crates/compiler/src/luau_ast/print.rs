@@ -480,22 +480,5 @@ fn print_field(field: &TableField, output: &mut String) {
 }
 
 fn quote(value: &str, output: &mut String) {
-    output.push('"');
-    for character in value.chars() {
-        match character {
-            '"' => output.push_str("\\\""),
-            '\\' => output.push_str("\\\\"),
-            '\n' => output.push_str("\\n"),
-            '\r' => output.push_str("\\r"),
-            '\t' => output.push_str("\\t"),
-            other if other.is_control() => {
-                let mut buffer = [0u8; 4];
-                for byte in other.encode_utf8(&mut buffer).as_bytes() {
-                    let _ = write!(output, "\\{:03}", byte);
-                }
-            }
-            other => output.push(other),
-        }
-    }
-    output.push('"');
+    output.push_str(&crate::quote(value));
 }
