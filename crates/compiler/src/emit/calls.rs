@@ -799,6 +799,125 @@ impl<'a> Emitter<'a> {
             .resolve_method(&self.module, class, method)
             .is_some()
     }
+    /// Whether an expression builds a struct value anywhere inside it. A
+    /// struct literal has no provable field order in a Luau table, so the
+    /// pretty printer rejects it instead of sorting its keys.
+    fn contains_struct_literal(&self, expr: &Expr) -> bool {
+        match strip_reference(expr) {
+            Expr::Struct(_) => true,
+            Expr::Array(array) => array
+                .elems
+                .iter()
+                .any(|item| self.contains_struct_literal(item)),
+            Expr::Tuple(tuple) => tuple
+                .elems
+                .iter()
+                .any(|item| self.contains_struct_literal(item)),
+            Expr::Macro(mac) => {
+                macro_name(mac) == "vec"
+                    && parse_vec(mac).is_ok_and(|items| {
+                        items
+                            .iter()
+                            .any(|item| self.contains_struct_literal(item))
+                    })
+            }
+            Expr::Call(call) => call
+                .args
+                .iter()
+                .any(|item| self.contains_struct_literal(item)),
+            Expr::MethodCall(call) => {
+                self.contains_struct_literal(&call.receiver)
+                    || call
+                        .args
+                        .iter()
+                        .any(|item| self.contains_struct_literal(item))
+            }
+            Expr::Try(item) => self.contains_struct_literal(&item.expr),
+            Expr::Cast(cast) => self.contains_struct_literal(&cast.expr),
+            Expr::Paren(paren) => self.contains_struct_literal(&paren.expr),
+            Expr::Group(group) => self.contains_struct_literal(&group.expr),
+            Expr::If(run) => {
+                self.contains_struct_literal(&run.cond)
+                    || self.contains_struct_literal_in_block(&run.then_branch)
+                    || run.else_branch.as_ref().is_some_and(|(_, branch)| {
+                        self.contains_struct_literal(branch)
+                    })
+            }
+            Expr::Match(run) => {
+                self.contains_struct_literal(&run.expr)
+                    || run
+                        .arms
+                        .iter()
+                        .any(|arm| self.contains_struct_literal(&arm.body))
+            }
+            Expr::Block(block) => {
+                self.contains_struct_literal_in_block(&block.block)
+            }
+            Expr::Loop(run) => self.contains_struct_literal_in_block(&run.body),
+            Expr::While(run) => {
+                self.contains_struct_literal(&run.cond)
+                    || self.contains_struct_literal_in_block(&run.body)
+            }
+            Expr::ForLoop(run) => {
+                self.contains_struct_literal(&run.expr)
+                    || self.contains_struct_literal_in_block(&run.body)
+            }
+            Expr::Assign(assign) => {
+                self.contains_struct_literal(&assign.left)
+                    || self.contains_struct_literal(&assign.right)
+            }
+            Expr::Binary(binary) => {
+                self.contains_struct_literal(&binary.left)
+                    || self.contains_struct_literal(&binary.right)
+            }
+            Expr::Unary(unary) => self.contains_struct_literal(&unary.expr),
+            Expr::Index(index) => {
+                self.contains_struct_literal(&index.expr)
+                    || self.contains_struct_literal(&index.index)
+            }
+            Expr::Field(field) => self.contains_struct_literal(&field.base),
+            Expr::Range(range) => {
+                range
+                    .start
+                    .as_ref()
+                    .is_some_and(|start| self.contains_struct_literal(start))
+                    || range
+                        .end
+                        .as_ref()
+                        .is_some_and(|end| self.contains_struct_literal(end))
+            }
+            Expr::Repeat(repeat) => self.contains_struct_literal(&repeat.expr),
+            Expr::Return(run) => run
+                .expr
+                .as_ref()
+                .is_some_and(|value| self.contains_struct_literal(value)),
+            Expr::Break(run) => run
+                .expr
+                .as_ref()
+                .is_some_and(|value| self.contains_struct_literal(value)),
+            Expr::Let(run) => self.contains_struct_literal(&run.expr),
+            Expr::Closure(closure) => {
+                self.contains_struct_literal(&closure.body)
+            }
+            Expr::Await(run) => self.contains_struct_literal(&run.base),
+            Expr::Async(run) => {
+                self.contains_struct_literal_in_block(&run.block)
+            }
+            _ => false,
+        }
+    }
+
+    fn contains_struct_literal_in_block(&self, block: &syn::Block) -> bool {
+        block.stmts.iter().any(|stmt| match stmt {
+            Stmt::Local(local) => local
+                .init
+                .as_ref()
+                .is_some_and(|init| self.contains_struct_literal(&init.expr)),
+            Stmt::Expr(expr, _) => self.contains_struct_literal(expr),
+            Stmt::Item(_) | Stmt::Macro(_) => false,
+        })
+    }
+
     /// Lowers one allowlisted pure crate call into the strict script.
     fn pure_call(
         &mut self,
@@ -904,6 +1023,40 @@ impl<'a> Emitter<'a> {
                     crate::pure::Helper::HexDecode => {
                         let text = self.expr(args[0])?.0;
                         Ok((format!("{}({text})", helper.name()), Ty::BYTES))
+                    }
+                    crate::pure::Helper::JsonPretty => {
+                        let argument = args[0];
+                        let (value, value_ty) = self.expr(argument)?;
+                        if value_ty.result {
+                            return Err(Error::at(
+                                call.span(),
+                                format!(
+                                    "`{name}` needs a finished value, and a `Result` still carries its error branch; unwrap it first"
+                                ),
+                            ));
+                        }
+                        if self.strict()
+                            && (value_ty.base == Base::Bytes
+                                || value_ty.bytes
+                                || self.carries_bytes(argument))
+                        {
+                            return Err(Error::at(
+                                call.span(),
+                                "Bytes cannot be JSON encoded without UTF-8 validation; convert to Utf8Text first",
+                            ));
+                        }
+                        if self.contains_struct_literal(argument) {
+                            return Err(Error::at(
+                                call.span(),
+                                format!(
+                                    "`{name}` cannot pretty print a struct literal because struct field order has no Luau table order; convert to a serde_json::Value first"
+                                ),
+                            ));
+                        }
+                        Ok((
+                            format!("{}({value})", helper.name()),
+                            Ty::result(Base::Str),
+                        ))
                     }
                 }
             }

@@ -130,17 +130,47 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn strict_rejects_a_pretty_printer_without_an_api_57_member() {
+fn strict_compiles_a_pretty_printer_as_a_pure_call() {
     let handler = r#"
 fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     let text = serde_json::to_string_pretty(&json!({ "a": 1 }))?;
     Ok(vec![Op::log(text)])
 }
 "#;
-    let error = compile_strict(handler).expect_err("pretty printer");
+    let output =
+        compile_strict(handler).expect("pretty printer compiles in strict");
     assert!(
-        error.contains("API 57 has no pretty JSON encoder"),
-        "{error}"
+        output.contains("local function __pure_json_pretty_render"),
+        "{output}"
+    );
+    assert!(output.contains("__pure_json_pretty("), "{output}");
+}
+
+#[test]
+fn auto_bridges_to_string_pretty_in_a_helper_function() {
+    let handler = r#"
+fn encode() -> String {
+    serde_json::to_string_pretty(&json!({ "a": 1 })).unwrap_or_default()
+}
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let text = encode();
+    Ok(vec![Op::log(text)])
+}
+"#;
+    let compiled = compile(
+        &source(handler),
+        &native_options("handler", EntryKind::Widget),
+    )
+    .expect("auto keeps compiling");
+    assert_eq!(compiled.native.len(), 1, "{:?}", compiled.native);
+    assert_eq!(compiled.native[0].function, "encode");
+    assert!(
+        compiled.native[0]
+            .reason
+            .contains("effect `serde_json::to_string_pretty`"),
+        "{}",
+        compiled.native[0].reason
     );
 }
 

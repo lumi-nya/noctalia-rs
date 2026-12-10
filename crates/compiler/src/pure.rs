@@ -12,6 +12,7 @@ use std::collections::BTreeSet;
 pub(crate) enum Helper {
     HexEncode,
     HexDecode,
+    JsonPretty,
 }
 
 impl Helper {
@@ -19,6 +20,7 @@ impl Helper {
         match self {
             Self::HexEncode => "__pure_encode_hex",
             Self::HexDecode => "__pure_decode_hex",
+            Self::JsonPretty => "__pure_json_pretty",
         }
     }
 
@@ -58,6 +60,105 @@ impl Helper {
                 "  return table.concat(__out)\n",
                 "end\n"
             ),
+            // Layout matches serde_json pretty on a Value: sorted keys,
+            // two-space indent, empty containers inline. Scalars delegate to
+            // the host compact encoder. Struct definition order is dropped by
+            // Luau tables, so the emit arm rejects struct literals and struct
+            // values carried by variables sort like a Value. Empty tables use
+            // the array metatable marker. Sparse integer keys and holes fail
+            // closed instead of printing as nulls.
+            // Integral floats held as Luau integers print as integers,
+            // matching the host compact encoder.
+            Self::JsonPretty => concat!(
+                "local function __pure_json_pretty_render(__value, __depth)\n",
+                "  if __depth > 512 then\n",
+                "    return nil, \"value is nested too deeply to pretty print\"\n",
+                "  end\n",
+                "  local __kind = type(__value)\n",
+                "  if __kind == \"string\" or __kind == \"number\" or __kind == \"boolean\" or __kind == \"nil\" then\n",
+                "    local __text = noctalia.json.encode(__value)\n",
+                "    return __text\n",
+                "  end\n",
+                "  if __kind ~= \"table\" then\n",
+                "    return nil, \"value of type \" .. __kind .. \" cannot be pretty printed as JSON\"\n",
+                "  end\n",
+                "  local __meta = getmetatable(__value)\n",
+                "  local __marked = type(__meta) == \"table\" and __meta.__noctalia_array\n",
+                "  local __length = #__value\n",
+                "  local __count, __ints, __strings, __others = 0, 0, 0, 0\n",
+                "  for __key in pairs(__value) do\n",
+                "    __count += 1\n",
+                "    if type(__key) == \"string\" then\n",
+                "      __strings += 1\n",
+                "    elseif type(__key) == \"number\" and math.floor(__key) == __key then\n",
+                "      __ints += 1\n",
+                "    else\n",
+                "      __others += 1\n",
+                "    end\n",
+                "  end\n",
+                "  local __array = __marked or (__length > 0 and __ints == __count and __count == __length)\n",
+                "  if __array then\n",
+                "    if __count ~= __length or __strings > 0 or __others > 0 then\n",
+                "      return nil, \"array has holes or non-integer keys and cannot be pretty printed exactly\"\n",
+                "    end\n",
+                "    if __length == 0 then\n",
+                "      return \"[]\"\n",
+                "    end\n",
+                "    local __parts = {}\n",
+                "    for __i = 1, __length do\n",
+                "      if __value[__i] == nil then\n",
+                "        return nil, \"array has holes and cannot be pretty printed exactly\"\n",
+                "      end\n",
+                "      local __item, __err = __pure_json_pretty_render(__value[__i], __depth + 1)\n",
+                "      if __err then\n",
+                "        return nil, __err\n",
+                "      end\n",
+                "      __parts[#__parts + 1] = string.rep(\"  \", __depth + 1) .. __item\n",
+                "    end\n",
+                "    return \"[\\n\" .. table.concat(__parts, \",\\n\") .. \"\\n\" .. string.rep(\"  \", __depth) .. \"]\"\n",
+                "  end\n",
+                "  if __others > 0 then\n",
+                "    return nil, \"table keys must be strings or integers to pretty print as JSON\"\n",
+                "  end\n",
+                "  if __strings == 0 and __ints > 0 then\n",
+                "    return nil, \"sparse integer-keyed table cannot be pretty printed exactly\"\n",
+                "  end\n",
+                "  if __count == 0 then\n",
+                "    return \"{}\"\n",
+                "  end\n",
+                "  local __entries = {}\n",
+                "  for __key, __item in pairs(__value) do\n",
+                "    local __name = __key\n",
+                "    if type(__key) ~= \"string\" then\n",
+                "      __name = tostring(__key)\n",
+                "    end\n",
+                "    __entries[#__entries + 1] = { __name, __item }\n",
+                "  end\n",
+                "  table.sort(__entries, function(__a, __b) return __a[1] < __b[1] end)\n",
+                "  local __parts = {}\n",
+                "  local __previous = nil\n",
+                "  for _, __entry in ipairs(__entries) do\n",
+                "    if __entry[1] == __previous then\n",
+                "      return nil, \"duplicate JSON object key cannot be pretty printed exactly\"\n",
+                "    end\n",
+                "    __previous = __entry[1]\n",
+                "    local __item, __err = __pure_json_pretty_render(__entry[2], __depth + 1)\n",
+                "    if __err then\n",
+                "      return nil, __err\n",
+                "    end\n",
+                "    local __key_text = noctalia.json.encode(__entry[1])\n",
+                "    __parts[#__parts + 1] = string.rep(\"  \", __depth + 1) .. __key_text .. \": \" .. __item\n",
+                "  end\n",
+                "  return \"{\\n\" .. table.concat(__parts, \",\\n\") .. \"\\n\" .. string.rep(\"  \", __depth) .. \"}\"\n",
+                "end\n",
+                "local function __pure_json_pretty(__value)\n",
+                "  local __text, __err = __pure_json_pretty_render(__value, 0)\n",
+                "  if __err then\n",
+                "    return nil, __err\n",
+                "  end\n",
+                "  return __text, nil\n",
+                "end\n"
+            ),
         }
     }
 }
@@ -85,6 +186,13 @@ static CALLS: &[(&str, Call)] = &[
         "serde_json::to_vec",
         Call {
             lowering: Lowering::JsonEncode,
+            arity: 1,
+        },
+    ),
+    (
+        "serde_json::to_string_pretty",
+        Call {
+            lowering: Lowering::Helper(Helper::JsonPretty),
             arity: 1,
         },
     ),
@@ -162,6 +270,7 @@ mod tests {
         assert!(!allowlisted("serde_jsonish::to_vec"));
         assert!(!allowlisted("local::to_vec"));
         assert!(call("serde_json::to_vec").is_some());
-        assert!(call("serde_json::to_string_pretty").is_none());
+        assert!(call("serde_json::to_string_pretty").is_some());
+        assert_eq!(call("serde_json::to_string_pretty").unwrap().arity, 1);
     }
 }

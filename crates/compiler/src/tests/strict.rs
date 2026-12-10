@@ -1794,6 +1794,85 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
+fn strict_to_string_pretty_lowers_to_a_pure_helper() {
+    let handler = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let value = json!({ "b": [1, 2], "a": "x" });
+    let text = serde_json::to_string_pretty(&value).unwrap_or_default();
+    Ok(vec![Op::log(text)])
+}
+"#;
+    let output = compile_strict_assets(handler, &[]).expect("compile");
+    assert!(
+        output.contains("local function __pure_json_pretty_render"),
+        "{output}"
+    );
+    assert!(output.contains("__pure_json_pretty("), "{output}");
+    assert!(!output.contains("__noctalia_helper"), "{output}");
+    assert!(!output.contains("__strict_native"), "{output}");
+}
+
+#[test]
+fn strict_to_string_pretty_rejects_raw_bytes() {
+    let handler = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let text = serde_json::to_string_pretty(&Bytes::new(vec![255])).unwrap_or_default();
+    Ok(vec![Op::log(text)])
+}
+"#;
+    let error = compile_strict_assets(handler, &[]).expect_err("raw bytes");
+    assert!(error.contains("widget.rs:"), "{error}");
+    assert!(error.contains("UTF-8 validation"), "{error}");
+}
+
+#[test]
+fn strict_to_string_pretty_rejects_an_unwrapped_result() {
+    let handler = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let text = serde_json::to_string_pretty(&serde_json::from_slice::<i64>(&[49u8]))
+        .unwrap_or_default();
+    Ok(vec![Op::log(text)])
+}
+"#;
+    let error = compile_strict_assets(handler, &[]).expect_err("result value");
+    assert!(error.contains("widget.rs:"), "{error}");
+    assert!(error.contains("carries its error branch"), "{error}");
+}
+
+#[test]
+fn strict_to_string_pretty_rejects_a_struct_literal() {
+    let handler = r#"
+struct Row {
+    a: i64,
+    b: i64,
+}
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let text = serde_json::to_string_pretty(&Row { b: 2, a: 1 })?;
+    Ok(vec![Op::log(text)])
+}
+"#;
+    let error =
+        compile_strict_assets(handler, &[]).expect_err("struct literal");
+    assert!(error.contains("widget.rs:"), "{error}");
+    assert!(error.contains("struct literal"), "{error}");
+    assert!(error.contains("field order"), "{error}");
+    let blocked = r#"
+struct Row {
+    a: i64,
+    b: i64,
+}
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let text = serde_json::to_string_pretty(&{ Row { b: 2, a: 1 } })?;
+    Ok(vec![Op::log(text)])
+}
+"#;
+    let error = compile_strict_assets(blocked, &[])
+        .expect_err("blocked struct literal");
+    assert!(error.contains("struct literal"), "{error}");
+}
+#[test]
 fn strict_pure_mappings_leave_crate_functions_alone() {
     let modules = [crate::Module {
         path: "serde_json",
