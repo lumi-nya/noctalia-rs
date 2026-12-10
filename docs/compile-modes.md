@@ -91,6 +91,8 @@ bindings, nested `or` patterns and constant patterns compare directly, and a
 crate function passed as a callback value, such as `map(lua_text)`, is inlined
 at the call.
 
+In strict, a null in a `json!` object slot omits the key. A literal `null` leaves the key out at compile time. A computed value that may be null is evaluated once and inserted only when it is not nil, so a proven null and an absent `Option` leave the key out at runtime as well. A null or a missing value in a `json!` array slot still fails the build with `file:line:column`, because a Luau array has no empty slot to hold it. `auto` and `off` keep their existing behavior.
+
 `#[derive(State)]` names a typed host state table. `Counter::load(ctx)` reads
 `noctalia.state.get` and merges missing fields from the derived default table;
 `counter.save(&mut ops)` writes the whole table, and `Counter::watch(&mut ops, "changed")` registers a state watch. `#[state(default = ...)]` sets one field

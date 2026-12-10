@@ -1026,13 +1026,53 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn strict_json_containers_reject_computed_null() {
+fn strict_json_object_omits_literal_null_keys() {
+    let handler = r#"
+use serde_json::json;
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let value = json!({ "present": 1, "missing": null });
+    Ok(vec![Op::log(serde_json::to_string(&value)?)])
+}
+"#;
+    let output = compile_strict_assets(handler, &[]).expect("compile");
+    assert!(output.contains("json.encode("), "{output}");
+    assert!(output.contains("{ present = 1 }"), "{output}");
+    assert!(!output.contains("missing"), "{output}");
+}
+
+#[test]
+fn strict_json_object_omits_computed_null_and_absent_optional_keys() {
+    let handler = r#"
+use serde_json::{Value, json};
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let empty = Value::Null;
+    let maybe: Option<i64> = None;
+    let picked = if ctx.now_ms > 0 { Value::Null } else { json!(1) };
+    let value = json!({ "present": 1, "computed": empty, "picked": picked, "maybe": maybe, "missing": None });
+    Ok(vec![Op::log(serde_json::to_string(&value)?)])
+}
+"#;
+    let output = compile_strict_assets(handler, &[]).expect("compile");
+    assert!(output.contains("[\"present\"] = 1"), "{output}");
+    assert!(output.contains("[\"computed\"]"), "{output}");
+    assert!(
+        output.lines().any(
+            |line| line.contains("[\"picked\"]") && line.contains("~= nil")
+        ),
+        "{output}"
+    );
+    assert!(!output.contains("[\"missing\"]"), "{output}");
+    assert!(output.contains("[\"maybe\"]"), "{output}");
+    assert!(output.contains("~= nil then"), "{output}");
+}
+
+#[test]
+fn strict_json_arrays_reject_null_slots() {
     for handler in [
         r#"
-use serde_json::{Value, json};
+use serde_json::json;
 fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let empty = Value::Null;
-    let value = json!({ "a": empty });
+    let value = json!([null]);
     Ok(vec![Op::log(serde_json::to_string(&value)?)])
 }
 "#,
@@ -1046,7 +1086,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 "#,
     ] {
         let error =
-            compile_strict_assets(handler, &[]).expect_err("computed null");
+            compile_strict_assets(handler, &[]).expect_err("null array slot");
         assert!(error.contains("widget.rs:"), "{error}");
         assert!(error.contains("json null"), "{error}");
     }

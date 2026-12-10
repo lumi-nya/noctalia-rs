@@ -227,10 +227,15 @@ impl<'a> Emitter<'a> {
                 for (key, value) in entries {
                     let (text, ty) = self.json_node(value)?;
                     if ty.null {
-                        return Err(Error::at(
-                            value.span(),
-                            "json null inside an object is not supported; omit the key instead",
-                        ));
+                        if self.strict() && text == "nil" {
+                            continue;
+                        }
+                        if !self.strict() {
+                            return Err(Error::at(
+                                value.span(),
+                                "json null inside an object is not supported; omit the key instead",
+                            ));
+                        }
                     }
                     if self.strict() && text == "nil" && ty.absent {
                         continue;
@@ -244,7 +249,7 @@ impl<'a> Emitter<'a> {
                     slots.push((
                         key.clone(),
                         text,
-                        self.strict() && (ty.optional || ty.absent),
+                        self.strict() && (ty.optional || ty.absent || ty.null),
                     ));
                 }
                 if !slots.iter().any(|(_, _, optional)| *optional) {
