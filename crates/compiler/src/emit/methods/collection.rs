@@ -116,12 +116,7 @@ impl<'a> Emitter<'a> {
         let value = self.expr(arg(args, 0, call)?)?.0;
         let upper = match range.limits {
             syn::RangeLimits::HalfOpen(_) => "<",
-            syn::RangeLimits::Closed(_) => {
-                return Err(Error::at(
-                    call.method.span(),
-                    "inclusive ranges are not supported by the Luau compiler",
-                ));
-            }
+            syn::RangeLimits::Closed(_) => "<=",
         };
         Ok((
             format!(

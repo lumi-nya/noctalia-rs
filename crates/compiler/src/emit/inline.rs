@@ -569,6 +569,18 @@ impl<'a> Emitter<'a> {
         returns: Returns,
         check: BodyCheck,
     ) -> Result<(String, Ty), Error> {
+        if mode == Inline::Tail
+            && self.tail_return_exits
+            && matches!(
+                &helper.function.sig.output,
+                syn::ReturnType::Type(_, ty) if is_result(ty)
+            )
+        {
+            return Err(Error::at(
+                helper.function.span(),
+                "a Result value cannot be bound by a statement match; unwrap it or return it instead",
+            ));
+        }
         let nested_frame = !self.inline_stack.is_empty();
         let nested_with_writebacks = self
             .inline_stack
@@ -603,6 +615,8 @@ impl<'a> Emitter<'a> {
         self.constant_scopes.push(scope);
         let saved_target = self.tail_target.clone();
         self.tail_target = if iife { None } else { temp.clone() };
+        let saved_tail_exits = self.tail_return_exits;
+        self.tail_return_exits = false;
         let saved_value_helper = self.value_helper;
         let mut assigned = assigned_params(&helper.function.block);
         assigned.extend(self.assigned_via_calls(&helper.function.block, 0));
@@ -896,6 +910,7 @@ impl<'a> Emitter<'a> {
         self.value_helper = saved_value_helper;
         self.self_class = saved_class;
         self.tail_target = saved_target;
+        self.tail_return_exits = saved_tail_exits;
         self.constant_scopes.pop();
         self.module = saved_module;
         self.pop_scope();

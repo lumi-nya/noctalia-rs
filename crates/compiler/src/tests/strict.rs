@@ -1443,7 +1443,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn strict_rejects_a_question_mark_inside_a_value_match_in_a_helper() {
+fn strict_accepts_a_question_mark_inside_a_binding_match_in_a_helper() {
     let handler = r#"
 fn text(ctx: &Context) -> Result<String> {
     let value = match true {
@@ -1458,10 +1458,11 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(value)])
 }
 "#;
-    let error = compile_strict_assets(handler, &[])
-        .expect_err("question mark in value match");
-    assert!(error.contains("widget.rs:"), "{error}");
-    assert!(error.contains("used as a value"), "{error}");
+    let output = compile_strict_assets(handler, &[])
+        .expect("question mark in binding match");
+    assert!(output.contains("return nil,"), "{output}");
+    let parsed = crate::luau_ast::parse_script(&output, "generated.luau");
+    assert!(!parsed.opaque, "generated script did not parse:\n{output}");
 }
 
 #[test]
@@ -2615,4 +2616,234 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     let output =
         compile_strict_assets(grouped_rwlock, &[]).expect("grouped std RwLock");
     assert!(output.contains("__static_main__LOCK = 5"), "{output}");
+}
+
+#[test]
+fn strict_range_index_materialises_literal_and_method_list_receivers() {
+    let handler = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let middle = vec!["a", "b", "c", "d"][1..3].join(",");
+    let head = ["a", "b", "c"][..=1].join(",");
+    let collected = "x,y,z".split(",").collect::<Vec<&str>>()[2..].join(",");
+    let text = "abcd"[..=1].to_owned();
+    let inside = (1..=3).contains(&3);
+    Ok(vec![Op::log(format!("{middle}|{head}|{collected}|{text}|{inside}"))])
+}
+"#;
+    let output = compile_strict_assets(handler, &[]).expect("range indexes");
+    let parsed = crate::luau_ast::parse_script(&output, "generated.luau");
+    assert!(!parsed.opaque, "generated script did not parse:\n{output}");
+    assert!(
+        output.contains("string.sub(\"abcd\", 1, (1) + 1)"),
+        "{output}"
+    );
+
+    let named = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let values = vec!["a", "b"];
+    let part = values[..1].join(",");
+    Ok(vec![Op::log(part)])
+}
+"#;
+    let error =
+        compile_strict_assets(named, &[]).expect_err("named local slice");
+    assert!(error.contains("range indexes"), "{error}");
+}
+
+#[test]
+fn strict_match_escape_in_a_binding_runs_in_the_current_function() {
+    let handler = r#"
+fn pick(value: Option<i64>) -> Result<i64, String> {
+    let n = match value {
+        Some(v) => v,
+        None => return Err("missing".to_owned()),
+    };
+    Ok(n * 2)
+}
+
+fn deref(value: Option<Option<i64>>) -> Option<i64> {
+    let n = match value {
+        Some(inner) => inner?,
+        None => return None,
+    };
+    Some(n)
+}
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let mode = ctx.payload_str("mode").unwrap_or_default();
+    let mut out = "unset".to_owned();
+    if mode == "ok" {
+        out = pick(Some(3))?.to_string();
+    } else {
+        match pick(None) {
+            Ok(v) => out = v.to_string(),
+            Err(e) => out = e,
+        }
+    }
+    let inner: Option<i64> = match deref(Some(Some(7))) {
+        Some(v) => Some(v),
+        None => Some(0),
+    };
+    let inner_text = inner.map_or("none".to_owned(), |v| v.to_string());
+    Ok(vec![Op::log(format!("{out}:{inner_text}"))])
+}
+"#;
+    let output = compile_strict_assets(handler, &[]).expect("match escapes");
+    let parsed = crate::luau_ast::parse_script(&output, "generated.luau");
+    assert!(!parsed.opaque, "generated script did not parse:\n{output}");
+    assert!(output.contains("return nil,"), "{output}");
+    assert!(output.contains("if __t"), "{output}");
+
+    let assigned = r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let mode = ctx.payload_str("mode").unwrap_or_default();
+    let mut text = "unset".to_owned();
+    text = match mode.as_str() {
+        "ok" => "yes".to_owned(),
+        _ => return Ok(vec![Op::log("fallback")]),
+    };
+    Ok(vec![Op::log(text)])
+}
+"#;
+    let output =
+        compile_strict_assets(assigned, &[]).expect("match assignment");
+    let parsed = crate::luau_ast::parse_script(&output, "generated.luau");
+    assert!(!parsed.opaque, "generated script did not parse:\n{output}");
+    assert!(output.contains("text = __t"), "{output}");
+    assert!(output.contains("noctalia.log(\"fallback\")"), "{output}");
+
+    let nested = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let flag = true;
+    let text = if flag {
+        match flag {
+            true => "yes".to_owned(),
+            false => return Ok(vec![Op::log("no")]),
+        }
+    } else {
+        "no".to_owned()
+    };
+    Ok(vec![Op::log(text)])
+}
+"#;
+    let error =
+        compile_strict_assets(nested, &[]).expect_err("nested match escape");
+    assert!(error.contains("inside a match used as a value"), "{error}");
+
+    let block_pair = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let value = match true {
+        true => {
+            Ok("x".to_owned())
+        }
+        false => return Ok(vec![Op::log("no")]),
+    };
+    Ok(vec![Op::log("done")])
+}
+"#;
+    let error =
+        compile_strict_assets(block_pair, &[]).expect_err("block Ok arm");
+    assert!(error.contains("inside a match used as a value"), "{error}");
+
+    let result_tail = r#"
+fn fallible() -> Result<String> {
+    Ok("x".to_owned())
+}
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let value = match true {
+        true => fallible(),
+        false => return Ok(vec![Op::log("no")]),
+    };
+    Ok(vec![Op::log("done")])
+}
+"#;
+    let error =
+        compile_strict_assets(result_tail, &[]).expect_err("Result call arm");
+    assert!(error.contains("a Result value cannot be bound"), "{error}");
+
+    let void_tail = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let value = match true {
+        true => std::fs::write("/tmp/x.txt", "hi"),
+        false => return Ok(vec![Op::log("no")]),
+    };
+    Ok(vec![Op::log("done")])
+}
+"#;
+    let error =
+        compile_strict_assets(void_tail, &[]).expect_err("Void result arm");
+    assert!(error.contains("a Result value cannot be bound"), "{error}");
+}
+
+#[test]
+fn strict_path_values_resolve_std_tables_and_local_helpers() {
+    let handler = r#"
+mod helpers {
+    pub fn shout(value: &str) -> String {
+        format!("{value}!")
+    }
+}
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let bytes = vec![49u8, 50, 51];
+    let digits = bytes.iter().all(u8::is_ascii_digit);
+    let words = vec!["a", "b"].iter().map(helpers::shout).collect::<Vec<String>>();
+    let label = Ordering::Less.to_string();
+    Ok(vec![Op::log(format!(
+        "{}:{}:{}",
+        digits,
+        words.join(","),
+        label
+    ))])
+}
+"#;
+    let output = compile_strict_assets(handler, &[]).expect("path values");
+    let parsed = crate::luau_ast::parse_script(&output, "generated.luau");
+    assert!(!parsed.opaque, "generated script did not parse:\n{output}");
+    assert!(output.contains("48"), "{output}");
+
+    let array_mut = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut value = json!({ "a": 1 });
+    let arr = Some(&mut value).and_then(Value::as_array_mut);
+    Ok(vec![Op::log(arr.is_some().to_string())])
+}
+"#;
+    let output =
+        compile_strict_assets(array_mut, &[]).expect("as_array_mut fn value");
+    assert!(output.contains("is_array(__value)"), "{output}");
+
+    let generic = r#"
+mod helpers {
+    pub fn ident<T>(value: T) -> T {
+        value
+    }
+}
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let value = helpers::ident;
+    Ok(vec![Op::log("x")])
+}
+"#;
+    let error =
+        compile_strict_assets(generic, &[]).expect_err("generic fn pointer");
+    assert!(error.contains("unsupported path expression"), "{error}");
+
+    let _context = r#"
+mod helpers {
+    pub fn with_ctx(ctx: &Context, value: &str) -> String {
+        value.to_owned()
+    }
+}
+
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let called = helpers::with_ctx(ctx, "x");
+    let value = helpers::with_ctx;
+    Ok(vec![Op::log(called)])
+}
+"#;
+    let error =
+        compile_strict_assets(_context, &[]).expect_err("context fn pointer");
+    assert!(error.contains("unsupported path expression"), "{error}");
 }

@@ -88,6 +88,12 @@ impl<'a> Emitter<'a> {
                 let result = self.expr(expr);
                 self.in_statement = saved_statement;
                 let (text, ty) = result?;
+                if self.tail_return_exits && ty.result {
+                    return Err(Error::at(
+                        expr.span(),
+                        "a Result value cannot be bound by a statement match; unwrap it or return it instead",
+                    ));
+                }
                 if ty.base != Base::Void {
                     if let Some(target) = self.tail_target.clone() {
                         self.line(&format!("{target} = {text}"));
@@ -322,6 +328,35 @@ impl<'a> Emitter<'a> {
             let lua = self.bind_name(&name);
             self.line(&format!("local {lua} = {text}"));
             self.push(&name, type_hint(hint));
+            return Ok(());
+        }
+        if let Expr::Match(item) = strip_reference(&init.expr)
+            && self.statementisable_match(
+                item,
+                hint.is_some_and(|hint| is_result(hint)),
+            )
+        {
+            let (temp, mut ty) = self.statement_match(item)?;
+            if let Some(hint) = hint {
+                ty = type_hint(hint);
+                if self.strict() && ty.optional && !ty.absent {
+                    ty.optional = true;
+                }
+            }
+            let lua = self.bind_name(&name);
+            self.line(&format!("local {lua} = {temp}"));
+            if ty.base == Base::Str {
+                self.values.insert(name.clone(), temp.clone());
+                if lua != name {
+                    self.values.insert(lua.clone(), temp);
+                }
+            }
+            if let Some(kind) = hint.map(static_kind)
+                && kind != StaticKind::Value
+            {
+                self.containers.insert(name.clone(), kind);
+            }
+            self.push(&name, ty);
             return Ok(());
         }
         let saved_value = self.value_needed;
@@ -660,7 +695,9 @@ impl<'a> Emitter<'a> {
             } else {
                 "return"
             };
-            if let Some(target) = self.tail_target.clone() {
+            if let Some(target) = self.tail_target.clone()
+                && !self.tail_return_exits
+            {
                 self.line(&format!("{target} = nil"));
             } else {
                 self.line(bare);
@@ -692,14 +729,16 @@ impl<'a> Emitter<'a> {
                 for item in &items {
                     self.op_expr(item)?;
                 }
-                if self.tail_target.is_none() {
+                if self.tail_target.is_none() || self.tail_return_exits {
                     self.helper_return();
                 }
                 return Ok(());
             }
         }
         let (text, ty) = self.expr(expr)?;
-        if let Some(target) = self.tail_target.clone() {
+        if let Some(target) = self.tail_target.clone()
+            && !self.tail_return_exits
+        {
             self.line(&format!("{target} = {text}"));
         } else {
             self.line(&self.pair_return(&text, ty));
@@ -754,7 +793,9 @@ impl<'a> Emitter<'a> {
         }
         if self.value_helper || self.helper_pair {
             let (text, ty) = self.expr(value)?;
-            if let Some(target) = self.tail_target.clone() {
+            if let Some(target) = self.tail_target.clone()
+                && !self.tail_return_exits
+            {
                 self.line(&format!("{target} = {text}"));
             } else {
                 self.line(&self.pair_return(&text, ty));
@@ -2385,7 +2426,14 @@ impl<'a> Emitter<'a> {
         // the target observe its effects. Compound assignment keeps the
         // place first.
         let (target, rhs) = if op == "=" {
-            let (mut text, ty) = self.expr(right)?;
+            let (mut text, ty) = match strip_reference(right) {
+                Expr::Match(item)
+                    if self.statementisable_match(item, false) =>
+                {
+                    self.statement_match(item)?
+                }
+                _ => self.expr(right)?,
+            };
             // The target components run next and may mutate what the
             // right side read, so a place target needs the value staged.
             let rereads = match strip_reference(right) {

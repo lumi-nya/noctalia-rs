@@ -1351,3 +1351,153 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     assert_eq!(tree["props"]["end"], "x", "{tree}");
     assert_eq!(tree["props"]["data-id"], "row", "{tree}");
 }
+
+#[test]
+fn strict_match_escape_in_a_binding_keeps_result_and_option_early_exits() {
+    let source = strict_source(
+        r#"
+fn pick(value: Option<i64>) -> Result<i64, String> {
+    let n = match value {
+        Some(v) => v,
+        None => return Err("missing".to_owned()),
+    };
+    Ok(n * 2)
+}
+
+fn deref(value: Option<Option<i64>>) -> Option<i64> {
+    let n = match value {
+        Some(inner) => inner?,
+        None => return None,
+    };
+    Some(n)
+}
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let n = pick(Some(3))?;
+    let missing = match pick(None) {
+        Ok(v) => v.to_string(),
+        Err(e) => e,
+    };
+    let inner = deref(Some(Some(7))).map_or("none".to_owned(), |v| v.to_string());
+    let empty = deref(Some(None)).map_or("none".to_owned(), |v| v.to_string());
+    let absent = deref(None).map_or("none".to_owned(), |v| v.to_string());
+    Ok(vec![Op::log(format!("{n}:{missing}:{inner}:{empty}:{absent}"))])
+}
+"#,
+        EntryKind::Service,
+    );
+    mlua::Lua::new()
+        .load(&source)
+        .into_function()
+        .expect("generated strict script parses");
+
+    let values = ops(&source, "update", json!({}));
+    let messages = values
+        .into_iter()
+        .filter(|op| op["op"] == json!("log"))
+        .map(|op| op["message"].as_str().unwrap_or_default().to_owned())
+        .collect::<Vec<_>>();
+    assert!(
+        !messages.is_empty()
+            && messages
+                .iter()
+                .all(|message| message == "6:\"missing\":7:none:none"),
+        "{messages:?}\n{source}"
+    );
+}
+
+#[test]
+fn strict_range_index_and_inclusive_string_use_one_based_bounds() {
+    let source = strict_source(
+        r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let middle = vec!["a", "b", "c", "d"][1..3].join(",");
+    let head = ["a", "b", "c"][..=1].join(",");
+    let collected = "x,y,z".split(",").collect::<Vec<&str>>()[2..].join(",");
+    let text = "abcd"[..=1].to_owned();
+    let inside = (1..=3).contains(&3);
+    let outside = (1..=3).contains(&4);
+    let digits = vec![49u8, 50].iter().all(u8::is_ascii_digit);
+    let label = Ordering::Less.to_string();
+    Ok(vec![Op::log(format!(
+        "{middle}|{head}|{collected}|{text}|{inside}|{outside}|{digits}|{label}"
+    ))])
+}
+"#,
+        EntryKind::Service,
+    );
+    mlua::Lua::new()
+        .load(&source)
+        .into_function()
+        .expect("generated strict script parses");
+
+    let values = ops(&source, "update", json!({}));
+    let messages = values
+        .into_iter()
+        .filter(|op| op["op"] == json!("log"))
+        .map(|op| op["message"].as_str().unwrap_or_default().to_owned())
+        .collect::<Vec<_>>();
+    assert!(
+        !messages.is_empty()
+            && messages
+                .iter()
+                .all(|message| message == "b,c|a,b|z|ab|true|false|true|Less"),
+        "{messages:?}\n{source}"
+    );
+}
+
+#[test]
+fn strict_assignment_match_assigns_or_returns() {
+    let assigned = strict_source(
+        r#"
+fn label(flag: bool) -> String {
+    let mut text = "unset".to_owned();
+    text = match flag {
+        true => "yes".to_owned(),
+        false => return "fallback".to_owned(),
+    };
+    text
+}
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    Ok(vec![Op::log(label(true))])
+}
+"#,
+        EntryKind::Service,
+    );
+    let values = ops(&assigned, "update", json!({}));
+    let messages = values
+        .into_iter()
+        .filter(|op| op["op"] == json!("log"))
+        .map(|op| op["message"].as_str().unwrap_or_default().to_owned())
+        .collect::<Vec<_>>();
+    assert!(
+        !messages.is_empty() && messages.iter().all(|message| message == "yes"),
+        "{messages:?}\n{assigned}"
+    );
+
+    let returned = strict_source(
+        r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut text = "unset".to_owned();
+    text = match false {
+        true => "yes".to_owned(),
+        false => return Ok(vec![Op::log("fallback")]),
+    };
+    Ok(vec![Op::log(text)])
+}
+"#,
+        EntryKind::Service,
+    );
+    let values = ops(&returned, "update", json!({}));
+    let messages = values
+        .into_iter()
+        .filter(|op| op["op"] == json!("log"))
+        .map(|op| op["message"].as_str().unwrap_or_default().to_owned())
+        .collect::<Vec<_>>();
+    assert!(
+        !messages.is_empty()
+            && messages.iter().all(|message| message == "fallback"),
+        "{messages:?}\n{returned}"
+    );
+}
