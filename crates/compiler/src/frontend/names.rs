@@ -29,47 +29,918 @@ pub struct NameReport {
     pub functions: Vec<String>,
 }
 
+const MAX_DEPTH: usize = 16;
+
+const EXTERNAL_ROOTS: &[&str] =
+    &["std", "core", "alloc", "noctalia_rs", "serde_json", "serde"];
+
+const PRELUDE_TYPES: &[&str] = &[
+    "Vec",
+    "String",
+    "Option",
+    "Result",
+    "Box",
+    "Cow",
+    "VecDeque",
+    "HashMap",
+    "HashSet",
+    "BTreeMap",
+    "BTreeSet",
+    "PathBuf",
+    "Path",
+    "Duration",
+    "Instant",
+    "SystemTime",
+    "Ordering",
+    "Value",
+    "CString",
+    "OsString",
+    "OsStr",
+];
+
+const PRIMITIVE_TYPES: &[&str] = &[
+    "bool", "char", "str", "i8", "i16", "i32", "i64", "i128", "isize", "u8",
+    "u16", "u32", "u64", "u128", "usize", "f32", "f64",
+];
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum TypeDecl {
+    Plain,
+    Enum(Vec<String>),
+    Alias(Vec<String>),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AssocKind {
+    Fn,
+    Const,
+    Type,
+}
+
+#[derive(Default)]
+struct Unit {
+    parent: Option<usize>,
+    fingerprint: Option<String>,
+    children: BTreeMap<String, usize>,
+    functions: BTreeSet<String>,
+    constants: BTreeSet<String>,
+    statics: BTreeSet<String>,
+    types: BTreeMap<String, TypeDecl>,
+    imports: BTreeMap<String, Vec<String>>,
+    globs: Vec<Vec<String>>,
+    assoc: BTreeMap<String, BTreeMap<String, AssocKind>>,
+    mods: Vec<(String, Option<usize>)>,
+    module_refs: BTreeMap<String, BTreeSet<String>>,
+}
+
+#[derive(Default)]
+struct PathHeads {
+    refs: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl<'ast> syn::visit::Visit<'ast> for PathHeads {
+    fn visit_path(&mut self, node: &'ast syn::Path) {
+        if node.segments.len() > 1 {
+            let head = node.segments[0].ident.to_string();
+            let item = node.segments[1].ident.to_string();
+            self.refs.entry(head).or_default().insert(item);
+        }
+        syn::visit::visit_path(self, node);
+    }
+
+    fn visit_item_mod(&mut self, node: &'ast syn::ItemMod) {
+        if node.content.is_none() {
+            syn::visit::visit_item_mod(self, node);
+        }
+    }
+
+    fn visit_attribute(&mut self, _node: &'ast syn::Attribute) {}
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum TargetKind {
+    Function,
+    Constant,
+    Static,
+    Type,
+    Variant,
+    AssocFn,
+    AssocConst,
+    AssocType,
+    Module,
+    External,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Target {
+    kind: TargetKind,
+    unit: usize,
+    declared: String,
+    assoc: String,
+}
+
+impl Target {
+    fn new(kind: TargetKind, unit: usize, declared: &str) -> Self {
+        Self {
+            kind,
+            unit,
+            declared: declared.to_owned(),
+            assoc: String::new(),
+        }
+    }
+
+    fn assoc(
+        kind: TargetKind,
+        unit: usize,
+        declared: &str,
+        assoc: &str,
+    ) -> Self {
+        Self {
+            kind,
+            unit,
+            declared: declared.to_owned(),
+            assoc: assoc.to_owned(),
+        }
+    }
+
+    fn external() -> Self {
+        Self::new(TargetKind::External, usize::MAX, "")
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum TypeTarget {
+    Declared { unit: usize, declared: String },
+    External,
+}
+
 #[derive(Default)]
 pub(super) struct ItemIndex {
-    functions: BTreeMap<String, usize>,
-    constants: BTreeMap<String, usize>,
+    units: Vec<Unit>,
+    root: Option<usize>,
+    file_units: Vec<usize>,
+    file_ptrs: Vec<usize>,
 }
 
 impl ItemIndex {
     pub(super) fn new(files: &[File]) -> Self {
         let mut index = Self::default();
+        let mut tops = Vec::new();
         for file in files {
-            let mut at: usize = 0;
-            for item in &file.items {
-                at = at.saturating_add(1);
-                match item {
-                    Item::Fn(item) => {
-                        index.functions.insert(item.sig.ident.to_string(), at);
-                    }
-                    Item::Const(item) => {
-                        index.constants.insert(item.ident.to_string(), at);
-                    }
-                    Item::Mod(module) => {
-                        let Some((_, items)) = &module.content else {
-                            continue;
-                        };
-                        for nested in items {
-                            if let Item::Fn(item) = nested {
-                                index
-                                    .functions
-                                    .insert(item.sig.ident.to_string(), at);
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
+            let unit = index.build_unit(&file.items, None);
+            let tokens = quote::quote!(#file).to_string();
+            index.units[unit].fingerprint = Some(tokens);
+            tops.push(unit);
+        }
+        index.root = tops.first().copied();
+        index.file_units = tops.clone();
+        let mut pool: Vec<usize> = tops.iter().skip(1).copied().collect();
+        index.file_ptrs = files
+            .iter()
+            .map(|file| file as *const File as usize)
+            .collect();
+        if let Some(root) = index.root {
+            index.assign(root, &mut pool);
         }
         index
     }
 
-    fn contains(&self, name: &str) -> bool {
-        self.functions.contains_key(name) || self.constants.contains_key(name)
+    fn build_unit(&mut self, items: &[Item], parent: Option<usize>) -> usize {
+        let id = self.units.len();
+        self.units.push(Unit {
+            parent,
+            ..Unit::default()
+        });
+        for item in items {
+            match item {
+                Item::Fn(item) => {
+                    self.units[id].functions.insert(item.sig.ident.to_string());
+                }
+                Item::Const(item) => {
+                    self.units[id].constants.insert(item.ident.to_string());
+                }
+                Item::Static(item) => {
+                    self.units[id].statics.insert(item.ident.to_string());
+                }
+                Item::Struct(item) => {
+                    self.units[id]
+                        .types
+                        .insert(item.ident.to_string(), TypeDecl::Plain);
+                }
+                Item::Enum(item) => {
+                    let variants = item
+                        .variants
+                        .iter()
+                        .map(|variant| variant.ident.to_string())
+                        .collect();
+                    self.units[id].types.insert(
+                        item.ident.to_string(),
+                        TypeDecl::Enum(variants),
+                    );
+                }
+                Item::Union(item) => {
+                    self.units[id]
+                        .types
+                        .insert(item.ident.to_string(), TypeDecl::Plain);
+                }
+                Item::Trait(item) => {
+                    self.units[id]
+                        .types
+                        .insert(item.ident.to_string(), TypeDecl::Plain);
+                }
+                Item::Type(item) => {
+                    let syn::Type::Path(path) = item.ty.as_ref() else {
+                        self.units[id]
+                            .types
+                            .insert(item.ident.to_string(), TypeDecl::Plain);
+                        continue;
+                    };
+                    let target = path
+                        .path
+                        .segments
+                        .iter()
+                        .map(|segment| segment.ident.to_string())
+                        .collect();
+                    self.units[id].types.insert(
+                        item.ident.to_string(),
+                        TypeDecl::Alias(target),
+                    );
+                }
+                Item::Use(item) => {
+                    let mut prefix = Vec::new();
+                    self.collect_use(id, &item.tree, &mut prefix);
+                }
+                Item::Mod(item) => {
+                    let name = item.ident.to_string();
+                    match &item.content {
+                        Some((_, inner)) => {
+                            let child = self.build_unit(inner, Some(id));
+                            self.units[id].children.insert(name.clone(), child);
+                            self.units[id].mods.push((name, Some(child)));
+                        }
+                        None => {
+                            self.units[id].mods.push((name, None));
+                        }
+                    }
+                }
+                Item::Impl(item) => {
+                    let Some(class) = impl_type_name(&item.self_ty) else {
+                        continue;
+                    };
+                    for impl_item in &item.items {
+                        let (name, kind) = match impl_item {
+                            syn::ImplItem::Fn(method) => {
+                                (method.sig.ident.to_string(), AssocKind::Fn)
+                            }
+                            syn::ImplItem::Const(value) => {
+                                (value.ident.to_string(), AssocKind::Const)
+                            }
+                            syn::ImplItem::Type(value) => {
+                                (value.ident.to_string(), AssocKind::Type)
+                            }
+                            _ => continue,
+                        };
+                        self.units[id]
+                            .assoc
+                            .entry(class.clone())
+                            .or_default()
+                            .insert(name, kind);
+                    }
+                }
+                _ => {}
+            }
+        }
+        {
+            use syn::visit::Visit;
+            let mut heads = PathHeads::default();
+            for item in items {
+                heads.visit_item(item);
+            }
+            self.units[id].module_refs = heads.refs;
+        }
+        id
+    }
+
+    fn collect_use(
+        &mut self,
+        unit: usize,
+        tree: &syn::UseTree,
+        prefix: &mut Vec<String>,
+    ) {
+        use syn::UseTree;
+        match tree {
+            UseTree::Path(path) => {
+                prefix.push(path.ident.to_string());
+                self.collect_use(unit, &path.tree, prefix);
+                prefix.pop();
+            }
+            UseTree::Name(name) => {
+                let name = name.ident.to_string();
+                if name == "self" {
+                    if let Some(binding) = prefix.last().cloned() {
+                        let target = prefix.clone();
+                        self.units[unit].imports.insert(binding, target);
+                    }
+                    return;
+                }
+                let mut target = prefix.clone();
+                target.push(name.clone());
+                self.units[unit].imports.insert(name, target);
+            }
+            UseTree::Rename(rename) => {
+                let mut target = prefix.clone();
+                target.push(rename.ident.to_string());
+                self.units[unit]
+                    .imports
+                    .insert(rename.rename.to_string(), target);
+            }
+            UseTree::Group(group) => {
+                for item in &group.items {
+                    self.collect_use(unit, item, prefix);
+                }
+            }
+            UseTree::Glob(_) => {
+                if !prefix.is_empty() {
+                    self.units[unit].globs.push(prefix.clone());
+                }
+            }
+        }
+    }
+
+    fn assign(&mut self, unit: usize, pool: &mut Vec<usize>) {
+        let mods = self.units[unit].mods.clone();
+        for (name, inline) in mods {
+            match inline {
+                Some(child) => self.assign(child, pool),
+                None => {
+                    if pool.is_empty()
+                        || self.units[unit].children.contains_key(&name)
+                    {
+                        continue;
+                    }
+                    let mut best = 0usize;
+                    let mut best_score =
+                        self.assign_score(unit, &name, pool[0]);
+                    for (index, candidate) in pool.iter().enumerate().skip(1) {
+                        let score = self.assign_score(unit, &name, *candidate);
+                        if score > best_score {
+                            best = index;
+                            best_score = score;
+                        }
+                    }
+                    let child = pool.remove(best);
+                    self.units[child].parent = Some(unit);
+                    self.units[unit].children.insert(name, child);
+                    self.assign(child, pool);
+                }
+            }
+        }
+    }
+
+    fn assign_score(&self, unit: usize, name: &str, candidate: usize) -> usize {
+        let mut score = 0usize;
+        for target in self.units[unit].imports.values() {
+            for window in target.windows(2) {
+                if window[0] == name {
+                    let item = &window[1];
+                    let holder = &self.units[candidate];
+                    if holder.functions.contains(item)
+                        || holder.constants.contains(item)
+                        || holder.statics.contains(item)
+                        || holder.types.contains_key(item)
+                    {
+                        score = score.saturating_add(10);
+                    }
+                }
+            }
+        }
+        if let Some(items) = self.units[unit].module_refs.get(name) {
+            let holder = &self.units[candidate];
+            for item in items {
+                if holder.functions.contains(item)
+                    || holder.constants.contains(item)
+                    || holder.statics.contains(item)
+                    || holder.types.contains_key(item)
+                {
+                    score = score.saturating_add(10);
+                }
+            }
+        }
+        score
+    }
+
+    fn valid(&self, unit: usize) -> bool {
+        unit < self.units.len()
+    }
+
+    fn file_unit_for(&self, file: &File) -> Option<usize> {
+        let pointer = file as *const File as usize;
+        if let Some(position) = self
+            .file_ptrs
+            .iter()
+            .position(|candidate| *candidate == pointer)
+            && let Some(unit) = self.file_units.get(position)
+        {
+            return Some(*unit);
+        }
+        let tokens = quote::quote!(#file).to_string();
+        self.file_units.iter().copied().find(|unit| {
+            self.units[*unit].fingerprint.as_deref() == Some(tokens.as_str())
+        })
+    }
+
+    fn child_of(&self, unit: usize, name: &str) -> Option<usize> {
+        self.valid(unit)
+            .then(|| self.units[unit].children.get(name).copied())
+            .flatten()
+    }
+
+    fn declares_type(&self, name: &str) -> bool {
+        self.units.iter().any(|unit| unit.types.contains_key(name))
+    }
+
+    fn imports_name(&self, unit: usize, name: &str) -> bool {
+        self.valid(unit) && self.units[unit].imports.contains_key(name)
+    }
+
+    fn resolve_path(
+        &self,
+        from: usize,
+        segments: &[String],
+        depth: usize,
+    ) -> Result<Option<Target>, ()> {
+        if depth > MAX_DEPTH || !self.valid(from) {
+            return Ok(None);
+        }
+        let Some((first, _)) = segments.split_first() else {
+            return Ok(Some(Target::new(TargetKind::Module, from, "")));
+        };
+        match first.as_str() {
+            "crate" => {
+                let Some(root) = self.root else {
+                    return Ok(None);
+                };
+                self.resolve_from(root, &segments[1..], depth)
+            }
+            "self" => self.resolve_from(from, &segments[1..], depth),
+            "super" => {
+                let mut base = from;
+                let mut rest = segments;
+                while rest.first().is_some_and(|part| part == "super") {
+                    let Some(parent) = self.units[base].parent else {
+                        return Ok(None);
+                    };
+                    base = parent;
+                    rest = &rest[1..];
+                }
+                self.resolve_from(base, rest, depth.saturating_add(1))
+            }
+            _ => {
+                if let Some(found) = self.resolve_from(from, segments, depth)? {
+                    return Ok(Some(found));
+                }
+                match self.root {
+                    Some(root) if root != from => {
+                        self.resolve_from(root, segments, depth)
+                    }
+                    _ => Ok(None),
+                }
+            }
+        }
+    }
+
+    fn resolve_from(
+        &self,
+        base: usize,
+        segments: &[String],
+        depth: usize,
+    ) -> Result<Option<Target>, ()> {
+        if depth > MAX_DEPTH || !self.valid(base) {
+            return Ok(None);
+        }
+        let Some((first, rest)) = segments.split_first() else {
+            return Ok(Some(Target::new(TargetKind::Module, base, "")));
+        };
+        if rest.is_empty() {
+            return self.resolve_name(base, first, depth);
+        }
+        if let Some(child) = self.units[base].children.get(first).copied()
+            && let Some(found) =
+                self.resolve_from(child, rest, depth.saturating_add(1))?
+        {
+            return Ok(Some(found));
+        }
+        if let Some(target) = self.units[base].imports.get(first).cloned() {
+            let mut expanded = target;
+            expanded.extend(rest.iter().cloned());
+            if let Some(found) =
+                self.resolve_path(base, &expanded, depth.saturating_add(1))?
+            {
+                return Ok(Some(found));
+            }
+        }
+        if segments.len() == 2
+            && let Some(found) =
+                self.assoc_target(base, first, &segments[1], depth)?
+        {
+            return Ok(Some(found));
+        }
+        if let Some(owner) =
+            self.find_module_alias(base, first, depth.saturating_add(1))
+            && let Some(found) =
+                self.resolve_from(owner, rest, depth.saturating_add(1))?
+        {
+            return Ok(Some(found));
+        }
+        Ok(None)
+    }
+
+    fn resolve_name(
+        &self,
+        unit: usize,
+        name: &str,
+        depth: usize,
+    ) -> Result<Option<Target>, ()> {
+        if depth > MAX_DEPTH || !self.valid(unit) {
+            return Ok(None);
+        }
+        let current = &self.units[unit];
+        if current.functions.contains(name) {
+            return Ok(Some(Target::new(TargetKind::Function, unit, name)));
+        }
+        if current.constants.contains(name) {
+            return Ok(Some(Target::new(TargetKind::Constant, unit, name)));
+        }
+        if current.statics.contains(name) {
+            return Ok(Some(Target::new(TargetKind::Static, unit, name)));
+        }
+        if current.types.contains_key(name) {
+            return Ok(Some(
+                match self.type_binding(unit, name, depth.saturating_add(1))? {
+                    Some(TypeTarget::Declared {
+                        unit: owner,
+                        declared,
+                    }) => Target::new(TargetKind::Type, owner, &declared),
+                    Some(TypeTarget::External) | None => {
+                        Target::new(TargetKind::Type, unit, name)
+                    }
+                },
+            ));
+        }
+        if let Some(target) = current.imports.get(name).cloned()
+            && let Some(found) =
+                self.resolve_path(unit, &target, depth.saturating_add(1))?
+        {
+            return Ok(Some(found));
+        }
+        let mut found = Vec::new();
+        for glob in current.globs.clone() {
+            if glob
+                .first()
+                .is_some_and(|part| EXTERNAL_ROOTS.contains(&part.as_str()))
+            {
+                continue;
+            }
+            let Some(owner) =
+                self.resolve_module_path(unit, &glob, depth.saturating_add(1))
+            else {
+                continue;
+            };
+            if let Some(target) =
+                self.resolve_name(owner, name, depth.saturating_add(1))?
+                && !found.contains(&target)
+            {
+                found.push(target);
+            }
+        }
+        match found.len() {
+            0 => Ok(None),
+            1 => Ok(found.into_iter().next()),
+            _ => Err(()),
+        }
+    }
+
+    fn resolve_module_path(
+        &self,
+        from: usize,
+        segments: &[String],
+        depth: usize,
+    ) -> Option<usize> {
+        if depth > MAX_DEPTH || !self.valid(from) {
+            return None;
+        }
+        let (base, rest) = match segments.first().map(String::as_str) {
+            Some("crate") => (self.root?, &segments[1..]),
+            Some("self") => (from, &segments[1..]),
+            Some("super") => {
+                let mut base = from;
+                let mut index = 0;
+                while segments.get(index).is_some_and(|part| part == "super") {
+                    base = self.units[base].parent?;
+                    index = index.saturating_add(1);
+                }
+                (base, &segments[index..])
+            }
+            _ => (from, segments),
+        };
+        self.resolve_module_from(base, rest, depth)
+    }
+
+    fn resolve_module_from(
+        &self,
+        base: usize,
+        segments: &[String],
+        depth: usize,
+    ) -> Option<usize> {
+        if depth > MAX_DEPTH || !self.valid(base) {
+            return None;
+        }
+        let Some((first, rest)) = segments.split_first() else {
+            return Some(base);
+        };
+        if let Some(child) = self.units[base].children.get(first).copied() {
+            return self.resolve_module_from(
+                child,
+                rest,
+                depth.saturating_add(1),
+            );
+        }
+        let alias =
+            self.find_module_alias(base, first, depth.saturating_add(1))?;
+        self.resolve_module_from(alias, rest, depth.saturating_add(1))
+    }
+
+    fn find_module_alias(
+        &self,
+        unit: usize,
+        name: &str,
+        depth: usize,
+    ) -> Option<usize> {
+        if depth > MAX_DEPTH || !self.valid(unit) {
+            return None;
+        }
+        if let Some(target) = self.units[unit].imports.get(name).cloned() {
+            return self.resolve_module_path(
+                unit,
+                &target,
+                depth.saturating_add(1),
+            );
+        }
+        let mut found = Vec::new();
+        for glob in self.units[unit].globs.clone() {
+            if glob
+                .first()
+                .is_some_and(|part| EXTERNAL_ROOTS.contains(&part.as_str()))
+            {
+                continue;
+            }
+            let Some(owner) =
+                self.resolve_module_path(unit, &glob, depth.saturating_add(1))
+            else {
+                continue;
+            };
+            if let Some(target) =
+                self.find_module_alias(owner, name, depth.saturating_add(1))
+                && !found.contains(&target)
+            {
+                found.push(target);
+            }
+        }
+        match found.len() {
+            1 => found.into_iter().next(),
+            _ => None,
+        }
+    }
+
+    fn type_binding(
+        &self,
+        unit: usize,
+        name: &str,
+        depth: usize,
+    ) -> Result<Option<TypeTarget>, ()> {
+        if depth > MAX_DEPTH || !self.valid(unit) {
+            return Ok(None);
+        }
+        if let Some(TypeDecl::Alias(target)) =
+            self.units[unit].types.get(name).cloned()
+        {
+            if target.first().is_some_and(|part| part == "noctalia_rs") {
+                return Ok(Some(TypeTarget::External));
+            }
+            let Some((tail, owner)) = target.split_last() else {
+                return Ok(Some(TypeTarget::Declared {
+                    unit,
+                    declared: name.to_owned(),
+                }));
+            };
+            if owner.is_empty() {
+                let found =
+                    self.type_binding(unit, tail, depth.saturating_add(1))?;
+                return Ok(Some(found.unwrap_or(TypeTarget::Declared {
+                    unit,
+                    declared: tail.clone(),
+                })));
+            }
+            if let Some(owner_unit) =
+                self.resolve_module_path(unit, owner, depth.saturating_add(1))
+            {
+                let found = self.type_binding(
+                    owner_unit,
+                    tail,
+                    depth.saturating_add(1),
+                )?;
+                return Ok(Some(found.unwrap_or(TypeTarget::Declared {
+                    unit: owner_unit,
+                    declared: tail.clone(),
+                })));
+            }
+            return Ok(Some(TypeTarget::Declared {
+                unit,
+                declared: tail.clone(),
+            }));
+        }
+        if self.units[unit].types.contains_key(name) {
+            return Ok(Some(TypeTarget::Declared {
+                unit,
+                declared: name.to_owned(),
+            }));
+        }
+        if let Some(target) = self.units[unit].imports.get(name).cloned() {
+            if target.first().is_some_and(|part| part == "noctalia_rs") {
+                return Ok(Some(TypeTarget::External));
+            }
+            let Some((tail, owner)) = target.split_last() else {
+                return Ok(None);
+            };
+            if owner.is_empty() {
+                return self.type_binding(unit, tail, depth.saturating_add(1));
+            }
+            let Some(owner_unit) =
+                self.resolve_module_path(unit, owner, depth.saturating_add(1))
+            else {
+                return Ok(Some(TypeTarget::Declared {
+                    unit,
+                    declared: tail.clone(),
+                }));
+            };
+            return self.type_binding(
+                owner_unit,
+                tail,
+                depth.saturating_add(1),
+            );
+        }
+        let mut found = Vec::new();
+        for glob in self.units[unit].globs.clone() {
+            if glob.len() == 1
+                && glob.first().is_some_and(|part| part == "noctalia_rs")
+            {
+                return Ok(Some(TypeTarget::External));
+            }
+            if glob
+                .first()
+                .is_some_and(|part| EXTERNAL_ROOTS.contains(&part.as_str()))
+            {
+                continue;
+            }
+            let Some(owner) =
+                self.resolve_module_path(unit, &glob, depth.saturating_add(1))
+            else {
+                continue;
+            };
+            if let Some(target) =
+                self.type_binding(owner, name, depth.saturating_add(1))?
+                && !found.contains(&target)
+            {
+                found.push(target);
+            }
+        }
+        match found.len() {
+            0 => Ok(None),
+            1 => Ok(found.into_iter().next()),
+            _ => Err(()),
+        }
+    }
+
+    fn assoc_target(
+        &self,
+        base: usize,
+        type_name: &str,
+        assoc: &str,
+        depth: usize,
+    ) -> Result<Option<Target>, ()> {
+        if depth > MAX_DEPTH || !self.valid(base) {
+            return Ok(None);
+        }
+        let Some(binding) =
+            self.type_binding(base, type_name, depth.saturating_add(1))?
+        else {
+            return Ok(None);
+        };
+        let TypeTarget::Declared { unit, declared } = binding else {
+            return Ok(Some(Target::external()));
+        };
+        if self.valid(unit)
+            && let Some(TypeDecl::Enum(variants)) =
+                self.units[unit].types.get(&declared)
+            && variants.iter().any(|variant| variant == assoc)
+        {
+            return Ok(Some(Target::assoc(
+                TargetKind::Variant,
+                unit,
+                &declared,
+                assoc,
+            )));
+        }
+        let mut hits = Vec::new();
+        for (index, candidate) in self.units.iter().enumerate() {
+            if let Some(kind) = candidate
+                .assoc
+                .get(&declared)
+                .and_then(|items| items.get(assoc))
+            {
+                hits.push((index, *kind));
+            }
+        }
+        let in_base = hits.iter().any(|(index, _)| *index == base);
+        let in_declaring = hits.iter().any(|(index, _)| *index == unit);
+        if in_base && in_declaring && base != unit {
+            return Err(());
+        }
+        let picked = if in_declaring {
+            hits.iter().find(|(index, _)| *index == unit)
+        } else if in_base {
+            hits.iter().find(|(index, _)| *index == base)
+        } else if hits.len() == 1 {
+            hits.first()
+        } else {
+            None
+        };
+        if let Some((owner, kind)) = picked {
+            let target_kind = match kind {
+                AssocKind::Fn => TargetKind::AssocFn,
+                AssocKind::Const => TargetKind::AssocConst,
+                AssocKind::Type => TargetKind::AssocType,
+            };
+            return Ok(Some(Target::assoc(
+                target_kind,
+                *owner,
+                &declared,
+                assoc,
+            )));
+        }
+        if hits.len() > 1 {
+            return Err(());
+        }
+        Ok(None)
+    }
+
+    fn global_unique(&self, name: &str) -> Result<Option<Target>, ()> {
+        let mut found = Vec::new();
+        for (index, unit) in self.units.iter().enumerate() {
+            let target = if unit.functions.contains(name) {
+                Some(Target::new(TargetKind::Function, index, name))
+            } else if unit.constants.contains(name) {
+                Some(Target::new(TargetKind::Constant, index, name))
+            } else if unit.statics.contains(name) {
+                Some(Target::new(TargetKind::Static, index, name))
+            } else if unit.types.contains_key(name) {
+                match self.type_binding(index, name, 0) {
+                    Ok(Some(TypeTarget::Declared {
+                        unit: owner,
+                        declared,
+                    })) => {
+                        Some(Target::new(TargetKind::Type, owner, &declared))
+                    }
+                    _ => Some(Target::new(TargetKind::Type, index, name)),
+                }
+            } else {
+                None
+            };
+            if let Some(target) = target
+                && !found.contains(&target)
+            {
+                found.push(target);
+            }
+        }
+        match found.len() {
+            0 => Ok(None),
+            1 => Ok(found.into_iter().next()),
+            _ => Err(()),
+        }
+    }
+}
+
+fn impl_type_name(ty: &syn::Type) -> Option<String> {
+    match ty {
+        syn::Type::Path(path) => path
+            .path
+            .segments
+            .last()
+            .map(|segment| segment.ident.to_string()),
+        syn::Type::Reference(reference) => impl_type_name(&reference.elem),
+        syn::Type::Paren(paren) => impl_type_name(&paren.elem),
+        syn::Type::Group(group) => impl_type_name(&group.elem),
+        _ => None,
     }
 }
 
@@ -85,6 +956,10 @@ pub(super) fn resolve_file(
         };
         counter.visit_file_mut(file);
     }
+    let unit = index
+        .file_unit_for(file)
+        .or(index.root)
+        .unwrap_or(usize::MAX);
     let mut resolver = Resolver {
         index,
         counts,
@@ -94,6 +969,7 @@ pub(super) fn resolve_file(
         reserved: BTreeSet::new(),
         report,
         error: None,
+        unit,
     };
     resolver.visit_file_mut(file);
     match resolver.error {
@@ -139,6 +1015,7 @@ struct Resolver<'a> {
     reserved: BTreeSet<String>,
     report: &'a mut NameReport,
     error: Option<Error>,
+    unit: usize,
 }
 
 impl Resolver<'_> {
@@ -199,16 +1076,16 @@ impl Resolver<'_> {
         self.scopes.iter().rev().find_map(|scope| scope.get(name))
     }
 
-    fn known_root(&self, name: &str) -> bool {
+    fn known_external(&self, name: &str) -> bool {
         name.starts_with(|character: char| character.is_ascii_uppercase())
             || matches!(
                 name,
                 "std"
-                    | "crate"
-                    | "self"
-                    | "super"
+                    | "core"
+                    | "alloc"
                     | "noctalia_rs"
                     | "serde_json"
+                    | "serde"
                     | "fs"
                     | "json"
                     | "format"
@@ -217,9 +1094,106 @@ impl Resolver<'_> {
                     | "write"
                     | "writeln"
             )
-            || self.index.contains(name)
     }
 
+    fn fail(&mut self, span: proc_macro2::Span, message: String) {
+        self.error.get_or_insert(Error::at(span, message));
+    }
+
+    fn note(&mut self, target: &Target) {
+        if target.kind == TargetKind::Function {
+            self.report.functions.push(target.declared.clone());
+        }
+    }
+
+    fn segments_of(path: &syn::Path) -> Vec<String> {
+        path.segments
+            .iter()
+            .map(|segment| segment.ident.to_string())
+            .collect()
+    }
+
+    fn rename_segment(path: &mut syn::Path, index: usize, declared: &str) {
+        if let Some(segment) = path.segments.get_mut(index)
+            && segment.ident != declared
+        {
+            let span = segment.ident.span();
+            segment.ident = syn::Ident::new(declared, span);
+        }
+    }
+
+    fn resolve_struct_path(&mut self, path: &mut syn::Path) {
+        let segments = Self::segments_of(path);
+        let Some(first) = segments.first().cloned() else {
+            return;
+        };
+        if EXTERNAL_ROOTS.contains(&first.as_str()) {
+            return;
+        }
+        let Some(last) = path.segments.last().cloned() else {
+            return;
+        };
+        let last_index = segments.len().saturating_sub(1);
+        let last_span = last.ident.span();
+        match self.index.resolve_path(self.unit, &segments, 0) {
+            Ok(Some(target)) => {
+                if target.kind == TargetKind::Type
+                    && !target.declared.is_empty()
+                {
+                    let declared = target.declared.clone();
+                    Self::rename_segment(path, last_index, &declared);
+                }
+            }
+            Err(()) => {
+                self.fail(
+                    last_span,
+                    format!(
+                        "ambiguous name `{}` in typed frontend",
+                        segments.join("::")
+                    ),
+                );
+            }
+            Ok(None) => {
+                if segments.len() == 1 {
+                    let name = last.ident.to_string();
+                    match self.index.global_unique(&name) {
+                        Ok(Some(target))
+                            if target.kind == TargetKind::Type
+                                && !target.declared.is_empty() =>
+                        {
+                            let declared = target.declared.clone();
+                            Self::rename_segment(path, last_index, &declared);
+                        }
+                        Err(()) => {
+                            self.fail(
+                                last_span,
+                                format!(
+                                    "ambiguous name `{name}` in typed frontend"
+                                ),
+                            );
+                        }
+                        _ => {}
+                    }
+                } else if !(PRELUDE_TYPES.contains(&first.as_str())
+                    || PRIMITIVE_TYPES.contains(&first.as_str())
+                    || self.index.imports_name(self.unit, &first))
+                {
+                    let span = path
+                        .segments
+                        .first()
+                        .map(|segment| segment.ident.span())
+                        .unwrap_or(last_span);
+                    self.fail(
+                        span,
+                        format!(
+                            "unresolved name `{}` in typed frontend",
+                            segments.join("::")
+                        ),
+                    );
+                }
+            }
+        }
+    }
     fn function(
         &mut self,
         attrs: &[syn::Attribute],
@@ -266,43 +1240,215 @@ impl VisitMut for Resolver<'_> {
         visit_mut::visit_pat_ident_mut(self, node);
     }
 
-    fn visit_expr_path_mut(&mut self, node: &mut syn::ExprPath) {
-        let Some(ident) = node.path.get_ident().cloned() else {
-            visit_mut::visit_expr_path_mut(self, node);
+    fn visit_item_mod_mut(&mut self, node: &mut syn::ItemMod) {
+        let Some(child) =
+            self.index.child_of(self.unit, &node.ident.to_string())
+        else {
+            visit_mut::visit_item_mod_mut(self, node);
             return;
         };
-        let name = ident.to_string();
-        if let Some(binding) = self.lookup(&name) {
-            let generated = binding.name.clone();
-            let id = binding.id;
-            let mut path = node.path.clone();
-            if let Some(segment) = path.segments.last_mut() {
-                segment.ident =
-                    syn::Ident::new(&generated, segment.ident.span());
-            }
-            node.path = path;
-            self.report.bindings.push(BindingInfo {
-                name: generated,
-                id,
-                line: ident.span().start().line,
-                column: ident.span().start().column.saturating_add(1),
-            });
-            return;
-        }
-        if self.index.functions.contains_key(&name) {
-            self.report.functions.push(name.clone());
+        let saved = self.unit;
+        self.unit = child;
+        visit_mut::visit_item_mod_mut(self, node);
+        self.unit = saved;
+    }
+
+    fn visit_expr_path_mut(&mut self, node: &mut syn::ExprPath) {
+        if node.qself.is_some() {
             visit_mut::visit_expr_path_mut(self, node);
             return;
         }
-        if !self.known_root(&name) {
-            self.error.get_or_insert(Error::at(
-                ident.span(),
-                format!("unresolved name `{name}` in typed frontend"),
-            ));
+        let segments = Self::segments_of(&node.path);
+        let Some(first) = segments.first().cloned() else {
+            return;
+        };
+        let first_span = node
+            .path
+            .segments
+            .first()
+            .map(|segment| segment.ident.span());
+        if segments.len() == 1 {
+            let Some(ident) = node.path.get_ident().cloned() else {
+                visit_mut::visit_expr_path_mut(self, node);
+                return;
+            };
+            let name = ident.to_string();
+            if let Some(binding) = self.lookup(&name).cloned() {
+                let generated = binding.name.clone();
+                let id = binding.id;
+                let mut path = node.path.clone();
+                if let Some(segment) = path.segments.last_mut() {
+                    segment.ident =
+                        syn::Ident::new(&generated, segment.ident.span());
+                }
+                node.path = path;
+                self.report.bindings.push(BindingInfo {
+                    name: generated,
+                    id,
+                    line: ident.span().start().line,
+                    column: ident.span().start().column.saturating_add(1),
+                });
+                return;
+            }
+            match self.index.resolve_path(self.unit, &segments, 0) {
+                Err(()) => {
+                    self.fail(
+                        ident.span(),
+                        format!("ambiguous name `{name}` in typed frontend"),
+                    );
+                }
+                Ok(Some(target)) => {
+                    self.note(&target);
+                    if target.kind == TargetKind::Type
+                        && !target.declared.is_empty()
+                    {
+                        let declared = target.declared.clone();
+                        Self::rename_segment(&mut node.path, 0, &declared);
+                    }
+                }
+                Ok(None) => {
+                    if !self.known_external(&name) {
+                        match self.index.global_unique(&name) {
+                            Ok(Some(target)) => {
+                                self.note(&target);
+                                if target.kind == TargetKind::Type
+                                    && !target.declared.is_empty()
+                                {
+                                    let declared = target.declared.clone();
+                                    Self::rename_segment(
+                                        &mut node.path,
+                                        0,
+                                        &declared,
+                                    );
+                                }
+                            }
+                            Ok(None) => {
+                                self.fail(
+                                    ident.span(),
+                                    format!("unresolved name `{name}` in typed frontend"),
+                                );
+                            }
+                            Err(()) => {
+                                self.fail(
+                                    ident.span(),
+                                    format!("ambiguous name `{name}` in typed frontend"),
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            visit_mut::visit_expr_path_mut(self, node);
+            return;
+        }
+        if self.lookup(&first).is_some()
+            || EXTERNAL_ROOTS.contains(&first.as_str())
+        {
+            visit_mut::visit_expr_path_mut(self, node);
+            return;
+        }
+        let Some(span) = first_span else {
+            return;
+        };
+        let last_index = segments.len().saturating_sub(1);
+        match self.index.resolve_path(self.unit, &segments, 0) {
+            Err(()) => {
+                self.fail(
+                    span,
+                    format!(
+                        "ambiguous name `{}` in typed frontend",
+                        segments.join("::")
+                    ),
+                );
+            }
+            Ok(Some(target)) => {
+                self.note(&target);
+                match target.kind {
+                    TargetKind::AssocFn
+                    | TargetKind::AssocConst
+                    | TargetKind::AssocType
+                    | TargetKind::Variant => {
+                        let declared = target.declared.clone();
+                        if last_index > 0 {
+                            Self::rename_segment(
+                                &mut node.path,
+                                last_index - 1,
+                                &declared,
+                            );
+                        }
+                    }
+                    TargetKind::Type if !target.declared.is_empty() => {
+                        let declared = target.declared.clone();
+                        Self::rename_segment(
+                            &mut node.path,
+                            last_index,
+                            &declared,
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            Ok(None) => {
+                let last = segments.last().cloned().unwrap_or_default();
+                let first_upper = first
+                    .chars()
+                    .next()
+                    .is_some_and(|character| character.is_ascii_uppercase());
+                if PRIMITIVE_TYPES.contains(&first.as_str())
+                    || matches!(first.as_str(), "fs" | "json")
+                {
+                    // Primitive and external roots keep the old behavior.
+                } else if first_upper {
+                    if PRELUDE_TYPES.contains(&first.as_str())
+                        || self.index.imports_name(self.unit, &first)
+                    {
+                        // Prelude and imported library types are gated downstream.
+                    } else if self.index.declares_type(&first) {
+                        if last != "default" {
+                            self.fail(
+                                span,
+                                format!(
+                                    "unresolved name `{}` in typed frontend",
+                                    segments.join("::")
+                                ),
+                            );
+                        }
+                    } else {
+                        self.fail(
+                            span,
+                            format!(
+                                "unresolved name `{}` in typed frontend",
+                                segments.join("::")
+                            ),
+                        );
+                    }
+                } else {
+                    self.fail(
+                        span,
+                        format!(
+                            "unresolved name `{}` in typed frontend",
+                            segments.join("::")
+                        ),
+                    );
+                }
+            }
         }
         visit_mut::visit_expr_path_mut(self, node);
     }
 
+    fn visit_expr_struct_mut(&mut self, node: &mut syn::ExprStruct) {
+        if node.qself.is_none() {
+            self.resolve_struct_path(&mut node.path);
+        }
+        visit_mut::visit_expr_struct_mut(self, node);
+    }
+
+    fn visit_pat_struct_mut(&mut self, node: &mut syn::PatStruct) {
+        if node.qself.is_none() {
+            self.resolve_struct_path(&mut node.path);
+        }
+        visit_mut::visit_pat_struct_mut(self, node);
+    }
     fn visit_expr_mut(&mut self, node: &mut Expr) {
         if let Expr::Closure(closure) = node {
             self.push();
@@ -625,5 +1771,224 @@ mod tests {
         assert!(output.contains("let x__1 = 1"), "{output}");
         assert!(output.contains("let x__2 = 2"), "{output}");
         assert!(!output.contains("let x__1 = 2"), "{output}");
+    }
+
+    fn resolve_error(source: &str) -> Error {
+        let mut file = syn::parse_file(source).expect("parse");
+        crate::frontend::expand::expand_file(&mut file).expect("expand");
+        let index = ItemIndex::new(std::slice::from_ref(&file));
+        let mut report = NameReport::default();
+        resolve_file(&mut file, &index, &mut report)
+            .expect_err("resolve must fail")
+    }
+
+    fn typed(
+        entry: &str,
+        modules: &[crate::Module<'_>],
+    ) -> Result<String, Error> {
+        let text = format!(
+            "use noctalia_rs::{{Context, Op, Result}};\nuse serde_json::json;\n\n{entry}\n"
+        );
+        let options = crate::Options {
+            handler: "handler",
+            entry: "widget",
+            state_key: "hello.state",
+            kind: crate::EntryKind::Widget,
+            strings: &["message", "name"],
+            settings: &["message", "name"],
+            module: "main",
+            modules,
+            native: crate::NativeMode::Deny,
+            strict: None,
+        };
+        crate::frontend::compile_typed(&text, &options)
+            .map(|compiled| compiled.source)
+    }
+
+    fn typed_ok(entry: &str, modules: &[crate::Module<'_>]) -> String {
+        typed(entry, modules).expect("typed compile")
+    }
+
+    #[test]
+    fn plain_import_from_a_deep_module_inlines_the_target() {
+        let source = typed_ok(
+            "mod outer { pub mod inner { pub fn label() -> &'static str { \"plain\" } } } use outer::inner::label; fn handler(_ctx: &Context) -> Result<Vec<Op>> { Ok(vec![Op::log(label())]) }",
+            &[],
+        );
+        assert!(source.contains("__t1 = \"plain\""), "{source}");
+        assert!(source.contains("noctalia.log(__t1)"), "{source}");
+    }
+
+    #[test]
+    fn renamed_import_inlines_the_original_target() {
+        let source = typed_ok(
+            "mod other { pub fn label() -> &'static str { \"renamed\" } } use other::label as renamed_label; fn handler(_ctx: &Context) -> Result<Vec<Op>> { Ok(vec![Op::log(renamed_label())]) }",
+            &[],
+        );
+        assert!(source.contains("__t1 = \"renamed\""), "{source}");
+        assert!(source.contains("noctalia.log(__t1)"), "{source}");
+    }
+
+    #[test]
+    fn glob_import_inlines_the_target() {
+        let source = typed_ok(
+            "mod outer { pub mod inner { pub fn label() -> &'static str { \"glob\" } } } use outer::inner::*; fn handler(_ctx: &Context) -> Result<Vec<Op>> { Ok(vec![Op::log(label())]) }",
+            &[],
+        );
+        assert!(source.contains("__t1 = \"glob\""), "{source}");
+        assert!(source.contains("noctalia.log(__t1)"), "{source}");
+    }
+
+    #[test]
+    fn cyclic_glob_imports_terminate_and_resolve() {
+        let source = typed_ok(
+            "mod outer { pub mod a { pub use super::b::*; pub use super::home::*; } pub mod b { pub use super::a::*; } pub mod home { pub fn label() -> &'static str { \"cycle\" } } } use outer::a::*; fn handler(_ctx: &Context) -> Result<Vec<Op>> { Ok(vec![Op::log(label())]) }",
+            &[],
+        );
+        assert!(source.contains("__t1 = \"cycle\""), "{source}");
+        assert!(source.contains("noctalia.log(__t1)"), "{source}");
+    }
+
+    #[test]
+    fn reexport_chain_inlines_the_original_target() {
+        let source = typed_ok(
+            "mod inner { pub fn label() -> &'static str { \"reexport\" } } mod mid { pub use crate::inner::label; } mod outer { pub use super::mid::label as exported; } use outer::exported; fn handler(_ctx: &Context) -> Result<Vec<Op>> { Ok(vec![Op::log(exported())]) }",
+            &[],
+        );
+        assert!(source.contains("__t1 = \"reexport\""), "{source}");
+        assert!(source.contains("noctalia.log(__t1)"), "{source}");
+    }
+
+    #[test]
+    fn crate_self_and_super_paths_resolve_and_emit_the_target() {
+        let body = "mod outer { pub fn suffix() -> &'static str { \"!\" } pub mod inner { pub fn other() -> &'static str { \"self-path\" } pub fn label() -> &'static str { super::suffix() } pub fn via_crate() -> &'static str { crate::outer::suffix() } pub fn via_self() -> &'static str { self::other() } } }";
+        let found = report(&format!(
+            "{body} fn main() {{ let _ = crate::outer::inner::label(); let _ = super_path_marker(); }} fn super_path_marker() {{}}"
+        ));
+        assert!(found.functions.contains(&"suffix".to_owned()), "{found:?}");
+        assert!(found.functions.contains(&"label".to_owned()), "{found:?}");
+        let source = typed_ok(
+            &format!(
+                "{body} fn handler(_ctx: &Context) -> Result<Vec<Op>> {{ Ok(vec![Op::log(outer::inner::label()), Op::log(outer::inner::via_crate()), Op::log(outer::inner::via_self())]) }}"
+            ),
+            &[],
+        );
+        assert!(source.contains("return \"!\""), "{source}");
+        assert!(source.contains("return \"self-path\""), "{source}");
+        assert!(source.contains("noctalia.log(__t"), "{source}");
+    }
+
+    #[test]
+    fn associated_items_on_an_aliased_type_call_the_declared_impl() {
+        let source = typed_ok(
+            "mod other { pub struct Widget; impl Widget { pub fn make_label() -> &'static str { \"assoc\" } pub const LABEL: &'static str = \"assoc-const\"; } } use other::Widget as W; fn handler(_ctx: &Context) -> Result<Vec<Op>> { Ok(vec![Op::log(W::make_label()), Op::log(W::LABEL)]) }",
+            &[],
+        );
+        assert!(source.contains("__t1 = \"assoc\""), "{source}");
+        assert!(source.contains("noctalia.log(__t1)"), "{source}");
+        assert!(source.contains("noctalia.log(\"assoc-const\")"), "{source}");
+    }
+
+    #[test]
+    fn imported_constant_expression_is_emitted_as_its_value() {
+        let source = typed_ok(
+            "mod outer { pub mod inner { pub const ANSWER: u32 = 40 + 2; } } use outer::inner::ANSWER as renamed_answer; fn handler(_ctx: &Context) -> Result<Vec<Op>> { let value = renamed_answer; Ok(vec![Op::log(format!(\"{}\", value))]) }",
+            &[],
+        );
+        assert!(source.contains("noctalia.log"), "{source}");
+        assert!(source.contains("42"), "{source}");
+    }
+
+    #[test]
+    fn renamed_import_from_an_external_module_inlines_the_target() {
+        let modules = [crate::Module {
+            path: "helpers",
+            source: "pub fn label() -> &'static str { \"external\" }",
+        }];
+        let source = typed_ok(
+            "mod helpers; use crate::helpers::label as renamed_label; fn handler(_ctx: &Context) -> Result<Vec<Op>> { Ok(vec![Op::log(renamed_label())]) }",
+            &modules,
+        );
+        assert!(source.contains("__t1 = \"external\""), "{source}");
+        assert!(source.contains("noctalia.log(__t1)"), "{source}");
+    }
+
+    #[test]
+    fn ambiguous_glob_imports_fail_closed_with_a_position() {
+        let error = resolve_error(
+            "mod a { pub fn shared() -> &'static str { \"a\" } } mod b { pub fn shared() -> &'static str { \"b\" } } use a::*; use b::*; fn main() { let _ = shared(); }",
+        );
+        assert!(error.message.contains("ambiguous"), "{error:?}");
+        assert!(error.line > 0 && error.column > 0, "{error:?}");
+    }
+
+    #[test]
+    fn unknown_qualified_paths_fail_closed_with_a_position() {
+        let error = resolve_error(
+            "mod a { pub fn present() -> &'static str { \"a\" } } fn main() { let _ = crate::a::missing(); }",
+        );
+        assert!(error.message.contains("unresolved"), "{error:?}");
+        assert!(error.line > 0 && error.column > 0, "{error:?}");
+    }
+
+    #[test]
+    fn prelude_vec_new_is_not_rewritten_to_a_crate_new() {
+        let source = typed_ok(
+            "struct Foo; impl Foo { pub fn new() -> &'static str { \"foo-new\" } } fn handler(_ctx: &Context) -> Result<Vec<Op>> { let _items: Vec<String> = Vec::new(); Ok(vec![Op::log(Foo::new())]) }",
+            &[],
+        );
+        assert!(source.contains("__t1 = \"foo-new\""), "{source}");
+        assert!(source.contains("setmetatable({},"), "{source}");
+    }
+
+    #[test]
+    fn unknown_associated_item_on_a_crate_type_fails_closed() {
+        let error = resolve_error(
+            "struct Widget; impl Widget { pub fn present() -> &'static str { \"a\" } } fn main() { let _ = Widget::missing(); }",
+        );
+        assert!(error.message.contains("unresolved"), "{error:?}");
+        assert!(error.line > 0 && error.column > 0, "{error:?}");
+    }
+
+    #[test]
+    fn unknown_qualified_struct_path_fails_closed() {
+        let error =
+            resolve_error("fn main() { let _ = foo::Widget { x: 1 }; }");
+        assert!(error.message.contains("unresolved"), "{error:?}");
+        assert!(error.line > 0 && error.column > 0, "{error:?}");
+    }
+
+    #[test]
+    fn nested_external_module_super_path_uses_its_parent() {
+        let mut files = vec![
+            syn::parse_file(
+                "mod util; pub fn suffix() -> &'static str { \"nested\" } pub fn label() -> &'static str { util::value() }",
+            )
+            .expect("parse common"),
+            syn::parse_file("pub fn suffix() -> &'static str { \"wrong\" }")
+                .expect("parse other"),
+            syn::parse_file("pub fn value() -> &'static str { super::suffix() }")
+                .expect("parse util"),
+        ];
+        for file in &mut files {
+            crate::frontend::expand::expand_file(file).expect("expand");
+        }
+        let index = ItemIndex::new(&files);
+        let mut report = NameReport::default();
+        resolve_file(&mut files[2], &index, &mut report)
+            .expect("super resolves through the parent module");
+        assert!(
+            report.functions.contains(&"suffix".to_owned()),
+            "{report:?}"
+        );
+    }
+
+    #[test]
+    fn type_alias_assoc_conflicting_with_a_local_impl_fails_closed() {
+        let error = resolve_error(
+            "mod other { pub struct Widget; impl Widget { pub fn make() -> &'static str { \"other\" } } } struct Widget; impl Widget { pub fn make() -> &'static str { \"local\" } } type W = other::Widget; fn main() { let _ = W::make(); }",
+        );
+        assert!(error.message.contains("ambiguous"), "{error:?}");
+        assert!(error.line > 0 && error.column > 0, "{error:?}");
     }
 }
