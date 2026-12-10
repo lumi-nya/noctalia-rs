@@ -230,9 +230,17 @@ impl ItemIndex {
                     self.units[id].statics.insert(item.ident.to_string());
                 }
                 Item::Struct(item) => {
-                    self.units[id]
-                        .types
-                        .insert(item.ident.to_string(), TypeDecl::Plain);
+                    let name = item.ident.to_string();
+                    self.units[id].types.insert(name.clone(), TypeDecl::Plain);
+                    if derives_default(&item.attrs)
+                        && matches!(item.fields, syn::Fields::Named(_))
+                    {
+                        self.units[id]
+                            .assoc
+                            .entry(name)
+                            .or_default()
+                            .insert("default".to_owned(), AssocKind::Fn);
+                    }
                 }
                 Item::Enum(item) => {
                     let variants = item
@@ -240,10 +248,10 @@ impl ItemIndex {
                         .iter()
                         .map(|variant| variant.ident.to_string())
                         .collect();
-                    self.units[id].types.insert(
-                        item.ident.to_string(),
-                        TypeDecl::Enum(variants),
-                    );
+                    let name = item.ident.to_string();
+                    self.units[id]
+                        .types
+                        .insert(name.clone(), TypeDecl::Enum(variants));
                 }
                 Item::Union(item) => {
                     self.units[id]
@@ -937,6 +945,46 @@ impl ItemIndex {
     }
 }
 
+fn derives_default(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        let mut found = false;
+        if attr.path().is_ident("derive") {
+            let _ = attr.parse_nested_meta(|meta| {
+                if meta
+                    .path
+                    .segments
+                    .last()
+                    .is_some_and(|segment| segment.ident == "Default")
+                {
+                    found = true;
+                }
+                Ok(())
+            });
+        }
+        found
+    })
+}
+fn impl_type_path(ty: &syn::Type) -> Option<Vec<String>> {
+    match ty {
+        syn::Type::Path(path) => {
+            let segments: Vec<String> = path
+                .path
+                .segments
+                .iter()
+                .map(|segment| segment.ident.to_string())
+                .collect();
+            if segments.is_empty() {
+                None
+            } else {
+                Some(segments)
+            }
+        }
+        syn::Type::Reference(reference) => impl_type_path(&reference.elem),
+        syn::Type::Paren(paren) => impl_type_path(&paren.elem),
+        syn::Type::Group(group) => impl_type_path(&group.elem),
+        _ => None,
+    }
+}
 fn impl_type_name(ty: &syn::Type) -> Option<String> {
     match ty {
         syn::Type::Path(path) => path
@@ -978,6 +1026,7 @@ pub(super) fn resolve_file(
         error: None,
         unit,
         plain_params: false,
+        self_types: Vec::new(),
     };
     resolver.visit_file_mut(file);
     match resolver.error {
@@ -1025,6 +1074,7 @@ struct Resolver<'a> {
     error: Option<Error>,
     unit: usize,
     plain_params: bool,
+    self_types: Vec<Option<Vec<String>>>,
 }
 
 impl Resolver<'_> {
@@ -1136,12 +1186,111 @@ impl Resolver<'_> {
         }
     }
 
+    fn resolve_self(&mut self, path: &mut syn::Path, span: proc_macro2::Span) {
+        let segments = Self::segments_of(path);
+        let display = segments.join("::");
+        let type_path = match self.self_types.last().cloned() {
+            Some(Some(path)) => path,
+            _ => {
+                self.fail(
+                    span,
+                    format!("unresolved name `{display}` in typed frontend"),
+                );
+                return;
+            }
+        };
+        if segments.len() != 2 {
+            self.fail(
+                span,
+                format!("unresolved name `{display}` in typed frontend"),
+            );
+            return;
+        }
+        let last_name = type_path.last().cloned().unwrap_or_default();
+        let mut resolved =
+            self.index
+                .assoc_target(self.unit, &last_name, &segments[1], 0);
+        if type_path.len() > 1 {
+            match self.index.resolve_path(self.unit, &type_path, 0) {
+                Ok(Some(target))
+                    if target.kind == TargetKind::Type
+                        && !target.declared.is_empty() =>
+                {
+                    let qualified = self.index.assoc_target(
+                        target.unit,
+                        &target.declared,
+                        &segments[1],
+                        0,
+                    );
+                    resolved = match (qualified, resolved) {
+                        (Ok(Some(qualified_hit)), Ok(Some(last_hit))) => {
+                            if qualified_hit == last_hit {
+                                Ok(Some(qualified_hit))
+                            } else {
+                                Err(())
+                            }
+                        }
+                        (Ok(Some(qualified_hit)), Ok(None)) => {
+                            Ok(Some(qualified_hit))
+                        }
+                        (Ok(Some(_)), Err(())) => Err(()),
+                        (Ok(None), Ok(Some(_))) => Err(()),
+                        (Ok(None), other) => other,
+                        (Err(()), _) => Err(()),
+                    };
+                }
+                Err(()) => {
+                    resolved = Err(());
+                }
+                _ => {}
+            }
+        }
+        match resolved {
+            Ok(Some(target)) => {
+                self.note(&target);
+                if matches!(
+                    target.kind,
+                    TargetKind::AssocFn
+                        | TargetKind::AssocConst
+                        | TargetKind::AssocType
+                        | TargetKind::Variant
+                ) && !target.declared.is_empty()
+                {
+                    let declared = target.declared.clone();
+                    Self::rename_segment(path, 0, &declared);
+                }
+            }
+            Ok(None) => {
+                self.fail(
+                    span,
+                    format!("unresolved name `{display}` in typed frontend"),
+                );
+            }
+            Err(()) => {
+                self.fail(
+                    span,
+                    format!("ambiguous name `{display}` in typed frontend"),
+                );
+            }
+        }
+    }
     fn resolve_struct_path(&mut self, path: &mut syn::Path) {
         let segments = Self::segments_of(path);
         let Some(first) = segments.first().cloned() else {
             return;
         };
         if EXTERNAL_ROOTS.contains(&first.as_str()) {
+            return;
+        }
+        if first == "Self" {
+            if segments.len() > 1 {
+                let span = path
+                    .segments
+                    .first()
+                    .map(|segment| segment.ident.span())
+                    .unwrap_or_else(proc_macro2::Span::call_site);
+                self.resolve_self(path, span);
+            }
             return;
         }
         let Some(last) = path.segments.last().cloned() else {
@@ -1237,8 +1386,15 @@ impl Resolver<'_> {
 }
 
 impl VisitMut for Resolver<'_> {
+    fn visit_item_impl_mut(&mut self, node: &mut syn::ItemImpl) {
+        self.self_types.push(impl_type_path(&node.self_ty));
+        visit_mut::visit_item_impl_mut(self, node);
+        self.self_types.pop();
+    }
     fn visit_item_fn_mut(&mut self, node: &mut syn::ItemFn) {
+        let saved_self_types = std::mem::take(&mut self.self_types);
         self.function(&node.attrs, &mut node.sig, &mut node.block);
+        self.self_types = saved_self_types;
     }
 
     fn visit_impl_item_fn_mut(&mut self, node: &mut syn::ImplItemFn) {
@@ -1366,6 +1522,11 @@ impl VisitMut for Resolver<'_> {
         let Some(span) = first_span else {
             return;
         };
+        if first == "Self" {
+            self.resolve_self(&mut node.path, span);
+            visit_mut::visit_expr_path_mut(self, node);
+            return;
+        }
         let last_index = segments.len().saturating_sub(1);
         match self.index.resolve_path(self.unit, &segments, 0) {
             Err(()) => {
@@ -1452,6 +1613,43 @@ impl VisitMut for Resolver<'_> {
         visit_mut::visit_expr_path_mut(self, node);
     }
 
+    fn visit_pat_mut(&mut self, node: &mut syn::Pat) {
+        if let syn::Pat::Path(path_pat) = node
+            && path_pat.qself.is_none()
+        {
+            let segments = Self::segments_of(&path_pat.path);
+            if segments.first().is_some_and(|part| part == "Self")
+                && segments.len() > 1
+            {
+                let span = path_pat
+                    .path
+                    .segments
+                    .first()
+                    .map(|segment| segment.ident.span())
+                    .unwrap_or_else(proc_macro2::Span::call_site);
+                self.resolve_self(&mut path_pat.path, span);
+            }
+        }
+        visit_mut::visit_pat_mut(self, node);
+    }
+
+    fn visit_pat_tuple_struct_mut(&mut self, node: &mut syn::PatTupleStruct) {
+        if node.qself.is_none() {
+            let segments = Self::segments_of(&node.path);
+            if segments.first().is_some_and(|part| part == "Self")
+                && segments.len() > 1
+            {
+                let span = node
+                    .path
+                    .segments
+                    .first()
+                    .map(|segment| segment.ident.span())
+                    .unwrap_or_else(proc_macro2::Span::call_site);
+                self.resolve_self(&mut node.path, span);
+            }
+        }
+        visit_mut::visit_pat_tuple_struct_mut(self, node);
+    }
     fn visit_expr_struct_mut(&mut self, node: &mut syn::ExprStruct) {
         if node.qself.is_none() {
             self.resolve_struct_path(&mut node.path);
@@ -2163,6 +2361,103 @@ mod tests {
             "mod other { pub struct Widget; impl Widget { pub fn make() -> &'static str { \"other\" } } } struct Widget; impl Widget { pub fn make() -> &'static str { \"local\" } } type W = other::Widget; fn main() { let _ = W::make(); }",
         );
         assert!(error.message.contains("ambiguous"), "{error:?}");
+        assert!(error.line > 0 && error.column > 0, "{error:?}");
+    }
+    #[test]
+    fn self_assoc_call_in_an_impl_in_another_module_emits_the_impl_function() {
+        let source = typed_ok(
+            "mod duration { pub struct Duration; impl Duration { pub const DAY: i64 = 86400; pub fn format(total: i64) -> &'static str { Self::days(total) } fn days(total: i64) -> &'static str { if total >= Self::DAY { \"days\" } else { \"short\" } } } } mod widget { pub fn label() -> &'static str { crate::duration::Duration::format(90000) } } fn handler(_ctx: &Context) -> Result<Vec<Op>> { Ok(vec![Op::log(widget::label())]) }",
+            &[],
+        );
+        assert!(source.contains("noctalia.log"), "{source}");
+        assert!(source.contains("\"days\""), "{source}");
+    }
+
+    #[test]
+    fn self_default_without_a_proven_default_impl_fails_closed() {
+        let error = resolve_error(
+            "struct Widget { label: &'static str } impl Widget { fn make() -> Self { Self::default() } } fn main() { let _ = Widget::make(); }",
+        );
+        assert!(
+            error.message.contains("unresolved name `Self::default`"),
+            "{error:?}"
+        );
+        assert!(error.line > 0 && error.column > 0, "{error:?}");
+    }
+
+    #[test]
+    fn self_default_with_a_proven_default_impl_emits_the_impl_function() {
+        let source = typed_ok(
+            "struct Widget { label: &'static str } impl Default for Widget { fn default() -> Self { Widget { label: \"dflt\" } } } impl Widget { fn make_label() -> &'static str { Self::default().label } } fn handler(_ctx: &Context) -> Result<Vec<Op>> { Ok(vec![Op::log(Widget::make_label())]) }",
+            &[],
+        );
+        assert!(source.contains("\"dflt\""), "{source}");
+        assert!(source.contains("noctalia.log"), "{source}");
+    }
+
+    #[test]
+    fn self_default_with_a_derived_default_impl_emits_the_default_value() {
+        let source = typed_ok(
+            "#[derive(Default)] struct Widget { label: String } impl Widget { fn make_label() -> String { Self::default().label } } fn handler(_ctx: &Context) -> Result<Vec<Op>> { Ok(vec![Op::log(Widget::make_label())]) }",
+            &[],
+        );
+        assert!(source.contains("label = \"\""), "{source}");
+    }
+
+    #[test]
+    fn self_assoc_inside_a_trait_impl_emits_the_impl_function() {
+        let source = typed_ok(
+            "trait Label { fn label() -> &'static str; fn shout() -> &'static str; } struct Widget; impl Label for Widget { fn label() -> &'static str { \"trait-label\" } fn shout() -> &'static str { Self::label() } } fn handler(_ctx: &Context) -> Result<Vec<Op>> { Ok(vec![Op::log(Widget::shout())]) }",
+            &[],
+        );
+        assert!(source.contains("\"trait-label\""), "{source}");
+        assert!(source.contains("noctalia.log"), "{source}");
+    }
+
+    #[test]
+    fn self_assoc_in_a_qualified_impl_header_emits_the_qualified_impl_function()
+    {
+        let source = typed_ok(
+            "mod other { pub struct Duration; impl Duration { pub fn label() -> &'static str { \"other-label\" } } } mod here { impl crate::other::Duration { pub fn make() -> &'static str { Self::label() } } } fn handler(_ctx: &Context) -> Result<Vec<Op>> { Ok(vec![Op::log(other::Duration::make())]) }",
+            &[],
+        );
+        assert!(source.contains("\"other-label\""), "{source}");
+        assert!(source.contains("noctalia.log"), "{source}");
+    }
+
+    #[test]
+    fn self_assoc_shadowed_by_a_local_type_fails_closed_as_ambiguous() {
+        let error = resolve_error(
+            "mod a { pub struct Duration; impl Duration { pub fn label() -> &'static str { \"a-label\" } } } mod b { pub struct Duration; impl Duration { pub fn label() -> &'static str { \"b-label\" } } } mod c { pub struct Duration; impl Duration { pub fn label() -> &'static str { \"c-label\" } } impl crate::b::Duration { pub fn make() -> &'static str { Self::label() } } } fn main() { let _ = b::Duration::make(); }",
+        );
+        assert!(
+            error.message.contains("ambiguous name `Self::label`"),
+            "{error:?}"
+        );
+        assert!(error.line > 0 && error.column > 0, "{error:?}");
+    }
+
+    #[test]
+    fn self_assoc_outside_an_impl_fails_closed() {
+        let error = resolve_error(
+            "struct Widget; impl Widget { pub fn present() -> &'static str { \"a\" } } fn main() { let _ = Self::present(); }",
+        );
+        assert!(
+            error.message.contains("unresolved name `Self::present`"),
+            "{error:?}"
+        );
+        assert!(error.line > 0 && error.column > 0, "{error:?}");
+    }
+
+    #[test]
+    fn self_trait_method_without_an_impl_for_the_type_fails_closed() {
+        let error = resolve_error(
+            "trait Greet { fn greet() -> &'static str; } struct Widget; impl Widget { fn make() -> &'static str { Self::greet() } } fn main() { let _ = Widget::make(); }",
+        );
+        assert!(
+            error.message.contains("unresolved name `Self::greet`"),
+            "{error:?}"
+        );
         assert!(error.line > 0 && error.column > 0, "{error:?}");
     }
 }
