@@ -591,7 +591,7 @@ UI props, effect classification, pure-crate lowering, and the strict Luau AST.
 Strict is a stricter contract than 0.4.0, so unmodified corpus adoption is lower.
 
 Measured with the corpus scan harness on the tree of `fddbae7`, the last code
-commit in the stack. The squash merge of #63 has the same code. Only this
+commit in the stack. The squash merge of \#63 has the same code. Only this
 documentation differs. Corpus: 366 plugins, 1,067 entries.
 
 | Mode | Entries generate | Scripts | Scripts parse | Output |
@@ -612,22 +612,22 @@ first error:
 
 | Layer | Change | Entries |
 | :-- | :-- | --: |
-| #43 typed UI props | `Props::new()` replaces a generic `json!` prop map | 76 |
-| #48 typed config | Config keys must be string literals declared in `noctalia.toml` | 52 |
-| #46 JSON model | No null in a table slot | 20 |
-| #42 compat-only APIs | `Context::Parts`, coroutine helpers, and `std::ptr` live in `noctalia_rs::compat` | 6 |
-| #55 local helper functions | Loop-condition place arguments and match escapes | 2 |
-| #52 typed callback ids | A typed callback id resolves to one id at compile time | 1 |
-| #54 byte types | No exact byte vector | 1 |
+| \#43 typed UI props | `Props::new()` replaces a generic `json!` prop map | 76 |
+| \#48 typed config | Config keys must be string literals declared in `noctalia.toml` | 52 |
+| \#46 JSON model | No null in a table slot | 20 |
+| \#42 compat-only APIs | `Context::Parts`, coroutine helpers, and `std::ptr` live in `noctalia_rs::compat` | 6 |
+| \#55 local helper functions | Loop-condition place arguments and match escapes | 2 |
+| \#52 typed callback ids | A typed callback id resolves to one id at compile time | 1 |
+| \#54 byte types | No exact byte vector | 1 |
 
 Of the 904 first errors at `bf14331`, 541 come from the new strict contract and
 363 from compiler limits that predate the stack. No entry panicked. The 70
 first-error classes are recorded with two examples each in the corpus scan run
-and in #63.
+and in \#63.
 
 One stack rule rejected valid source: a helper call with a place argument in a
 loop condition, which the loop-condition guard rejected because every argument
-was staged outside the loop. It was fixed in #63 and is covered by
+was staged outside the loop. It was fixed in \#63 and is covered by
 `strict_compiles_a_place_argument_in_a_loop_condition`. The other losses are the
 intended strict-first contract.
 
@@ -649,3 +649,50 @@ Baselines for the landed head are recorded by `md5.sh` and the entry scan in
 `baselines/<sha>-{strict,auto,off}-entry.json`, and
 `baselines/parse-<sha>-{strict,auto,off}.json`. Each file records the merge SHA
 that produced it. A baseline labelled with a different SHA is not reused.
+
+## December swarm re-measure at 62621fd
+
+Measured on main `62621fd` (the squash merge of \#73), before the 0.5.0
+release. Corpus: 366 plugins, 1,067 entries, unedited. The scan helper was
+rebuilt because the earlier worktree was gone. It uses absolute corpus paths
+throughout, since `include_str!` resolution drops named entries on relative
+paths. Before trusting it, the rebuilt helper reproduced the `8f80efd`
+baselines exactly: strict 139 entries generated and 139 / 139 scripts
+parsing, auto 270 scripts and 270 / 270 parsing, off 1,067 / 1,067. The
+corpus md5 snapshot (4,590 files) is identical before and after every run.
+
+| Mode | Entries enumerated | Generate OK | Scripts | Scripts parse | Work OK |
+| :-- | --: | --: | --: | --: | --: |
+| strict | 1,067 | 129 | 129 | 129 / 129 | 129 |
+| auto | 1,067 | 1,067 | 254 | 254 / 254 | 1,067 |
+| off | 1,067 | 1,067 | 0 | 0 | 1,067 |
+
+Auto work OK counts its 254 compiled entries plus 813 bridged entries
+(805 compile failures kept on the bridge plus 8 handlers not found in
+crate source, and no fatal errors). Off runs no compiler.
+
+Strict lost 10 entries against `8f80efd` (139 to 129) and gained none. All
+10 are \#73 fail-closed classes that previously generated a script but wrote
+the wrong target or could not express the control flow:
+
+| Class | Entries |
+| :-- | --: |
+| Assignment through a dereference not rooted at a proven static or an inlined `&mut` parameter | 7 |
+| `?` or `return` inside a match used as a value | 2 |
+| Helper call in a loop condition | 1 |
+
+The 10 entries are `dnf-updater/widget[0]`, `dropkitty/widget[0]`,
+`hypr-layout-switcher/service[0]`, `hyprland-visual-editor/service[0]`,
+`misr-quran-radio/widget[0]`, `mxmouse/widget[0]`, `spotify-lyrics/service[0]`,
+`upbeat/widget[0]`, `voxtype/widget[0]`, and `wayvibes/widget[0]`. Nine now
+fail with `file:line:column` in strict and keep their bridge in auto.
+`hyprland-visual-editor/service[0]` still generates a compiled script in
+auto. Auto lost 16 compiled scripts against `8f80efd` (270 to 254): 12
+dereference assignments, 3 match-as-value entries, and 1 native `&mut`
+parameter rejection, and none from the loop-condition class. No entry
+panicked.
+
+Baselines for this measure live in `.tmp/corpus-scan/`, labelled with
+`62621fd`: `md5/62621fd.json`, `results/62621fd-{strict,auto,off}-entry.json`,
+and `results/parse-62621fd-{strict,auto}.json`. A baseline labelled with a
+different SHA is not reused.
