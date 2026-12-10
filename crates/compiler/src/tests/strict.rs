@@ -2093,6 +2093,37 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     assert!(!call.contains("(n,"), "{output}");
 }
 
+/// Registering a later tuple static emits its initializer statements, so a
+/// byte-index check in an earlier argument must be captured before them.
+#[test]
+fn strict_snapshots_a_byte_index_before_a_later_static_initializer() {
+    let handler = r#"
+fn seed() -> Value { json!(1) }
+static PAIR: (Value, Value) = (seed(), json!(2));
+fn pick(first: i64, second: Value) -> i64 { first }
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let bytes = noctalia_rs::bytes::decode_hex("4142");
+    let out = pick(bytes[1], PAIR);
+    Ok(vec![Op::log(out.to_string())])
+}
+"#;
+    let output = compile_strict_assets(handler, &[]).expect("compile");
+    let body = output
+        .split("local function body_render()")
+        .nth(1)
+        .expect("render body");
+    let byte_check = body.find("byte index out of bounds").expect("byte check");
+    let static_init = body
+        .find("= 1\nend")
+        .expect("static initializer statements");
+    assert!(byte_check < static_init, "{body}");
+    let call = body
+        .lines()
+        .find(|line| line.contains("= __noctalia_helper_main__pick_"))
+        .expect("pick call");
+    assert!(!call.contains("byte index out of bounds"), "{body}");
+}
+
 /// An imported static resolves through the declaration's own name.
 #[test]
 fn strict_writes_a_static_through_an_alias() {
