@@ -79,10 +79,10 @@ pub fn compile_typed_with_report(
         .chain(options.modules.iter().map(|module| module.path.to_owned()))
         .collect::<Vec<_>>();
     let report = transform_named(&mut files, &file_names)?;
-    let entry_source = files[0].to_token_stream().to_string();
+    let entry_source = print_tokens(&files[0].to_token_stream());
     let module_sources = files[1..]
         .iter()
-        .map(|file| file.to_token_stream().to_string())
+        .map(|file| print_tokens(&file.to_token_stream()))
         .collect::<Vec<_>>();
     let modules = options
         .modules
@@ -109,6 +109,73 @@ pub fn compile_typed_with_report(
         },
     )?;
     Ok((compiled, report))
+}
+
+/// Prints a token stream with newlines at the spans' original lines, so the
+/// emitter reports errors at the source line instead of line 1.
+fn print_tokens(stream: &proc_macro2::TokenStream) -> String {
+    let mut out = String::new();
+    let mut line = 1usize;
+    let mut need_space = false;
+    print_stream(stream, &mut out, &mut line, &mut need_space);
+    out
+}
+
+fn print_stream(
+    stream: &proc_macro2::TokenStream,
+    out: &mut String,
+    line: &mut usize,
+    need_space: &mut bool,
+) {
+    for tree in stream.clone() {
+        let start = tree.span().start();
+        if start.line > *line {
+            for _ in *line..start.line {
+                out.push('\n');
+            }
+            *line = start.line;
+            out.push_str(&" ".repeat(start.column));
+            *need_space = false;
+        }
+        match &tree {
+            proc_macro2::TokenTree::Group(group) => {
+                let (open, close) = match group.delimiter() {
+                    proc_macro2::Delimiter::Parenthesis => ('(', ')'),
+                    proc_macro2::Delimiter::Brace => ('{', '}'),
+                    proc_macro2::Delimiter::Bracket => ('[', ']'),
+                    proc_macro2::Delimiter::None => ('\0', '\0'),
+                };
+                if *need_space && open != '\0' {
+                    out.push(' ');
+                }
+                if open != '\0' {
+                    out.push(open);
+                }
+                let mut inner_space = false;
+                print_stream(&group.stream(), out, line, &mut inner_space);
+                if close != '\0' {
+                    out.push(close);
+                }
+                *need_space = true;
+            }
+            proc_macro2::TokenTree::Punct(punct) => {
+                if *need_space {
+                    out.push(' ');
+                }
+                out.push(punct.as_char());
+                *need_space = punct.spacing() == proc_macro2::Spacing::Alone
+                    && punct.as_char() != '\'';
+            }
+            proc_macro2::TokenTree::Ident(_)
+            | proc_macro2::TokenTree::Literal(_) => {
+                if *need_space {
+                    out.push(' ');
+                }
+                out.push_str(&tree.to_string());
+                *need_space = true;
+            }
+        }
+    }
 }
 
 fn visit_vec_elements<V: syn::visit_mut::VisitMut>(
@@ -548,7 +615,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     }
 
     #[test]
-    #[ignore = "blocker matches-scrutinee: Hir rejects with unknown variable ctx (names pass)"]
     fn hir_parity_matches_macro_scrutinee() {
         assert_source_hir_parity(
             "matches_macro",
@@ -567,7 +633,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     }
 
     #[test]
-    #[ignore = "blocker if-let-matches: Hir rejects with unknown variable value (names pass)"]
     fn hir_parity_if_let_binding_in_matches() {
         assert_source_hir_parity(
             "if_let_tuples",
@@ -591,7 +656,6 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
     }
 
     #[test]
-    #[ignore = "blocker matches-binding: Hir rejects with unknown variable mode (names pass)"]
     fn hir_parity_binding_in_matches() {
         assert_source_hir_parity(
             "nested_matches",

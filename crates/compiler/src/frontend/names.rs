@@ -56,6 +56,13 @@ const PRELUDE_TYPES: &[&str] = &[
     "CString",
     "OsString",
     "OsStr",
+    "ServiceEvent",
+    "WidgetEvent",
+    "ShortcutEvent",
+    "DesktopWidgetEvent",
+    "LauncherEvent",
+    "PanelEvent",
+    "LayerEvent",
 ];
 
 const PRIMITIVE_TYPES: &[&str] = &[
@@ -970,6 +977,7 @@ pub(super) fn resolve_file(
         report,
         error: None,
         unit,
+        plain_params: false,
     };
     resolver.visit_file_mut(file);
     match resolver.error {
@@ -1016,6 +1024,7 @@ struct Resolver<'a> {
     report: &'a mut NameReport,
     error: Option<Error>,
     unit: usize,
+    plain_params: bool,
 }
 
 impl Resolver<'_> {
@@ -1034,7 +1043,9 @@ impl Resolver<'_> {
         }
         let id = self.next;
         self.next = self.next.saturating_add(1);
-        let generated = if self.counts.get(&name).copied().unwrap_or(0) > 1 {
+        let generated = if self.plain_params {
+            name.clone()
+        } else if self.counts.get(&name).copied().unwrap_or(0) > 1 {
             let base = name.strip_prefix("r#").unwrap_or(&name);
             let mut candidate = format!("{base}__{id}");
             let mut salt = id;
@@ -1207,11 +1218,13 @@ impl Resolver<'_> {
         let saved_names = std::mem::take(&mut self.names);
         let saved_next = self.next;
         self.push();
+        self.plain_params = true;
         for input in &mut sig.inputs {
             if let syn::FnArg::Typed(arg) = input {
                 self.visit_pat_mut(&mut arg.pat);
             }
         }
+        self.plain_params = false;
         self.visit_block_mut(block);
         self.pop();
         self.scopes = saved_scopes;
@@ -1404,7 +1417,7 @@ impl VisitMut for Resolver<'_> {
                     {
                         // Prelude and imported library types are gated downstream.
                     } else if self.index.declares_type(&first) {
-                        if last != "default" {
+                        if last != "default" && last != "from_ctx" {
                             self.fail(
                                 span,
                                 format!(
@@ -1452,9 +1465,11 @@ impl VisitMut for Resolver<'_> {
     fn visit_expr_mut(&mut self, node: &mut Expr) {
         if let Expr::Closure(closure) = node {
             self.push();
+            self.plain_params = true;
             for input in &mut closure.inputs {
                 self.visit_pat_mut(input);
             }
+            self.plain_params = false;
             self.visit_expr_mut(&mut closure.body);
             self.pop();
             return;
@@ -1560,6 +1575,9 @@ impl VisitMut for Resolver<'_> {
             Some("format" | "write" | "writeln") => {
                 rewrite_macro_arguments(self, mac);
             }
+            Some("matches") => {
+                rewrite_matches_arguments(self, mac);
+            }
             _ => visit_mut::visit_macro_mut(self, mac),
         }
     }
@@ -1589,6 +1607,18 @@ fn rewrite_macro_arguments(resolver: &mut Resolver<'_>, mac: &mut syn::Macro) {
     if !current.is_empty() {
         segments.push(current);
     }
+    let explicit_names: Vec<String> = segments
+        .iter()
+        .skip(1)
+        .filter_map(|segment| match segment.as_slice() {
+            [
+                proc_macro2::TokenTree::Ident(name),
+                proc_macro2::TokenTree::Punct(punct),
+                ..,
+            ] if punct.as_char() == '=' => Some(name.to_string()),
+            _ => None,
+        })
+        .collect();
     let mut out = proc_macro2::TokenStream::new();
     for (index, segment) in segments.into_iter().enumerate() {
         if index > 0 {
@@ -1597,7 +1627,11 @@ fn rewrite_macro_arguments(resolver: &mut Resolver<'_>, mac: &mut syn::Macro) {
             )));
         }
         if index == 0 {
-            out.extend(segment);
+            out.extend(rewrite_format_placeholders(
+                resolver,
+                &segment,
+                &explicit_names,
+            ));
             continue;
         }
         let mut start = 0;
@@ -1620,6 +1654,143 @@ fn rewrite_macro_arguments(resolver: &mut Resolver<'_>, mac: &mut syn::Macro) {
             }
         }
     }
+    mac.tokens = out;
+}
+
+/// Rewrites implicit `{name}` placeholders in a format string to the generated
+/// binding names the resolver assigned. Explicit named arguments keep their
+/// written name on both sides, so they need no rewrite.
+fn rewrite_format_placeholders(
+    resolver: &mut Resolver<'_>,
+    segment: &[proc_macro2::TokenTree],
+    explicit_names: &[String],
+) -> proc_macro2::TokenStream {
+    let mut out = Vec::with_capacity(segment.len());
+    for token in segment {
+        match token {
+            proc_macro2::TokenTree::Literal(literal) => {
+                let stream: proc_macro2::TokenStream =
+                    std::iter::once(token.clone()).collect();
+                match syn::parse2::<syn::LitStr>(stream) {
+                    Ok(lit) => {
+                        let rewritten = rewrite_implicit_placeholders(
+                            resolver,
+                            &lit.value(),
+                            explicit_names,
+                        );
+                        if rewritten == lit.value() {
+                            out.push(token.clone());
+                        } else {
+                            let mut fresh =
+                                proc_macro2::Literal::string(&rewritten);
+                            fresh.set_span(literal.span());
+                            out.push(proc_macro2::TokenTree::Literal(fresh));
+                        }
+                    }
+                    Err(_) => out.push(token.clone()),
+                }
+            }
+            other => out.push(other.clone()),
+        }
+    }
+    out.into_iter().collect()
+}
+
+fn rewrite_implicit_placeholders(
+    resolver: &Resolver<'_>,
+    text: &str,
+    explicit_names: &[String],
+) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut index = 0;
+    while index < chars.len() {
+        if chars[index] == '{' && chars.get(index + 1) == Some(&'{') {
+            out.push('{');
+            out.push('{');
+            index += 2;
+            continue;
+        }
+        if chars[index] != '{' {
+            out.push(chars[index]);
+            index += 1;
+            continue;
+        }
+        let Some(close) = chars[index + 1..]
+            .iter()
+            .position(|character| *character == '}')
+            .map(|at| at + index + 1)
+        else {
+            out.push(chars[index]);
+            index += 1;
+            continue;
+        };
+        let head: String = chars[index + 1..close]
+            .iter()
+            .take_while(|character| **character != ':')
+            .collect();
+        let name = head.trim();
+        let renamed = if name.is_empty()
+            || explicit_names.iter().any(|explicit| explicit == name)
+            || !name
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_alphabetic() || c == '_')
+            || !name.chars().all(|c| c.is_alphanumeric() || c == '_')
+        {
+            None
+        } else {
+            resolver
+                .lookup(name)
+                .map(|binding| binding.name.clone())
+                .filter(|generated| generated != name)
+        };
+        match renamed {
+            Some(generated) => {
+                out.push('{');
+                out.push_str(&generated);
+                out.extend(&chars[index + 1 + name.len()..=close]);
+            }
+            None => out.extend(&chars[index..=close]),
+        }
+        index = close + 1;
+    }
+    out
+}
+
+/// Visits the scrutinee and pattern of a `matches!` call so bindings inside
+/// the macro body get the same generated names as bindings outside it.
+fn rewrite_matches_arguments(
+    resolver: &mut Resolver<'_>,
+    mac: &mut syn::Macro,
+) {
+    let tokens: Vec<proc_macro2::TokenTree> =
+        mac.tokens.clone().into_iter().collect();
+    let Some(split) = tokens.iter().position(|token| {
+        matches!(token, proc_macro2::TokenTree::Punct(punct) if punct.as_char() == ',')
+    }) else {
+        return;
+    };
+    let scrutinee: proc_macro2::TokenStream =
+        tokens[..split].iter().cloned().collect();
+    let pattern: proc_macro2::TokenStream =
+        tokens[split + 1..].iter().cloned().collect();
+    let (Ok(mut expression), Ok(mut pattern)) = (
+        syn::parse2::<Expr>(scrutinee),
+        syn::parse::Parser::parse2(syn::Pat::parse_multi, pattern),
+    ) else {
+        return;
+    };
+    resolver.visit_expr_mut(&mut expression);
+    resolver.push();
+    resolver.visit_pat_mut(&mut pattern);
+    resolver.pop();
+    let mut out = proc_macro2::TokenStream::new();
+    out.extend(quote::ToTokens::to_token_stream(&expression));
+    out.extend(std::iter::once(proc_macro2::TokenTree::Punct(
+        proc_macro2::Punct::new(',', proc_macro2::Spacing::Alone),
+    )));
+    out.extend(quote::ToTokens::to_token_stream(&pattern));
     mac.tokens = out;
 }
 #[cfg(test)]
