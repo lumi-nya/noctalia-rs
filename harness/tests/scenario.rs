@@ -200,39 +200,36 @@ fn load_rejects_a_scenario_without_bounds() {
 }
 
 #[test]
-fn load_rejects_a_scenario_without_a_raw_check() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let error = load_steps(
-        dir.path(),
-        r#"{"timeout_ms": 1000, "max_wait_ms": 1000}"#,
-        r#"[{"shot": "bar"}]"#,
-    )
-    .expect_err("screenshots only");
-    assert!(error.contains("no expect step"), "{error}");
-}
-
-#[test]
-fn load_rejects_an_expect_with_two_sources() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let error = load_steps(
-        dir.path(),
-        r#"{"timeout_ms": 1000, "max_wait_ms": 1000}"#,
-        r#"[{"expect": {"run": "noctalia msg status", "file": "timers.json", "equals": "ok"}}]"#,
-    )
-    .expect_err("two sources");
-    assert!(error.contains("exactly one of run or file"), "{error}");
-}
-
-#[test]
-fn load_rejects_an_expect_without_a_comparison() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let error = load_steps(
-        dir.path(),
-        r#"{"timeout_ms": 1000, "max_wait_ms": 1000}"#,
-        r#"[{"expect": {"file": "timers.json"}}]"#,
-    )
-    .expect_err("no comparison");
-    assert!(error.contains("exactly one of equals"), "{error}");
+fn load_rejects_invalid_scenarios() {
+    let bounds = r#"{"timeout_ms": 1000, "max_wait_ms": 1000}"#;
+    let cases = [
+        ("screenshots only", r#"[{"shot": "bar"}]"#, "no expect step"),
+        (
+            "two sources",
+            r#"[{"expect": {"run": "noctalia msg status", "file": "timers.json", "equals": "ok"}}]"#,
+            "exactly one of run or file",
+        ),
+        (
+            "no comparison",
+            r#"[{"expect": {"file": "timers.json"}}]"#,
+            "exactly one of equals",
+        ),
+        (
+            "two actions",
+            r#"[{"wait": 100, "shot": "bar"}, {"expect": {"file": "timers.json", "json": {"timers": []}}}]"#,
+            "step 1 runs 2 actions",
+        ),
+        (
+            "unknown button",
+            r#"[{"click": {"x": 1, "y": 2, "button": "side"}}, {"expect": {"file": "timers.json", "contains": "x"}}]"#,
+            "is not left, right, or middle",
+        ),
+    ];
+    for (name, steps, needle) in cases {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let error = load_steps(dir.path(), bounds, steps).expect_err(name);
+        assert!(error.contains(needle), "{name}: {error}");
+    }
 }
 
 #[test]
@@ -268,18 +265,6 @@ fn json_contains_matches_extra_keys_and_requires_array_length() {
 }
 
 #[test]
-fn load_rejects_a_step_with_two_actions() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let error = load_steps(
-        dir.path(),
-        r#"{"timeout_ms": 1000, "max_wait_ms": 1000}"#,
-        r#"[{"wait": 100, "shot": "bar"}, {"expect": {"file": "timers.json", "json": {"timers": []}}}]"#,
-    )
-    .expect_err("two actions");
-    assert!(error.contains("step 1 runs 2 actions"), "{error}");
-}
-
-#[test]
 fn load_accepts_gui_steps() {
     let dir = tempfile::tempdir().expect("temp dir");
     let scenario = load_steps(
@@ -301,18 +286,6 @@ fn load_accepts_gui_steps() {
     assert_eq!(scenario.steps[2].key.as_deref(), Some("Return"));
     let right = scenario.steps[3].click.as_ref().expect("click");
     assert_eq!(right.button(), "right");
-}
-
-#[test]
-fn load_rejects_a_click_with_an_unknown_button() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let error = load_steps(
-        dir.path(),
-        r#"{"timeout_ms": 1000, "max_wait_ms": 1000}"#,
-        r#"[{"click": {"x": 1, "y": 2, "button": "side"}}, {"expect": {"file": "timers.json", "contains": "x"}}]"#,
-    )
-    .expect_err("unknown button");
-    assert!(error.contains("is not left, right, or middle"), "{error}");
 }
 
 #[test]
