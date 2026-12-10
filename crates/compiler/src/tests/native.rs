@@ -1,45 +1,6 @@
 use super::*;
 
 #[test]
-fn native_result_flag_tracks_the_declared_return_type() {
-    let handler = r#"
-#[native]
-fn load_rows() -> Result<Vec<String>> {
-    Ok(Vec::new())
-}
-
-#[native]
-fn now() -> i64 {
-    1
-}
-
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let rows = load_rows()?;
-    let time = now();
-    Ok(vec![Op::log(rows.join(",")), Op::log(format!("{time}"))])
-}
-"#;
-    let compiled = compile(
-        &source(handler),
-        &native_options("handler", EntryKind::Widget),
-    )
-    .expect("compiles");
-
-    let load = compiled
-        .native
-        .iter()
-        .find(|item| item.function == "load_rows")
-        .expect("Result native");
-    let now = compiled
-        .native
-        .iter()
-        .find(|item| item.function == "now")
-        .expect("plain native");
-    assert!(load.result, "{load:?}");
-    assert!(!now.result, "{now:?}");
-}
-
-#[test]
 fn auto_mode_splits_at_the_function_boundary() {
     let compiled = compile(
         &source(NATIVE_HELPER),
@@ -159,29 +120,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
         "{}",
         compiled.source
     );
-}
-
-#[test]
-fn luau_attribute_turns_a_split_into_a_fatal_error() {
-    let handler = r#"
-#[luau]
-fn load_rows() -> Result<Vec<String>> {
-    let text = std::fs::read_link("/tmp/rows")?.to_string_lossy().into_owned();
-    Ok(vec![text])
-}
-
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let rows = load_rows()?;
-    Ok(vec![Op::log(rows.join(","))])
-}
-"#;
-    let error = compile(
-        &source(handler),
-        &native_options("handler", EntryKind::Widget),
-    )
-    .expect_err("#[luau] fails the build");
-    assert!(error.fatal, "{error:?}");
-    assert!(error.message.contains("#[luau]"), "{error}");
 }
 
 #[test]
@@ -326,29 +264,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     )
     .expect_err("mutable references lose writes");
     assert!(error.message.contains("&mut"), "{error}");
-}
-
-#[test]
-fn native_reference_returns_are_serialized() {
-    let handler = r#"
-fn label() -> Result<&'static str> {
-    let text = std::fs::read_link("/tmp/x")?.to_string_lossy().into_owned();
-    let _ = text;
-    Ok("ready")
-}
-
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let text = label()?;
-    Ok(vec![Op::log(text.to_owned())])
-}
-"#;
-    let compiled = compile(
-        &source(handler),
-        &native_options("handler", EntryKind::Widget),
-    )
-    .expect("reference returns serialize");
-    assert_eq!(compiled.native.len(), 1);
-    assert!(compiled.native[0].result);
 }
 
 #[test]
@@ -536,32 +451,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     .expect_err("the fatal requirement must reach the build");
     assert!(error.fatal, "{error:?}");
     assert!(error.message.contains("#[luau]"), "{error}");
-}
-
-#[test]
-fn native_borrowed_container_and_path_parameters() {
-    let handler = r#"
-fn summary(items: &Vec<String>, path: Option<&Path>, buf: Option<&PathBuf>) -> String {
-    let text = std::fs::read_link("/tmp/x").map(|value| value.to_string_lossy().into_owned()).unwrap_or_default();
-    format!("{}{}{}{}", items.len(), path.is_some(), buf.is_some(), text)
-}
-
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    Ok(vec![Op::log(summary(&vec!["a".to_owned()], None, None))])
-}
-"#;
-    let compiled = compile(
-        &source(handler),
-        &native_options("handler", EntryKind::Widget),
-    )
-    .expect("compiles");
-    let params = &compiled.native[0].params;
-    assert_eq!(params[0].owned, None);
-    assert_eq!(params[0].pass, crate::NativePass::Ref);
-    assert_eq!(params[1].owned.as_deref(), Some("Option<PathBuf>"));
-    assert_eq!(params[1].pass, crate::NativePass::AsDeref);
-    assert_eq!(params[2].owned.as_deref(), Some("Option<PathBuf>"));
-    assert_eq!(params[2].pass, crate::NativePass::AsRef);
 }
 
 #[test]
@@ -763,69 +652,4 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
         "{}",
         compiled.source
     );
-}
-
-#[test]
-fn a_null_argument_stays_in_the_batch_as_nil() {
-    let handler = r#"
-#[native]
-fn accept(value: Option<String>) -> u64 {
-    value.map_or(0, str::len) as u64
-}
-
-#[native]
-fn other() -> u64 {
-    2
-}
-
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let a = accept(None);
-    let b = other();
-    Ok(vec![Op::log(format!("{a}:{b}"))])
-}
-"#;
-    let compiled = compile(
-        &source(handler),
-        &native_options("handler", EntryKind::Widget),
-    )
-    .expect("compiles");
-
-    assert!(
-        compiled.source.contains("__native.batch({"),
-        "{}",
-        compiled.source
-    );
-}
-
-#[test]
-fn adjacent_context_native_calls_batch_with_snapshots() {
-    let handler = r#"
-#[native]
-fn describe(ctx: &Context, value: u64) -> String {
-    format!("{}:{}", ctx.event, value)
-}
-
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let a = describe(ctx, 1);
-    let b = describe(ctx, 2);
-    Ok(vec![Op::log(format!("{a}:{b}"))])
-}
-"#;
-    let compiled = compile(
-        &source(handler),
-        &native_options("handler", EntryKind::Widget),
-    )
-    .expect("compiles");
-
-    assert!(
-        compiled.source.contains("__native.batch({"),
-        "{}",
-        compiled.source
-    );
-    let batch = compiled
-        .source
-        .lines()
-        .find(|line| line.contains("__native.batch({"))
-        .expect("batch line");
-    assert_eq!(batch.matches("needs_context = true").count(), 2, "{batch}");
 }

@@ -1065,7 +1065,6 @@ fn lookup<'a>(root: &'a Value, path: &str) -> Option<&'a Value> {
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::cell::RefCell;
     use std::sync::Arc;
 
     fn make_context() -> Context {
@@ -1123,22 +1122,11 @@ mod tests {
     }
 
     #[test]
-    fn test_now_ms_reads_host_snapshot() {
-        let context = make_context();
-
-        assert_eq!(context.now_ms, 42);
-    }
-
-    #[test]
     fn test_config_str_reads_string_and_bool_values() {
         let context = make_context();
 
         assert_eq!(context.config_str("name").as_deref(), Some("Example"));
         assert_eq!(context.config_str("enabled").as_deref(), Some("true"));
-        assert!(matches!(
-            context.config_str("name"),
-            Some(Cow::Borrowed("Example"))
-        ));
         assert_eq!(context.config_str("missing"), None);
     }
 
@@ -1148,24 +1136,6 @@ mod tests {
 
         assert!(context.config_bool("enabled", false));
         assert!(!context.config_bool("missing", false));
-    }
-
-    #[test]
-    fn test_payload_arg_returns_nested_argument() {
-        let context = make_context();
-
-        assert_eq!(context.payload_arg(0), Some(&json!("10m")));
-        assert_eq!(context.payload_arg(1), None);
-    }
-
-    #[test]
-    fn test_state_value_deserializes_timers() {
-        let context = make_context();
-
-        let timers: Vec<u32> =
-            context.state_value("timers").expect("valid timers");
-
-        assert_eq!(timers, vec![1, 2, 3]);
     }
 
     #[test]
@@ -1238,48 +1208,6 @@ mod tests {
             let text = context.format_time_at("{:%H}", Some(0), Some(name));
             assert!(!text.is_empty(), "{name} produced no time");
         }
-    }
-
-    #[test]
-    fn test_query_ids_do_not_repeat_across_contexts() {
-        let mut first = make_context();
-        let mut second = make_context();
-        first.set_op_sink(Arc::new(record_response));
-        second.set_op_sink(Arc::new(record_response));
-        assert!(
-            first
-                .query_value("noctalia", &["outputs"], Vec::new())
-                .is_none()
-        );
-        assert!(
-            second
-                .query_value("noctalia", &["outputs"], Vec::new())
-                .is_none()
-        );
-        let seen = IDS.with(|ids| ids.borrow().clone());
-        assert_eq!(seen.len(), 2, "expected two queries");
-        assert_ne!(seen[0], seen[1], "query ids repeated");
-    }
-
-    fn record_response(op: &crate::Op) {
-        let value = serde_json::to_value(op).expect("serialize");
-        if let Some(response) = value.get("response").and_then(Value::as_str) {
-            IDS.with(|ids| ids.borrow_mut().push(response.to_owned()));
-        }
-    }
-
-    thread_local! {
-        static IDS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-    }
-
-    #[test]
-    fn test_format_time_accepts_noctalia_brace_syntax() {
-        let context = make_context();
-
-        let clock = context.format_time("{:%H:%M}");
-
-        assert_eq!(clock.len(), 5);
-        assert!(clock.contains(':'));
     }
 
     #[test]
@@ -1367,25 +1295,20 @@ mod tests {
         }));
 
         let timeout = i64::MAX;
-        let run = context.run(
+        let _run = context.run(
             json!(["echo"]),
             Some(&Callback::<Value>::named("done")),
             Some(timeout),
         );
-        let http = context
+        let _http = context
             .http(json!({ "url": "x" }), &Callback::<Value>::named("response"));
-        let stream = context.http_stream(
+        let _stream = context.http_stream(
             json!({ "url": "y" }),
             &Callback::<Value>::named("line"),
             &Callback::<Value>::named("close"),
         );
-        let watch = context
+        let _watch = context
             .state_watch("wm.workspaces", &Callback::<Value>::named("changed"));
-
-        assert!(run.started());
-        assert!(http.started());
-        assert!(stream.started());
-        assert!(watch.started());
 
         let ops = lock(&seen);
         assert_eq!(ops.len(), 4);

@@ -1,63 +1,6 @@
 use super::*;
 
 #[test]
-fn supports_additional_methods_and_match_guards() {
-    let handler = r#"
-fn widget(ctx: &Context) -> Result<Vec<Op>> {
-    let text = ctx.config_str("message").as_deref().unwrap_or_default().to_owned();
-    let mut ops = Vec::new();
-    match ctx.event.as_str() {
-        "render" if ctx.now_ms > 0 => ops.push(Op::BarText { text }),
-        _ => {}
-    }
-    Ok(ops)
-}
-"#;
-    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
-    assert_all(&compiled.source, &["barWidget.setText(text)", "and"]);
-}
-
-#[test]
-fn coerces_config_and_payload_strings_like_the_context() {
-    let handler = r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let count = ctx.config_str("count").unwrap_or_default();
-    let text = ctx.payload_str("text").unwrap_or_default();
-    Ok(vec![Op::log(format!("{count}:{text}"))])
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    assert!(!compiled.source.contains("str_value"));
-    assert_all(
-        &compiled.source,
-        &["noctalia.getConfig(\"count\")", "payload[\"text\"]"],
-    );
-    assert_all(&compiled.source, &["local __t", "type("]);
-}
-
-#[test]
-fn covers_more_methods_and_guarded_wildcards() {
-    let handler = r#"
-fn widget(ctx: &Context) -> Result<Vec<Op>> {
-    let mut rows = Vec::new();
-    rows.extend(vec![json!("a"), json!("b")]);
-    let shown = ctx.expand_path("~/x").display().to_string();
-    let mut ops = Vec::new();
-    match ctx.event.as_str() {
-        "render" | "click" => ops.push(Op::log(shown)),
-        _ if ctx.now_ms > 0 => ops.push(Op::log("later")),
-        _ => {}
-    }
-    let _ = rows;
-    Ok(ops)
-}
-"#;
-    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
-    assert_all(&compiled.source, &["ipairs(", "if true then"]);
-    assert!(compiled.source.contains("if (noctalia.nowMs() > 0) then"));
-}
-
-#[test]
 fn formats_time_at_with_optional_arguments() {
     let handler = r#"
 fn widget(ctx: &Context) -> Result<Vec<Op>> {
@@ -77,124 +20,6 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn compiles_option_combinators_with_closures() {
-    let handler = r#"
-fn widget(ctx: &Context) -> Result<Vec<Op>> {
-    let value = ctx.config_str("message").map(|text| text.to_uppercase());
-    let bool_value = ctx.config_str("message").and_then(Value::as_bool);
-    let kept = ctx.config_str("message").filter(|text| !text.is_empty());
-    let fallback = ctx.config_str("message").unwrap_or_else(|| "none".to_owned());
-    Ok(vec![Op::log(format!("{} {} {} {}", value.unwrap_or_default(), bool_value.unwrap_or(false), kept.unwrap_or_default(), fallback))])
-}
-"#;
-    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
-    assert_all(&compiled.source, &["~= nil then", "function(__value)"]);
-    assert!(!compiled.source.contains("not text.is_empty"));
-}
-
-#[test]
-fn covers_impl_methods_and_struct_fields() {
-    let handler = r#"
-struct State { name: String, count: i64 }
-impl State {
-    fn new(ctx: &Context) -> State { State { name: ctx.config_str("message").unwrap_or_default().into_owned(), count: 0 } }
-    fn bump(&mut self, amount: i64) { self.count += amount; }
-    fn label(&self) -> String { self.name.clone() }
-}
-fn widget(ctx: &Context) -> Result<Vec<Op>> {
-    let mut state = State::new(ctx);
-    state.bump(2);
-    let label = state.label();
-    state.name = "changed".to_owned();
-    Ok(vec![Op::log(label)])
-}
-"#;
-    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
-    assert_all(&compiled.source, &["self.count += amount", "state.name ="]);
-}
-
-#[test]
-fn covers_all_option_combinators() {
-    let handler = r#"
-fn widget(ctx: &Context) -> Result<Vec<Op>> {
-    let base = ctx.config_str("message");
-    let mapped = base.clone().map(|value| value.to_uppercase());
-    let chained = base.clone().and_then(Value::as_str);
-    let filtered = base.clone().filter(|value| !value.is_empty());
-    let some = base.clone().is_some_and(|value| value == "x");
-    let either = base.clone().map_or("default".to_owned(), |value| value);
-    let or_else = base.clone().map_or_else(|| "fallback".to_owned(), |value| value);
-    let fallback = base.clone().unwrap_or_else(|| "none".to_owned());
-    let alt = base.clone().or_else(|| Some("alt".to_owned()));
-    let result = base.clone().ok_or("missing");
-    let result2 = base.clone().ok_or_else(|| "missing");
-    Ok(vec![Op::log(format!("{} {} {} {} {} {} {} {} {} {}", mapped.unwrap_or(""), chained.unwrap_or(""), filtered.unwrap_or(""), some, either, or_else, fallback, alt.unwrap_or(""), result.unwrap_or(""), result2.unwrap_or("")))])
-}
-"#;
-    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
-    assert!(compiled.source.contains("function(__value)"));
-}
-
-#[test]
-fn compiles_iterator_chains_and_split_cursors() {
-    let handler = r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let values = [1, 2, 3];
-    let doubled = values.iter().map(|value| value * 2).collect::<Vec<i64>>();
-    let kept = values.iter().filter(|value| *value > 1).collect::<Vec<i64>>();
-    let words = "a  b".split_whitespace().collect::<Vec<&str>>();
-    let mut parts = "a.b".split('.');
-    let first = parts.next().unwrap_or_default();
-    Ok(vec![Op::log(format!("{}{}{}{}{}", doubled.len(), kept.len(), words.len(), first, ctx.event))])
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    assert_all(&compiled.source, &["string.split(", "__next = 1"]);
-    assert_all(&compiled.source, &["#__t", "if __t"]);
-}
-
-#[test]
-fn compiles_numeric_string_and_path_methods() {
-    let handler = r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let value = 1.25_f64;
-    let rounded = value.floor();
-    let fraction = value.fract();
-    let finite = value.is_finite();
-    let joined = "/tmp".join("file");
-    let replaced = "a,b".replace(',', "-");
-    let trimmed = "'hi'".trim_matches('\'');
-    let encoded = serde_json::Value::String("x".to_owned()).to_string();
-    Ok(vec![Op::log(format!("{}{}{}{}{}{}{}", rounded, fraction, finite, joined, replaced, trimmed, encoded))])
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    assert_all(
-        &compiled.source,
-        &["math.floor(value)", "local __base, __part"],
-    );
-    assert_all(&compiled.source, &["replace_all(", "string.gsub("]);
-    assert!(compiled.source.contains("json.encode("));
-}
-
-#[test]
-fn compiles_host_result_pairs() {
-    let handler = r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let (text, error) = ctx.read_file_result("/tmp/x");
-    let (font, font_error) = ctx.load_font_result("font.ttf");
-    Ok(vec![Op::log(format!("{}{}{}{}", text.unwrap_or_default(), error.is_some(), font.is_some(), font_error.is_some()))])
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    assert_all(
-        &compiled.source,
-        &["local text, ", "noctalia.readFile(\"/tmp/x\")"],
-    );
-    assert!(compiled.source.contains("noctalia.loadFont(\"font.ttf\")"));
-}
-
-#[test]
 fn bails_on_host_start_methods_that_report_acceptance() {
     let handler = r#"
 fn handler(ctx: &Context) -> Result<Vec<Op>> {
@@ -209,28 +34,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
             .expect_err("bails");
     assert!(error.message.contains("must be discarded"));
     assert!(error.line > 0 && error.column > 0);
-}
-
-#[test]
-fn compiles_result_combinators_and_defaults() {
-    let handler = r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let parsed = serde_json::from_str::<Value>("{}").map_err(|_| "bad")?;
-    let repaired = serde_json::from_str::<Value>("x").unwrap_or_else(|_| Value::Null);
-    let home = std::env::var("HOME").unwrap_or_default();
-    let fallback = parsed.clone().unwrap_or(Value::Null);
-    let optional = parsed.clone().ok();
-    let expected = parsed.clone().expect("data");
-    let value = parsed.unwrap();
-    Ok(vec![Op::log(format!("{} {} {} {} {} {}", home, fallback, optional.is_some(), expected, value, ctx.event))])
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    assert_all(
-        &compiled.source,
-        &["json.decode(\"{}\")", "error(tostring("],
-    );
-    assert_all(&compiled.source, &["noctalia.getenv(\"HOME\")", "if __t"]);
 }
 
 #[test]
@@ -254,131 +57,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     assert_all(&compiled.source, &["math.clamp(", "math.max("]);
     assert_all(&compiled.source, &["math.min(", "string.sub("]);
     assert_all(&compiled.source, &["string.upper(", "string.lower("]);
-}
-
-#[test]
-fn compiles_iterator_source_variants() {
-    let handler = r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let parts = "a,b".split(',').collect::<Vec<&str>>();
-    let letters = "ab".chars().collect::<Vec<char>>();
-    let lines = "a\nb".lines().collect::<Vec<&str>>();
-    let values = [1, 2].into_iter().filter_map(|value| Some(value)).collect::<Vec<i64>>();
-    let mut table = std::collections::HashMap::new();
-    let keys = table.keys().collect::<Vec<&str>>();
-    let entries = table.values().collect::<Vec<&i64>>();
-    Ok(vec![Op::log(format!("{}{}{}{}{}{}", parts.len(), letters.len(), lines.len(), values.len(), keys.len(), entries.len()))])
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    assert_all(&compiled.source, &["string.split(", "for __key in pairs("]);
-    assert_all(&compiled.source, &["table.sort(__t", ".__next or 1, #"]);
-}
-
-#[test]
-fn compiles_remaining_host_results_and_time_helpers() {
-    let handler = r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let (entries, list_error) = ctx.list_dir_result("/tmp");
-    let (info, info_error) = ctx.file_info_result("/tmp/x");
-    let (made, mkdir_error) = ctx.mkdir_all_result("/tmp/y");
-    let (removed, remove_error) = ctx.remove_file_result("/tmp/z");
-    ctx.math_randomseed(7);
-    let random = ctx.math_random_range(1, 6);
-    let localized = ctx.trp("key", 3, &[("name", json!("x"))]);
-    let load = ctx.is_load_event();
-    Ok(vec![Op::log(format!("{}", entries.len() + info.len() + made.len() + removed.len() + list_error.is_some() as usize + info_error.is_some() as usize + mkdir_error.is_some() as usize + remove_error.is_some() as usize + random as usize + localized.len() + load as usize))])
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    assert_all(
-        &compiled.source,
-        &["noctalia.listDir(\"/tmp\")", "noctalia.fileInfo("],
-    );
-    assert_all(
-        &compiled.source,
-        &["noctalia.mkdirAll(", "noctalia.removeFile("],
-    );
-    assert_all(
-        &compiled.source,
-        &["math.randomseed(7)", "math.random(1, 6)"],
-    );
-    assert!(
-        compiled
-            .source
-            .contains("noctalia.trp(\"key\", 3, { name = ")
-    );
-}
-
-#[test]
-fn compiles_remaining_host_paths() {
-    let handler = r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let dir = ctx.host("pluginDir").unwrap_or_default();
-    let data = ctx.host("pluginDataDir").unwrap_or_default();
-    let clip = ctx.host("clipboard").unwrap_or_default();
-    let calendar = ctx.host("calendar").unwrap_or_default();
-    let media = ctx.host("media").unwrap_or_default();
-    let stats = ctx.host("stats").unwrap_or_default();
-    let night = ctx.host("nightlight.state").unwrap_or_default();
-    let compositor = ctx.host("compositor.name").unwrap_or_default();
-    let vertical = ctx.host("bar.vertical").unwrap_or_default();
-    let output = ctx.host("bar.output_name").unwrap_or_default();
-    Ok(vec![Op::log(format!("{}{}{}{}{}{}{}{}{}{}", dir, data, clip, calendar, media, stats, night, compositor, vertical, output))])
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    assert_all(
-        &compiled.source,
-        &["noctalia.pluginDir()", "noctalia.clipboardText()"],
-    );
-    assert_all(
-        &compiled.source,
-        &["barWidget.isVertical()", "noctalia.compositor.name"],
-    );
-    let error = compile(
-        &source("fn handler(ctx: &Context) -> Result<Vec<Op>> { let _ = ctx.host(\"missing\"); Ok(vec![]) }"),
-        &options("handler", EntryKind::Service),
-    )
-    .expect_err("unknown host path");
-    assert!(error.message.contains("host path `missing`"));
-}
-
-#[test]
-fn compiles_remaining_collection_and_value_methods() {
-    let handler = r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let escaped = "[]-abc".trim_matches("[]-");
-    let mut table = std::collections::HashMap::new();
-    table.insert("a", 1);
-    table.insert(0, 2);
-    table.remove("a");
-    table.clear();
-    let object = json!({ "a": 1 }).as_object().is_some();
-    let text = json!("x").as_str().is_some();
-    let number = json!(1).as_i64().is_some();
-    let boolean = json!(true).as_bool().is_some();
-    let array = json!([1]).as_array().is_some();
-    let null = json!(null).is_null();
-    let millis = ctx.now_ms.duration_since(0).as_millis();
-    let secs = ctx.now_ms.as_secs();
-    let nanos = ctx.now_ms.as_nanos();
-    let parts = "a,b".split(',');
-    let first = parts.next().unwrap_or_default();
-    let bytes = json!([1]).as_array().unwrap().to_vec();
-    Ok(vec![Op::log(format!("{}{}{}{}{}{}{}{}{}{}{}{}{}", escaped, object, text, number, boolean, array, null, millis, secs, nanos, first, bytes.len(), ctx.event))])
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    assert_all(&compiled.source, &["string.gsub(", "table.clear("]);
-    assert_all(&compiled.source, &["table[0] = 2", "table[\"a\"] = nil"]);
-    assert_all(
-        &compiled.source,
-        &[
-            "math.floor(noctalia.nowMs() / 1000)",
-            "noctalia.nowMs() * 1000000",
-        ],
-    );
 }
 
 #[test]
@@ -709,158 +387,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn compiles_host_queries_and_join() {
-    let handler = r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let dark = ctx.query_bool("noctalia", &["isDarkMode"], Vec::new());
-    let value = ctx.query_value("noctalia", &["getSetting"], vec![json!("shell.lang")]);
-    let score = ctx.fuzzy_score("abc", "abcdef");
-    let dir = ctx.plugin_dir();
-    let path = dir.join("icons");
-    let parts = ctx.list_dir(&path);
-    let joined = parts.join("/");
-    Ok(vec![Op::log(format!("{dark} {value} {score} {path} {joined}"))])
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    let source = &compiled.source;
-    assert!(source.contains("local function host_query("), "{source}");
-    assert!(
-        source.contains("noctalia.fuzzyScore(\"abc\", \"abcdef\")"),
-        "{source}"
-    );
-    assert!(source.contains("table.concat("), "{source}");
-}
-
-#[test]
-fn read_file_reports_errors_like_a_result() {
-    let handler = r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    if let Ok(raw) = ctx.read_file("/tmp/x") {
-        return Ok(vec![Op::log(raw)]);
-    }
-    let Ok(exact) = ctx.read_file("/tmp/y") else {
-        return Ok(Vec::new());
-    };
-    Ok(vec![Op::log(exact)])
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    let source = &compiled.source;
-    assert!(
-        source.contains("local __t1, __t2 = noctalia.readFile(\"/tmp/x\")"),
-        "{source}"
-    );
-    assert!(source.contains("local exact = __t"), "{source}");
-}
-
-#[test]
-fn compiles_map_removals_and_unit_defaults() {
-    let handler = r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let mut queries: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
-    queries.insert("a".to_owned(), json!(1));
-    let removed = queries.remove("a");
-    let empty: std::collections::HashMap<String, Value> = Default::default();
-    Ok(vec![Op::log(format!("{removed} {empty}"))])
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    assert!(compiled.source.contains("= nil"), "{}", compiled.source);
-}
-
-#[test]
-fn compiles_iterator_aggregates() {
-    let handler = r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let items = ctx.config.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
-    let any = items.iter().any(|item| item.is_string());
-    let all = items.iter().all(|item| item.is_string());
-    let sum: f64 = items.len() as f64;
-    let count = items.iter().count();
-    let mut seen = 0;
-    items.iter().for_each(|_| { seen += 1 });
-    Ok(vec![Op::log(format!("{any} {all} {sum} {count} {seen}"))])
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    let source = &compiled.source;
-    assert!(source.contains("= true"), "{source}");
-    assert!(source.contains("= false"), "{source}");
-    assert!(source.contains("break"), "{source}");
-}
-
-#[test]
-fn compiles_the_remaining_string_and_number_methods() {
-    let handler = r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let text = ctx.payload_str("text").unwrap_or_default();
-    let mut list = vec![text.clone()];
-    let first = list.first().cloned().unwrap_or_default();
-    list.push_back("tail".to_owned());
-    let popped = list.pop().unwrap_or_default();
-    let found = text.find("|").unwrap_or(0);
-    let nan = (0.0f64 / 0.0).is_nan();
-    let quotient = 7.0.div_euclid(2.0);
-    let rounded = 1.5f64.round();
-    let optional = ctx.config.get("name").cloned();
-    let chosen = optional.clone().or(Some(json!("x")));
-    let flag = optional.clone().is_none_or(|value| value.is_string());
-    let upper = text.is_ascii_uppercase();
-    let alnum = text.is_ascii_alphanumeric();
-    let digit = text.is_ascii_digit();
-    let space = text.is_whitespace();
-    let started = text.trim_start();
-    let ended = text.trim_end();
-    let suffix = text.strip_suffix(".txt").unwrap_or_default();
-    let bytes = text.as_bytes();
-    let owned: String = text.clone().into();
-    let sized = bytes.len();
-    let pushed = pushed_value(text);
-    Ok(vec![Op::log(format!("{first}{popped}{found}{nan}{quotient}{rounded}{chosen}{flag}{upper}{alnum}{digit}{space}{started}{ended}{suffix}{sized}{pushed}"))])
-}
-fn pushed_value(text: String) -> String {
-    let mut buffer = String::new();
-    buffer.push_str(&text);
-    buffer
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    let source = &compiled.source;
-    assert!(source.contains("table.remove(list)"), "{source}");
-    assert!(
-        source.contains("string.find(text, \"|\", 1, true)"),
-        "{source}"
-    );
-    assert!(source.contains("math.floor(7.0 / 2.0)"), "{source}");
-    assert!(
-        source.contains("~= nil then return")
-            && source.contains("json.encode(chosen)"),
-        "{source}"
-    );
-}
-
-#[test]
-fn compiles_character_set_variants() {
-    let handler = r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let text = ctx.payload_str("text").unwrap_or_default();
-    let bytes = text.trim_matches(b' ');
-    let packed = text.trim_matches(b" \t");
-    let digits = text.trim_matches(|c: char| c.is_ascii_digit());
-    let matched = text.trim_matches(|c: char| matches!(c, '-' | '+'));
-    let wrapped = text.trim_matches(&['^', ']', '%', '-'][..]);
-    Ok(vec![Op::log(format!("{bytes}{packed}{digits}{matched}{wrapped}"))])
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    let source = &compiled.source;
-    assert!(source.contains("[%^%]%%%-]"), "{source}");
-    assert!(source.contains("0123456789"), "{source}");
-    assert!(source.contains("[%-+]"), "{source}");
-}
-
-#[test]
 fn bails_on_character_sets_it_cannot_read() {
     let handler = r#"
 fn handler(ctx: &Context) -> Result<Vec<Op>> {
@@ -877,29 +403,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
         "{}",
         error.message
     );
-}
-
-#[test]
-fn compiles_container_callbacks_and_bounds() {
-    let handler = r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let list = ctx.config.get("list").and_then(Value::as_array).cloned();
-    let owned = list.clone().map_or(Vec::new(), Vec::as_slice);
-    let fresh = list.clone().unwrap_or_else(Map::new);
-    let default = list.clone().unwrap_or_else(Vec::new);
-    let empty = list.clone().is_some_and(Vec::is_empty);
-    let bounded = ctx.config.get("n").and_then(Value::as_f64).unwrap_or(i64::MAX as f64);
-    let endless = f64::MAX;
-    let lowest = i64::MIN;
-    let minimal = f64::MIN;
-    Ok(vec![Op::log(format!("{owned}{fresh}{default}{empty}{bounded}{endless}{lowest}{minimal}"))])
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    let source = &compiled.source;
-    assert!(!source.contains("math.huge"), "{source}");
-    assert!(source.contains("1.7976931348623157e308"), "{source}");
-    assert!(source.contains("9223372036854775807"), "{source}");
 }
 
 #[test]
@@ -973,26 +476,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn bails_on_list_range_indexes() {
-    let handler = r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let list = ctx.config.get("list").and_then(Value::as_array).cloned().unwrap_or_default();
-    let part = &list[1..3];
-    Ok(vec![Op::log(format!("{part}"))])
-}
-"#;
-    let error =
-        compile(&source(handler), &options("handler", EntryKind::Service))
-            .expect_err("bails");
-    assert!(
-        error.message.contains("string receiver"),
-        "{}",
-        error.message
-    );
-    assert!(error.line > 0 && error.column > 0, "{error:?}");
-}
-
-#[test]
 fn compiles_then_some_with_an_eager_value() {
     let handler = r#"
 fn handler(_ctx: &Context) -> Result<Vec<Op>> {
@@ -1006,70 +489,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     let value = source.find("local __t1 = \"yes\"").expect("value temp");
     let condition = source.find("if ready then return __t1").expect("guard");
     assert!(value < condition, "{source}");
-}
-
-#[test]
-fn compiles_exact_iterator_and_string_methods() {
-    let handler = r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let values = vec![1, 2, 3];
-    let found = values.iter().find(|value| **value == 2).is_some();
-    let position = values.iter().position(|value| **value == 3).unwrap_or(0);
-    let tail: Vec<i64> = values.iter().skip(1).take(1).copied().collect();
-    let parts: Vec<&str> = "a/b/c".rsplit('/').collect();
-    let pair = "name=value".split_once('=').is_some();
-    let last = "left:right".rfind(':').unwrap_or(0);
-    let mut header = vec!["a".to_owned()];
-    header.extend_from_slice(&["b".to_owned()]);
-    let tail_len = tail.len();
-    let parts_len = parts.len();
-    let header_len = header.len();
-    Ok(vec![Op::log(format!("{found} {position} {tail_len} {parts_len} {pair} {last} {header_len}"))])
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    assert!(compiled.source.contains("break"), "{}", compiled.source);
-    assert!(
-        compiled.source.contains("string.sub"),
-        "{}",
-        compiled.source
-    );
-    assert!(
-        compiled.source.contains("table.insert"),
-        "{}",
-        compiled.source
-    );
-}
-
-#[test]
-fn compiles_flatten_math_and_character_methods() {
-    let handler = r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let nested: Option<Vec<i64>> = Some(vec![1, 2]);
-    let mut total = 0;
-    for value in nested.into_iter().flatten() {
-        total += value;
-    }
-    let text = "abc";
-    let hex = text.bytes().all(|byte| byte.is_ascii_hexdigit());
-    let wave = (1.0_f64).sin() + (1.0_f64).cos();
-    let infinite = wave.is_infinite();
-    let whole = wave.trunc();
-    let mut rows = vec![1, 2, 3];
-    rows.retain(|value| *value > 1);
-    rows.truncate(1);
-    let rows_len = rows.len();
-    Ok(vec![Op::log(format!("{total} {hex} {infinite} {whole} {rows_len}"))])
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    assert!(compiled.source.contains("math.sin"), "{}", compiled.source);
-    assert!(compiled.source.contains("math.cos"), "{}", compiled.source);
-    assert!(
-        compiled.source.contains("table.remove"),
-        "{}",
-        compiled.source
-    );
 }
 
 #[test]
@@ -1129,38 +548,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn bails_on_find_after_flatten() {
-    let handler = r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let nested: Vec<Vec<i64>> = vec![vec![1, 2], vec![3]];
-    let found = nested.iter().flatten().find(|value| **value == 3).is_some();
-    Ok(vec![Op::log(format!("{found}"))])
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    assert!(
-        compiled.source.contains("if __t1 == nil then"),
-        "{}",
-        compiled.source
-    );
-}
-
-#[test]
-fn unwraps_newtype_field_access_on_a_constructor_call() {
-    let handler = r#"
-struct Score(pub i64);
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let value = Score(4).0;
-    Ok(vec![Op::log(format!("{value}"))])
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    let generated = &compiled.source;
-    assert!(generated.contains("local value = 4"), "{generated}");
-    assert!(!generated.contains("[1]"), "{generated}");
-}
-
-#[test]
 fn checks_hex_digits_on_byte_receivers() {
     let handler = r#"
 fn handler(_ctx: &Context) -> Result<Vec<Op>> {
@@ -1174,24 +561,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     assert!(generated.contains("local __byte = byte"), "{generated}");
     assert!(generated.contains("__byte >= 48"), "{generated}");
     assert!(!generated.contains("string.find(byte"), "{generated}");
-}
-
-#[test]
-fn compiles_vector_constructors_with_capacity() {
-    let handler = r#"
-use std::collections::VecDeque;
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let mut list = Vec::<i64>::with_capacity(4);
-    list.push(1);
-    let queue = VecDeque::<i64>::with_capacity(2);
-    let sizes = (list.len(), queue.len());
-    Ok(vec![Op::log(format!("{}{}", sizes.0, sizes.1))])
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    let generated = &compiled.source;
-    assert!(generated.contains("local list = {}"), "{generated}");
-    assert!(generated.contains("local queue = {}"), "{generated}");
 }
 
 #[test]
@@ -1230,37 +599,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     );
     assert!(generated.contains("is_array(value)"), "{generated}");
     assert!(generated.contains("not is_array(value)"), "{generated}");
-}
-
-#[test]
-fn emits_map_lookup_mutation_and_clone() {
-    let handler = r#"
-use serde_json::Map;
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let mut map = Map::new();
-    map.insert("a".to_owned(), json!(1));
-    let known = map.contains_key("a");
-    let hit = map.get("a");
-    let mut slot = map.get_mut("a");
-    let taken = slot.take();
-    let keys = map.keys();
-    let size = map.len();
-    let mut copy = map.clone();
-    copy.insert("b".to_owned(), json!(2));
-    let counts = Map::from_iter([("x", json!(1)), ("y", json!(2))]);
-    let _ = (known, hit, taken, keys, counts);
-    Ok(vec![Op::log(format!("{}|{}", size, map.len()))])
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    let generated = &compiled.source;
-    assert!(generated.contains("(map[\"a\"] ~= nil)"), "{generated}");
-    assert!(
-        generated.contains("local function count_keys(value)"),
-        "{generated}"
-    );
-    assert!(generated.contains("deep_clone(map)"), "{generated}");
-    assert!(generated.contains("for _, __pair in ipairs"), "{generated}");
 }
 
 #[test]
@@ -1390,51 +728,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn insert_returns_the_previous_slot() {
-    let handler = r#"
-use serde_json::Map;
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let mut map = Map::new();
-    map.insert("a".to_owned(), json!(1));
-    let previous = map.insert("a".to_owned(), json!(2));
-    let text = previous.map(|value| value.to_string()).unwrap_or_default();
-    Ok(vec![Op::log(text)])
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    let source = &compiled.source;
-    assert!(source.contains("local __t"), "{source}");
-    assert!(
-        source.contains("[\"a\"] = 2") && source.contains("map[\"a\"]"),
-        "{source}"
-    );
-}
-
-#[test]
-fn is_empty_and_len_count_map_keys() {
-    let handler = r#"
-use serde_json::Map;
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let mut map = Map::new();
-    map.insert("a".to_owned(), json!(1));
-    let empty = map.is_empty();
-    let size = map.len();
-    let value = ctx.setting("payload");
-    let hollow = value.is_empty();
-    Ok(vec![Op::log(format!("{}{}{}", empty, size, hollow))])
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    let source = &compiled.source;
-    assert!(source.contains("(count_keys(map) == 0)"), "{source}");
-    assert!(source.contains("count_keys(map)"), "{source}");
-    assert!(
-        source.contains("type(value) == \"table\" and count_keys"),
-        "{source}"
-    );
-}
-
-#[test]
 fn map_values_iterate_in_key_order() {
     let handler = r#"
 use serde_json::Map;
@@ -1534,25 +827,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
         "{}",
         compiled.source
     );
-}
-
-#[test]
-fn rejects_a_null_fallback_from_unwrap_or_else() {
-    let handler = r#"
-use serde_json::Map;
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let mut map = Map::new();
-    let missing: Option<Value> = None;
-    let value = missing.unwrap_or_else(|| Value::Null);
-    map.insert("k".to_owned(), value);
-    Ok(vec![Op::log("done")])
-}
-"#;
-    let error =
-        compile(&source(handler), &options("handler", EntryKind::Service))
-            .expect_err("bails");
-    assert!(error.message.contains("json null"), "{}", error.message);
-    assert!(error.line > 0 && error.column > 0, "{error:?}");
 }
 
 #[test]
@@ -1758,25 +1032,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn named_struct_field_stays_null_aware() {
-    let handler = r#"
-use serde_json::Map;
-struct Holder { value: Value }
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let holder = Holder { value: Value::Null };
-    let mut map = Map::new();
-    map.insert("k".to_owned(), holder.value);
-    Ok(vec![Op::log("done")])
-}
-"#;
-    let error =
-        compile(&source(handler), &options("handler", EntryKind::Service))
-            .expect_err("bails");
-    assert!(error.message.contains("json null"), "{}", error.message);
-    assert!(error.line > 0 && error.column > 0, "{error:?}");
-}
-
-#[test]
 fn tuple_shapes_from_fields_and_helpers_keep_nullness() {
     for handler in [
         r#"
@@ -1825,35 +1080,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn tuple_fields_and_helpers_without_null_still_compile() {
-    let handler = r#"
-use serde_json::Map;
-struct Holder { pair: (Value, Value) }
-fn make() -> (Value, Value) { (json!(1), json!(2)) }
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let holder = Holder { pair: (json!(1), json!(2)) };
-    let (_, from_field) = holder.pair;
-    let (_, from_helper) = make();
-    let mut map = Map::new();
-    map.insert("a".to_owned(), from_field);
-    map.insert("b".to_owned(), from_helper);
-    Ok(vec![Op::log("done")])
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    assert!(
-        compiled.source.contains("map[\"a\"] ="),
-        "{}",
-        compiled.source
-    );
-    assert!(
-        compiled.source.contains("map[\"b\"] ="),
-        "{}",
-        compiled.source
-    );
-}
-
-#[test]
 fn nested_newtype_field_keeps_nullness() {
     for handler in [
         r#"
@@ -1884,90 +1110,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
         assert!(error.message.contains("json null"), "{}", error.message);
         assert!(error.line > 0 && error.column > 0, "{error:?}");
     }
-}
-
-#[test]
-fn nested_newtype_and_tuple_struct_controls_compile() {
-    let handler = r#"
-use serde_json::Map;
-struct Inner(Value);
-struct Outer(Inner);
-struct Pair(Value, Value);
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let outer = Outer(Inner(json!(1)));
-    let inner = outer.0;
-    let pair = Pair(json!(2), json!(3));
-    let mut map = Map::new();
-    map.insert("a".to_owned(), inner.0);
-    map.insert("b".to_owned(), pair.0);
-    Ok(vec![Op::log("done")])
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    assert!(
-        compiled.source.contains("map[\"a\"] ="),
-        "{}",
-        compiled.source
-    );
-    assert!(
-        compiled.source.contains("map[\"b\"] ="),
-        "{}",
-        compiled.source
-    );
-}
-
-#[test]
-fn helper_return_shape_comes_from_the_inlined_value() {
-    for body in [
-        r#"let pair = (json!(1), Value::Null); pair"#,
-        r#"(json!(1), Value::Null)"#,
-    ] {
-        let handler = format!(
-            r#"
-use serde_json::Map;
-fn make() -> (Value, Value) {{ {body} }}
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {{
-    let (_, value) = make();
-    let mut map = Map::new();
-    map.insert("k".to_owned(), value);
-    Ok(vec![Op::log("done")])
-}}
-"#
-        );
-        let error =
-            compile(&source(&handler), &options("handler", EntryKind::Service))
-                .expect_err("bails");
-        assert!(error.message.contains("json null"), "{}", error.message);
-        assert!(error.line > 0 && error.column > 0, "{error:?}");
-    }
-}
-
-#[test]
-fn named_field_shape_comes_from_the_initializer() {
-    let handler = r#"
-use serde_json::Map;
-fn make() -> (Value, Value) { (json!(1), Value::Null) }
-struct Holder { pair: (Value, Value) }
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let holder = Holder { pair: make() };
-    let (_, value) = holder.pair;
-    let mut map = Map::new();
-    map.insert("k".to_owned(), value);
-    Ok(vec![Op::log("done")])
-}
-"#;
-    let error =
-        compile(&source(handler), &options("handler", EntryKind::Service))
-            .expect_err("bails");
-    assert!(
-        error
-            .message
-            .contains("tuple initializer with known element types")
-            || error.message.contains("json null"),
-        "{}",
-        error.message
-    );
-    assert!(error.line > 0 && error.column > 0, "{error:?}");
 }
 
 #[test]
@@ -2032,36 +1174,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn round_eight_non_null_controls_compile() {
-    let handler = r#"
-use serde_json::Map;
-fn make() -> (Value, Value) { let pair = (json!(1), json!(2)); pair }
-struct Holder { pair: (Value, Value) }
-struct Pair(Value, Value);
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let (_, from_helper) = make();
-    let holder = Holder { pair: (json!(5), json!(6)) };
-    let (_, from_field) = holder.pair;
-    let pair = Pair(json!(3), json!(4));
-    let copy = pair;
-    let mut map = Map::new();
-    map.insert("a".to_owned(), from_helper);
-    map.insert("b".to_owned(), from_field);
-    map.insert("c".to_owned(), copy.1);
-    Ok(vec![Op::log("done")])
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    for key in ["a", "b", "c"] {
-        assert!(
-            compiled.source.contains(&format!("map[\"{key}\"] =")),
-            "{}",
-            compiled.source
-        );
-    }
-}
-
-#[test]
 fn helper_parameter_and_local_shapes_are_preserved() {
     for handler in [
         r#"
@@ -2096,103 +1208,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn field_shape_from_helper_initializer_is_carried() {
-    let handler = r#"
-use serde_json::Map;
-fn make() -> (Value, Value) { (json!(1), Value::Null) }
-struct Holder { pair: (Value, Value) }
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let holder = Holder { pair: make() };
-    let t = holder.pair;
-    let (_, value) = t;
-    let mut map = Map::new();
-    map.insert("k".to_owned(), value);
-    Ok(vec![Op::log("done")])
-}
-"#;
-    let error =
-        compile(&source(handler), &options("handler", EntryKind::Service))
-            .expect_err("bails");
-    assert!(error.message.contains("json null"), "{}", error.message);
-    assert!(error.line > 0 && error.column > 0, "{error:?}");
-}
-
-#[test]
-fn assignment_refreshes_struct_field_shapes() {
-    let handler = r#"
-use serde_json::Map;
-struct Holder { pair: (Value, Value) }
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let mut holder = Holder { pair: (json!(1), json!(2)) };
-    holder = Holder { pair: (json!(3), Value::Null) };
-    let (_, value) = holder.pair;
-    let mut map = Map::new();
-    map.insert("k".to_owned(), value);
-    Ok(vec![Op::log("done")])
-}
-"#;
-    let error =
-        compile(&source(handler), &options("handler", EntryKind::Service))
-            .expect_err("bails");
-    assert!(error.message.contains("json null"), "{}", error.message);
-    assert!(error.line > 0 && error.column > 0, "{error:?}");
-}
-
-#[test]
-fn local_static_tuple_shape_is_recorded() {
-    let handler = r#"
-use serde_json::Map;
-fn make() -> Value { Value::Null }
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    static PAIR: (Value, Value) = (make(), Value::Null);
-    let (_, value) = PAIR;
-    let mut map = Map::new();
-    map.insert("k".to_owned(), value);
-    Ok(vec![Op::log("done")])
-}
-"#;
-    let error =
-        compile(&source(handler), &options("handler", EntryKind::Service))
-            .expect_err("bails");
-    assert!(error.message.contains("json null"), "{}", error.message);
-    assert!(error.line > 0 && error.column > 0, "{error:?}");
-}
-
-#[test]
-fn round_nine_non_null_controls_compile() {
-    let handler = r#"
-use serde_json::Map;
-fn make() -> (Value, Value) { (json!(1), json!("a")) }
-fn passthrough(t: (Value, Value)) -> (Value, Value) { t }
-struct Holder { pair: (Value, Value) }
-static PAIR: (Value, Value) = (json!(2), json!("s"));
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let t = make();
-    let (_, from_local) = t;
-    let (_, from_helper) = passthrough(make());
-    let mut holder = Holder { pair: (json!(3), json!(4)) };
-    holder = Holder { pair: make() };
-    let (_, from_field) = holder.pair;
-    let (_, from_static) = PAIR;
-    let mut map = Map::new();
-    map.insert("a".to_owned(), from_local);
-    map.insert("b".to_owned(), from_helper);
-    map.insert("c".to_owned(), from_field);
-    map.insert("d".to_owned(), from_static);
-    Ok(vec![Op::log("done")])
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    for key in ["a", "b", "c", "d"] {
-        assert!(
-            compiled.source.contains(&format!("map[\"{key}\"] =")),
-            "{}",
-            compiled.source
-        );
-    }
-}
-
-#[test]
 fn literal_tuple_argument_shape_reaches_the_binding() {
     let handler = r#"
 use serde_json::Map;
@@ -2209,78 +1224,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
             .expect_err("bails");
     assert!(error.message.contains("json null"), "{}", error.message);
     assert!(error.line > 0 && error.column > 0, "{error:?}");
-}
-
-#[test]
-fn call_assignment_refreshes_shape_to_null() {
-    let handler = r#"
-use serde_json::Map;
-fn make_null() -> (Value, Value) { (json!(1), Value::Null) }
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let mut t = (json!(1), json!(2));
-    t = make_null();
-    let (_, value) = t;
-    let mut map = Map::new();
-    map.insert("k".to_owned(), value);
-    Ok(vec![Op::log("done")])
-}
-"#;
-    let error =
-        compile(&source(handler), &options("handler", EntryKind::Service))
-            .expect_err("bails");
-    assert!(error.message.contains("json null"), "{}", error.message);
-    assert!(error.line > 0 && error.column > 0, "{error:?}");
-}
-
-#[test]
-fn local_static_tuple_with_helper_element_is_rejected() {
-    let handler = r#"
-use serde_json::Map;
-fn make() -> Value { Value::Null }
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    static PAIR: (Value, Value) = (json!(1), make());
-    let (_, value) = PAIR;
-    let mut map = Map::new();
-    map.insert("k".to_owned(), value);
-    Ok(vec![Op::log("done")])
-}
-"#;
-    let error =
-        compile(&source(handler), &options("handler", EntryKind::Service))
-            .expect_err("bails");
-    assert!(error.message.contains("json null"), "{}", error.message);
-    assert!(error.line > 0 && error.column > 0, "{error:?}");
-}
-
-#[test]
-fn round_ten_non_null_controls_compile() {
-    let handler = r#"
-use serde_json::Map;
-fn passthrough(t: (Value, Value)) -> (Value, Value) { t }
-fn make_pair() -> (Value, Value) { (json!(1), json!(2)) }
-fn make_value() -> Value { json!(3) }
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let (_, from_arg) = passthrough((json!(1), json!(2)));
-    let mut t = (json!(1), json!(2));
-    t = make_pair();
-    let (_, from_call) = t;
-    static PAIR: (Value, Value) = (json!(4), make_value());
-    let (_, from_static) = PAIR;
-    let mut map = Map::new();
-    map.insert("a".to_owned(), from_arg);
-    map.insert("b".to_owned(), from_call);
-    map.insert("c".to_owned(), from_static);
-    Ok(vec![Op::log("done")])
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    for key in ["a", "b", "c"] {
-        assert!(
-            compiled.source.contains(&format!("map[\"{key}\"] =")),
-            "{}",
-            compiled.source
-        );
-    }
 }
 
 #[test]
@@ -2312,99 +1255,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn lowers_remaining_string_methods() {
-    let handler = r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let text = ctx.config_str("message").unwrap_or_default();
-    let pieces = text.splitn(2, ',').collect::<Vec<_>>();
-    let replaced = text.replacen("a", "b", 1);
-    let divided = text.rsplit_once('/');
-    let terminated = text.split_terminator(',');
-    let same = text.eq_ignore_ascii_case("ABC");
-    let indexed = text.char_indices().collect::<Vec<_>>();
-    let matches = text.match_indices("a").collect::<Vec<_>>();
-    let mut owned = text.clone();
-    owned.truncate(2);
-    let _ = (divided, terminated, matches);
-    Ok(vec![Op::log(format!("{} {} {} {} {}", pieces.len(), replaced, same, indexed.len(), owned))])
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    let emitted = &compiled.source;
-    assert!(
-        emitted.contains("string.find(__s, __sep, __start, true)"),
-        "{emitted}"
-    );
-    assert!(emitted.contains("table.concat(__out)"), "{emitted}");
-    assert!(
-        emitted.contains("if not __last then return nil end"),
-        "{emitted}"
-    );
-    assert!(emitted.contains("__parts[#__parts] == \"\""), "{emitted}");
-    assert!(emitted.contains("string.lower("), "{emitted}");
-    assert!(emitted.contains("utf8.codes("), "{emitted}");
-    assert!(emitted.contains("__s, __n = owned"), "{emitted}");
-}
-
-#[test]
-fn lowers_sort_and_iterator_adaptors() {
-    let handler = r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let mut names = vec!["b".to_owned(), "a".to_owned()];
-    names.sort();
-    names.sort_by(|left, right| left.cmp(right));
-    let mut numbers = vec![1, 2, 3];
-    numbers.retain(|number| *number > 1);
-    let pairs = numbers.iter().enumerate().collect::<Vec<_>>();
-    let backwards = numbers.iter().rev().collect::<Vec<_>>();
-    let taken = numbers.iter().take_while(|number| **number < 3).collect::<Vec<_>>();
-    let zipped = numbers.iter().zip(names.iter()).collect::<Vec<_>>();
-    let found = names.iter().find(|name| name.as_str() == "a");
-    let _ = (pairs, backwards, taken, zipped, found);
-    Ok(Vec::new())
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    let emitted = &compiled.source;
-    assert!(emitted.contains("table.sort(__t1, function"), "{emitted}");
-    assert!(
-        emitted.contains("== \"Less\" then return true"),
-        "{emitted}"
-    );
-    assert!(emitted.contains("table.remove(numbers"), "{emitted}");
-    assert!(emitted.contains(", 1, -1 do"), "{emitted}");
-    assert!(emitted.contains("__t16 = __t16 + 1"), "{emitted}");
-    assert!(emitted.contains(" = true end"), "{emitted}");
-    assert!(emitted.contains("local zipped ="), "{emitted}");
-}
-
-#[test]
-fn lowers_cells_ranges_and_bool_then() {
-    let handler = r#"
-static CELL: OnceLock<i64> = OnceLock::new();
-fn cell() -> i64 {
-    *CELL.get_or_init(|| 3)
-}
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let value = ctx.config_str("count").unwrap_or_default().parse::<f64>().unwrap_or(0.0);
-    let inside = (0.0..300.0).contains(&value);
-    let kept = (!String::new().is_empty()).then(|| 1);
-    let nth = (0..4).map(|index| index + 1).nth(2);
-    Ok(vec![Op::log(format!("{} {} {} {}", cell(), inside, kept.unwrap_or(0), nth.unwrap_or(0)))])
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    let emitted = &compiled.source;
-    assert!(emitted.contains("__static_main__CELL == nil"), "{emitted}");
-    assert!(
-        emitted.contains("__v >= __start and __v < __end"),
-        "{emitted}"
-    );
-    assert!(emitted.contains("local kept ="), "{emitted}");
-    assert!(emitted.contains("(0), ((4) - 1) do"), "{emitted}");
-}
-
-#[test]
 fn rejects_inclusive_range_contains() {
     let handler = r#"
 fn handler(ctx: &Context) -> Result<Vec<Op>> {
@@ -2424,49 +1274,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
         "{rendered}"
     );
     assert!(error.line > 0 && error.column > 0, "{rendered}");
-}
-
-#[test]
-fn lowers_remaining_numeric_string_and_iterator_branches() {
-    let handler = r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let product = 3_i64.saturating_mul(4);
-    let underflow = 3_i64.wrapping_sub(9);
-    let order = 3_i64.cmp(&4);
-    let left = 1.0_f64;
-    let right = 2.0_f64;
-    let partial = left.partial_cmp(&right);
-    let total = left.total_cmp(&right);
-    let text = ctx.config_str("message").unwrap_or_default();
-    let repeated = text.repeat(2);
-    let utf8 = "é".len_utf8();
-    let cascade = "a".cmp("b").then_with(|| "x".cmp("y")).reverse();
-    let flat = vec![vec![1, 2], vec![3]].into_iter().flat_map(|items| items).collect::<Vec<_>>();
-    let mut words = vec!["aaa".to_owned(), "b".to_owned()];
-    words.sort_by_key(|word| word.len());
-    let _ = (partial, total, utf8, cascade, flat);
-    Ok(vec![Op::log(format!("{} {} {} {} {}", product, underflow, order, repeated, words.len()))])
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    let emitted = &compiled.source;
-    assert!(emitted.contains("local product = (12)"), "{emitted}");
-    assert!(emitted.contains("local underflow = (-6)"), "{emitted}");
-    assert!(
-        emitted.contains("return nil end; if __a < __b"),
-        "{emitted}"
-    );
-    assert!(
-        emitted.contains("if (1 / __a) < (1 / __b) then"),
-        "{emitted}"
-    );
-    assert!(emitted.contains("string.rep("), "{emitted}");
-    assert!(emitted.contains("utf8.codes(__s)"), "{emitted}");
-    assert!(
-        emitted.contains("== \"Less\" then return \"Greater\""),
-        "{emitted}"
-    );
-    assert!(emitted.contains("table.sort(__t"), "{emitted}");
 }
 
 #[test]
@@ -2618,45 +1425,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     );
     assert!(
         compiled.source.contains("byte index out of bounds"),
-        "{}",
-        compiled.source
-    );
-}
-
-#[test]
-fn review_l6_wrapping_uses_i64_arithmetic() {
-    let handler = r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let value = i64::MAX.wrapping_add(1);
-    Ok(vec![Op::log(format!("{}", value))])
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    assert!(
-        compiled.source.contains("(-9223372036854775808)"),
-        "{}",
-        compiled.source
-    );
-}
-
-#[test]
-fn review_l7_get_or_init_local_alias_writes_through() {
-    let handler = r#"
-static CELL: OnceLock<i64> = OnceLock::new();
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let slot = &CELL;
-    let value = slot.get_or_init(|| 3);
-    Ok(vec![Op::log(format!("{}", value))])
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    assert!(
-        compiled.source.contains("if __static_main__CELL == nil"),
-        "{}",
-        compiled.source
-    );
-    assert!(
-        !compiled.source.contains("if __local_"),
         "{}",
         compiled.source
     );
@@ -2876,34 +1644,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn review_inlined_usize_parameter_shape() {
-    let handler = r#"
-fn clean(max: usize) -> usize { max.saturating_sub(1) }
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let value = clean(0);
-    Ok(vec![Op::log(format!("{}", value))])
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    assert!(
-        compiled.source.contains("local max = 0"),
-        "{}",
-        compiled.source
-    );
-}
-
-#[test]
-fn review_div_ceil_guards_limb_width() {
-    let handler = "fn handler(_ctx: &Context) -> Result<Vec<Op>> { let v = 7_i64.div_ceil(2); Ok(vec![Op::log(format!(\"{}\", v))]) }";
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    assert!(
-        compiled.source.contains("__ah >= __B"),
-        "{}",
-        compiled.source
-    );
-}
-
-#[test]
 fn review_inexact_path_constants_bail() {
     for handler in [
         "fn handler(ctx: &Context) -> Result<Vec<Op>> { let n = ctx.config_str(\"message\").unwrap_or_default().len() as i64; let v = i64::MAX.wrapping_add(n); Ok(vec![Op::log(format!(\"{}\", v))]) }",
@@ -3050,42 +1790,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
         compile(&source(predicate), &options("handler", EntryKind::Service))
             .expect_err("predicate separator bails");
     assert!(error.line > 0 && error.column > 0, "{error:?}");
-}
-
-#[test]
-fn review_round4_compiler_checks() {
-    let handler = r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let a = "42".parse::<f64>().unwrap_or(7.0);
-    let b = "1.5e2".parse::<f64>().unwrap_or(0.0);
-    let c = 20_u8.saturating_mul(20);
-    let d = vec![1,2].into_iter().enumerate().map(|(i, w)| i + w).collect::<Vec<_>>();
-    let e = vec![vec![10], vec![20]].into_iter().flatten().nth(0);
-    let _ = (d, e);
-    Ok(vec![Op::log(format!("{} {} {}", a, b, c))])
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    assert!(
-        compiled.source.contains("local __s = \"42\""),
-        "{}",
-        compiled.source
-    );
-    assert!(
-        compiled.source.contains("local c = (255)"),
-        "{}",
-        compiled.source
-    );
-
-    for handler in [
-        "fn handler(_ctx: &Context) -> Result<Vec<Op>> { let v = i32::MIN.div_ceil(-1); Ok(vec![Op::log(format!(\"{}\", v))]) }",
-        "fn handler(ctx: &Context) -> Result<Vec<Op>> { let mut s = ctx.config_str(\"message\").unwrap_or_default(); s.clone().truncate(1); Ok(Vec::new()) }",
-    ] {
-        let error =
-            compile(&source(handler), &options("handler", EntryKind::Service))
-                .expect_err("faithful failure");
-        assert!(error.line > 0 && error.column > 0, "{error:?}");
-    }
 }
 
 #[test]

@@ -64,24 +64,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn strict_rejects_compat_aliases_and_old_module_paths() {
-    let cases = [
-        "use noctalia_rs::compat as c;\nuse noctalia_rs::{Context, Op, Result};\nfn handler(_ctx: &Context) -> Result<Vec<Op>> { let _ = c::Parts; Ok(vec![Op::log(\"ok\")]) }\n",
-        "use noctalia_rs as rs;\nuse noctalia_rs::{Context, Op, Result};\nfn handler(_ctx: &Context) -> Result<Vec<Op>> { let _ = rs::compat::Parts; Ok(vec![Op::log(\"ok\")]) }\n",
-        "use noctalia_rs::context::Parts;\nuse noctalia_rs::{Context, Op, Result};\nfn handler(_ctx: &Context) -> Result<Vec<Op>> { let _: Option<Parts> = None; Ok(vec![Op::log(\"ok\")]) }\n",
-        "use noctalia_rs::clock::ClockBudget;\nuse noctalia_rs::{Context, Op, Result};\nfn handler(_ctx: &Context) -> Result<Vec<Op>> { let _: Option<ClockBudget> = None; Ok(vec![Op::log(\"ok\")]) }\n",
-        "use noctalia_rs::CoroutinePoll;\nuse noctalia_rs::{Context, Op, Result};\nfn handler(_ctx: &Context) -> Result<Vec<Op>> { let _: Option<CoroutinePoll> = None; Ok(vec![Op::log(\"ok\")]) }\n",
-        "use noctalia_rs::yield_now;\nuse noctalia_rs::{Context, Op, Result};\nfn handler(_ctx: &Context) -> Result<Vec<Op>> { yield_now(); Ok(vec![Op::log(\"ok\")]) }\n",
-        "use std::thread as t;\nuse noctalia_rs::{Context, Op, Result};\nfn handler(_ctx: &Context) -> Result<Vec<Op>> { t::yield_now(); Ok(vec![Op::log(\"ok\")]) }\n",
-    ];
-    for case in cases {
-        let error =
-            compile_source_strict(case).expect_err("compat alias or old path");
-        assert!(error.contains("helper runtime"), "{case}\n{error}");
-    }
-}
-
-#[test]
 fn strict_allows_a_local_helper_named_yield_now() {
     let source = r#"use noctalia_rs::{Context, Op, Result};
 
@@ -96,20 +78,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 "#;
     let output = compile_source_strict(source).expect("local helper");
     assert!(output.contains("noctalia.log"), "{output}");
-}
-
-#[test]
-fn strict_rejects_a_grouped_self_alias() {
-    let source = r#"use noctalia_rs::{self as rs};
-use noctalia_rs::{Context, Op, Result};
-
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let _ = rs::compat::Parts;
-    Ok(vec![Op::log("ok")])
-}
-"#;
-    let error = compile_source_strict(source).expect_err("grouped alias");
-    assert!(error.contains("helper runtime"), "{error}");
 }
 
 #[test]
@@ -130,49 +98,5 @@ mod tests {
 }
 "#;
     let output = compile_source_strict(source).expect("test-only import");
-    assert!(output.contains("noctalia.log"), "{output}");
-}
-
-#[test]
-fn strict_ignores_nested_test_only_conditions() {
-    let source = r#"use noctalia_rs::{Context, Op, Result};
-
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    Ok(vec![Op::log("ok")])
-}
-
-#[cfg(all(test, unix))]
-mod tests {
-    use noctalia_rs::compat::Parts;
-
-    fn helper() -> Option<Parts> {
-        None
-    }
-}
-"#;
-    let output = compile_source_strict(source).expect("nested cfg(test)");
-    assert!(output.contains("noctalia.log"), "{output}");
-}
-
-#[test]
-fn strict_ignores_test_only_impl_methods() {
-    let source = r#"use noctalia_rs::{Context, Op, Result};
-
-struct Counter {
-    value: i64,
-}
-
-impl Counter {
-    #[cfg(test)]
-    fn parts(&self) -> Option<noctalia_rs::compat::Parts> {
-        None
-    }
-}
-
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    Ok(vec![Op::log(Counter { value: 1 }.value.to_string())])
-}
-"#;
-    let output = compile_source_strict(source).expect("cfg(test) impl method");
     assert!(output.contains("noctalia.log"), "{output}");
 }

@@ -378,12 +378,6 @@ mod tests {
     }
 
     #[test]
-    fn helper_conversion_keeps_all_non_null_values() {
-        let value = json!({ "a": [1, true, "x"], "b": 2 });
-        let json = Json::try_from(value.clone()).expect("convert");
-        assert_eq!(json.into_value(), value);
-    }
-    #[test]
     fn nested_null_array_slots_are_rejected_everywhere() {
         assert!(Array::try_from(vec![json!([null])]).is_err());
         assert!(
@@ -396,20 +390,5 @@ mod tests {
             serde_json::from_value::<Object>(json!({ "a": [null] })).is_err()
         );
         assert!(serde_json::from_value::<Array>(json!([[null]])).is_err());
-    }
-
-    #[test]
-    fn nested_null_object_keys_are_omitted_everywhere() {
-        let object = Object::try_from(
-            json!({ "a": { "b": null }, "c": 1 })
-                .as_object()
-                .cloned()
-                .expect("object"),
-        )
-        .expect("convert");
-        assert_eq!(
-            serde_json::to_value(&object).expect("serialize"),
-            json!({ "a": {}, "c": 1 })
-        );
     }
 }

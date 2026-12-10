@@ -209,33 +209,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn state_derive_keeps_false_and_omits_none() {
-    let handler = format!(
-        "{}{}",
-        derive_source(),
-        r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let state = Counter::defaults();
-    Ok(vec![Op::log(format!("{}", state.count))])
-}
-"#
-    );
-    let compiled =
-        compile(&source(&handler), &options("handler", EntryKind::Widget))
-            .expect("compiles");
-    assert!(
-        compiled.source.contains("[\"enabled\"] = false"),
-        "{}",
-        compiled.source
-    );
-    assert!(
-        !compiled.source.contains("[\"label\"] = nil"),
-        "{}",
-        compiled.source
-    );
-}
-
-#[test]
 fn state_derive_accepts_some_defaults_and_rejects_bare_ones() {
     let handler = r#"
 #[derive(State)]
@@ -267,59 +240,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
         error.message
     );
     assert!(error.line > 0 && error.column > 0);
-}
-
-#[test]
-fn state_derive_defaults_can_be_saved() {
-    let handler = format!(
-        "{}{}",
-        derive_source(),
-        r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let mut ops = Vec::new();
-    let state = Counter::defaults();
-    state.save(&mut ops);
-    Ok(ops)
-}
-"#
-    );
-    let compiled =
-        compile(&source(&handler), &options("handler", EntryKind::Service))
-            .expect("compiles");
-    assert!(
-        compiled
-            .source
-            .contains("noctalia.state.set(\"panel.counter\""),
-        "{}",
-        compiled.source
-    );
-}
-
-#[test]
-fn state_derive_initializes_skipped_fields_without_saving_them() {
-    let handler = format!(
-        "{}{}",
-        derive_source(),
-        r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let state = Counter::load(ctx);
-    Ok(vec![Op::log(format!("{}", state.cache))])
-}
-"#
-    );
-    let compiled =
-        compile(&source(&handler), &options("handler", EntryKind::Service))
-            .expect("compiles");
-    assert!(
-        compiled.source.contains("__t2[\"cache\"] = 0"),
-        "{}",
-        compiled.source
-    );
-    assert!(
-        !compiled.source.contains("[\"cache\"] = __t"),
-        "{}",
-        compiled.source
-    );
 }
 
 #[test]

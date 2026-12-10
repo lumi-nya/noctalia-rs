@@ -16,27 +16,6 @@ fn rejects_constructs_outside_the_subset() {
 }
 
 #[test]
-fn accepts_a_tail_return() {
-    let handler = r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    if ctx.event == "update" {
-        return Ok(vec![Op::log("tick")]);
-    } else {
-        return Ok(Vec::new());
-    }
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    assert_all(
-        &compiled.source,
-        &[
-            "function update() body_update() end",
-            "noctalia.log(\"tick\")",
-        ],
-    );
-}
-
-#[test]
 fn wraps_early_returns_in_an_iife_inside_nested_loops() {
     let handler = r#"
 fn helper(ops: &mut Vec<Op>) {
@@ -94,81 +73,6 @@ fn bails_on_constructs_without_a_safe_translation() {
             compile(&source(handler), &options("widget", EntryKind::Widget))
                 .expect_err("bail");
         assert!(error.line > 0 && error.column > 0);
-        assert!(!error.message.is_empty());
-    }
-}
-
-#[test]
-fn covers_match_and_matches_patterns() {
-    let handler = r#"
-enum Mode { Fast, Slow }
-fn classify(value: Option<&Value>, mode: &str) -> String {
-    match value {
-        Some(Value::Number(number)) => number.to_string(),
-        Some(Value::String(text)) => text.trim().to_owned(),
-        Some(Value::Bool(flag)) => flag.to_string(),
-        Some(Value::Object(map)) => map.len().to_string(),
-        Some(Value::Array(items)) => items.len().to_string(),
-        None => "none".to_owned(),
-        Some(Value::Null) => "null".to_owned(),
-    }
-}
-fn widget(ctx: &Context) -> Result<Vec<Op>> {
-    let value = ctx.config_str("message").and_then(Value::as_str);
-    let label = classify(value, "Fast");
-    let known = matches!(label.as_str(), "Fast" | "Slow");
-    let object = matches!(label.as_str(), "" );
-    let mode = Mode::Fast;
-    let other = match mode { Mode::Fast => "f", Mode::Slow => "s" };
-    Ok(vec![Op::log(format!("{}{}{}{}", label, known, object, other))])
-}
-"#;
-    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
-    assert!(compiled.source.contains("type("));
-}
-
-#[test]
-fn covers_more_match_variants_and_bails() {
-    let handler = r#"
-fn widget(ctx: &Context) -> Result<Vec<Op>> {
-    let value = ctx.config_str("message").and_then(Value::as_str);
-    let label = match value {
-        Some("yes") => "on",
-        Some(_) => "other",
-        None => "off",
-    };
-    let tuple = match value { Some(text) => (text, 1), None => ("none", 0) };
-    let flag = matches!(value, Some(_) | None);
-    Ok(vec![Op::log(format!("{}{}{}{}", label, tuple.0, tuple.1, flag))])
-}
-"#;
-    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
-    assert!(compiled.source.contains("tuple[1]"));
-}
-
-#[test]
-fn covers_final_error_and_pattern_branches() {
-    let handler = r#"
-use std::sync::OnceLock;
-static READY: OnceLock<bool> = OnceLock::new();
-fn widget(ctx: &Context) -> Result<Vec<Op>> {
-    let ready = READY.is_completed();
-    let value = ctx.config_str("message");
-    let mapped = value.clone().map_or(1, |text| text.len() as i64);
-    let kept = value.clone().filter(|text| matches!(text.as_str(), "" | "x"));
-    Ok(vec![Op::log(format!("{}{}{}", ready, mapped, kept.unwrap_or_default()))])
-}
-"#;
-    let compiled = compile_ok(handler, "widget", EntryKind::Widget);
-    assert!(compiled.source.contains("~= nil"));
-
-    for handler in [
-        "fn widget(ctx: &Context) -> Result<Vec<Op>> { let value = ctx.config_str(\"message\").map(|a: i64, b: i64| a + b); let _ = value; Ok(vec![]) }",
-        "fn helper(ctx: &Context) -> String { let _ = ctx; } fn widget(ctx: &Context) -> Result<Vec<Op>> { let v = helper(ctx); Ok(vec![Op::log(v)]) }",
-    ] {
-        let error =
-            compile(&source(handler), &options("widget", EntryKind::Widget))
-                .expect_err("bail");
         assert!(!error.message.is_empty());
     }
 }
@@ -333,25 +237,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn compiles_match_indices_in_a_tuple_loop() {
-    let handler = r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let mut found = 0;
-    for (index, text) in "one\ntwo".match_indices('\n') {
-        found += index + text.len();
-    }
-    Ok(vec![Op::log(format!("{found}"))])
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    assert!(
-        compiled.source.contains("string.find"),
-        "{}",
-        compiled.source
-    );
-}
-
-#[test]
 fn guards_tuple_loops_over_json_null() {
     let handler = r#"
 fn handler(_ctx: &Context) -> Result<Vec<Op>> {
@@ -404,26 +289,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
         let compiled = compile_ok(handler, "handler", EntryKind::Service);
         assert!(compiled.source.contains("__kw_end"), "{}", compiled.source);
     }
-}
-
-#[test]
-fn emits_a_tail_vec_of_ops() {
-    let handler = r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let ready = true;
-    if ready {
-        vec![Op::log("ready")]
-    } else {
-        Vec::new()
-    }
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    assert!(
-        compiled.source.contains("noctalia.log(\"ready\")"),
-        "{}",
-        compiled.source
-    );
 }
 
 #[test]

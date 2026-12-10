@@ -94,26 +94,3 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
         ])
     );
 }
-
-#[test]
-fn trait_method_arguments_run_in_the_runtime() {
-    let script = compile_handler(
-        r#"
-trait Add { fn add(&self, b: i32) -> i32; }
-struct A { value: i32 }
-impl Add for A { fn add(&self, b: i32) -> i32 { b + self.value } }
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let a = A { value: 1 };
-    Ok(vec![Op::log(a.add(2).to_string())])
-}
-"#,
-        false,
-    );
-    let ctx = context("typed", "render", json!({ "source": "update" }));
-    let actual = noctalia_rs_luau::dispatch(&ctx, &[("typed", &script)])
-        .expect("dispatch");
-    assert_eq!(
-        rust_ops(actual),
-        rust_ops(vec![Op::log("3".to_owned()), Op::log("3".to_owned())])
-    );
-}

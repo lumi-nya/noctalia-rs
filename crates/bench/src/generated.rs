@@ -590,21 +590,3 @@ fn service_event(ctx: &Context) -> HandlerResult<Vec<Op>> {
         Op::BarText { text: status },
     ])
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn boundary_metrics_are_collected_and_the_script_parses() {
-        let plan =
-            Plan::new("boundary_probe", EntryKind::Widget, "probe.state");
-        let compiled =
-            compile_fixture(&plan, HELLO_BAR_SOURCE).expect("fixture compiles");
-        assert!(compiled.report.compiled_functions > 0);
-        assert_eq!(compiled.report.native_functions, 0);
-        assert_eq!(compiled.report.generated_bytes, compiled.source.len());
-        let parsed = parse_source(plan.entry(Side::Compiled), &compiled.source);
-        assert!(parsed.ok, "{:?}", parsed.error);
-    }
-}

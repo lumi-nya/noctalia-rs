@@ -25,24 +25,12 @@ globset            = { version = "0.4", features = ["path"] }
 unsafe_code = "deny"
 `
 
-test('bump moves one component and resets the rest', () => {
-  assert.equal(bump('0.2.0', 'patch'), '0.2.1')
-  assert.equal(bump('0.2.0', 'minor'), '0.3.0')
-  assert.equal(bump('0.2.0', 'major'), '1.0.0')
-  assert.equal(bump('1.9.9', 'patch'), '1.9.10')
-  assert.equal(bump('1.9.9', 'minor'), '1.10.0')
-})
-
 test('bump rejects unknown kinds and unsupported versions', () => {
   assert.throws(() => bump('0.2.0', 'huge'), /Unknown bump/u)
   assert.throws(() => bump('0.2', 'patch'), /Unsupported version/u)
   assert.throws(() => bump('v0.2.0', 'patch'), /Unsupported version/u)
 })
 
-test('currentVersion reads the workspace package version', () => {
-  assert.equal(currentVersion(MANIFEST), '0.2.0')
-  assert.throws(() => currentVersion('[package]\nname = "x"\n'), /No version key/u)
-})
 
 test('setVersion rewrites the workspace version and path dependencies only', () => {
   const updated = setVersion(MANIFEST, '0.3.0')

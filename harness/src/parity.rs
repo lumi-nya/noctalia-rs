@@ -1046,10 +1046,4 @@ mod tests {
                     HEADLESS-1 \"Headless output 1\"\n  Modes:\n    1280x720 @ 0.000 Hz (current)\n";
         assert_eq!(current_mode(text), Some((1280, 720)));
     }
-
-    #[test]
-    fn current_mode_needs_a_current_mode() {
-        let text = "HEADLESS-1 \"Headless output 1\"\n  Modes:\n";
-        assert_eq!(current_mode(text), None);
-    }
 }

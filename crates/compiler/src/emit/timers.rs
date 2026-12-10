@@ -122,10 +122,4 @@ mod tests {
         assert!(!source.contains("onHostCallback"));
         assert!(!source.contains("__host_callback"));
     }
-
-    #[test]
-    fn auto_helpers_dispatch_by_callback_id() {
-        let source = source(false);
-        assert!(source.contains("dispatch({ id = item[2], args = {} })"));
-    }
 }

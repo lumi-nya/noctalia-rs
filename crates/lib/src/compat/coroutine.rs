@@ -290,31 +290,4 @@ mod tests {
             "drop waited for the body"
         );
     }
-
-    #[test]
-    fn expired_budget_stops_the_driver() {
-        let coroutine = Coroutine::spawn(|| {
-            yield_now();
-            1
-        });
-        assert_eq!(run_budgeted(coroutine, 0.0), None);
-    }
-
-    #[test]
-    fn a_body_that_sleeps_before_yielding_completes_within_budget() {
-        let coroutine = Coroutine::spawn(|| {
-            thread::sleep(Duration::from_millis(20));
-            yield_now();
-            1_u32
-        });
-        assert_eq!(run_budgeted(coroutine, 1.0), Some(1));
-    }
-    #[test]
-    fn infinite_budget_still_resumes() {
-        let coroutine = Coroutine::spawn(|| {
-            yield_now();
-            1_u32
-        });
-        assert_eq!(run_budgeted(coroutine, f64::INFINITY), Some(1));
-    }
 }

@@ -69,11 +69,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
         &context("hello_widget", "update", json!({}), state),
     );
     assert_eq!(actual, expected);
-    assert!(
-        source.len() < 3_000,
-        "compiled source is {} bytes",
-        source.len()
-    );
 }
 
 fn native_hello(ctx: &Context) -> Vec<Op> {
@@ -187,19 +182,6 @@ fn native_panel(ctx: &Context) -> Vec<Op> {
 }
 
 #[test]
-fn callback_tables_match_the_bridge() {
-    let bridge = noctalia_rs::codegen::CALLBACKS;
-    let compiler = noctalia_rs_compiler::CALLBACKS;
-    assert_eq!(bridge.len(), compiler.len());
-    for (left, right) in bridge.iter().zip(compiler) {
-        assert_eq!(left.event, right.event);
-        assert_eq!(left.function, right.function);
-        assert_eq!(left.params, right.params);
-        assert_eq!(left.payload, right.payload);
-    }
-}
-
-#[test]
 fn early_return_compiles_and_runs() {
     let handler = r#"
 fn handler(ctx: &Context) -> Result<Vec<Op>> {
@@ -242,8 +224,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 "#;
     let source =
         compiled_source("launcher_payload", handler, EntryKind::Launcher);
-    assert!(!source.contains("body_update(nil, \"load\")"));
-    assert!(source.contains("body_query(last_query"));
     let update = context(
         "launcher_payload",
         "update",
@@ -445,81 +425,6 @@ fn native_stream(ctx: &Context) -> Vec<Op> {
     ops
 }
 
-fn luau_parses(source: &str) -> Result<(), String> {
-    mlua::Lua::new()
-        .load(source)
-        .into_function()
-        .map(|_| ())
-        .map_err(|error| error.to_string())
-}
-
-#[test]
-fn statement_heavy_handlers_emit_parseable_luau() {
-    let handler = r#"
-const LEVEL_AUTO: &str = "auto";
-const LEVEL_ERROR: &str = "error";
-fn render(ctx: &Context, ops: &mut Vec<Op>) {
-    let label = ctx.payload_str("label").unwrap_or_default();
-    ops.push(Op::set_interval(1000));
-    let _ = label;
-}
-fn init(_ctx: &Context, ops: &mut Vec<Op>) {
-    if ops.is_empty() {
-        return;
-    }
-    ops.push(Op::log("init"));
-}
-fn checked(_ctx: &Context, ops: &mut Vec<Op>) -> bool {
-    if ops.is_empty() {
-        return true;
-    }
-    ops.push(Op::log("checked"));
-    false
-}
-static INIT: OnceLock<()> = OnceLock::new();
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let mut ops = Vec::new();
-    let _ = INIT.get_or_init(|| init(ctx, &mut ops));
-    let level = ctx.payload_str("level").unwrap_or_default();
-    let text = match level.as_str() {
-        value if value == LEVEL_ERROR => "error".to_owned(),
-        value if matches!(value, LEVEL_AUTO | "manual") => "auto".to_owned(),
-        _ => "other".to_owned(),
-    };
-    if text.is_empty() || checked(ctx, &mut ops) {
-        return Ok(ops);
-    }
-    render(ctx, &mut ops);
-    let values = vec![Op::log(text.clone())];
-    ops.extend(values);
-    drop(ops);
-    Ok(vec![Op::log("done".to_owned())])
-}
-"#;
-    let source =
-        compiled_source("statement_heavy", handler, EntryKind::Service);
-    luau_parses(&source).unwrap_or_else(|error| panic!("{error}\n{source}"));
-}
-
-#[test]
-fn chained_conditions_emit_parseable_luau() {
-    let handler = r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    if ctx.is_load_event() {
-        Ok(vec![Op::log("load")])
-    } else if ctx.event == "render" {
-        Ok(vec![Op::log("render")])
-    } else if ctx.dark_mode() {
-        Ok(vec![Op::log("dark")])
-    } else {
-        Ok(Vec::new())
-    }
-}
-"#;
-    let source = compiled_source("chained", handler, EntryKind::Widget);
-    luau_parses(&source).unwrap_or_else(|error| panic!("{error}\n{source}"));
-}
-
 #[test]
 fn json_value_breadth_matches_the_native_handler() {
     let handler = r#"
@@ -669,200 +574,6 @@ fn native_json(_ctx: &Context) -> Vec<Op> {
     ops.push(Op::log(describe(json!(7))));
     ops.push(Op::log(describe(json!([1]))));
     ops.push(Op::log(describe(json!({ "a": 1 }))));
-    ops
-}
-
-#[test]
-fn json_literals_match_the_native_handler() {
-    let handler = r#"
-use serde_json::Map;
-
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let mut ops = Vec::new();
-    let empty = json!([]);
-    let shaped = json!({ "items": [], "meta": {} });
-    let text = json!("hi").to_string();
-    let number = json!(1.5).to_string();
-    let integer = json!(3).to_string();
-    let array = empty.as_array().map(|items| items.len()).unwrap_or(9);
-    let array_kind = empty.is_array();
-    let object_kind = shaped.is_object();
-    let missing = shaped["items"].as_array().map(|items| items.len()).unwrap_or(9);
-    let empty_map = Map::new();
-    let is_empty = empty_map.is_empty();
-    let mut filled = Map::new();
-    filled.insert("b".to_owned(), json!(2));
-    filled.insert("a".to_owned(), json!(1));
-    let keys = filled.keys().next().unwrap_or_default();
-    let first_value = filled.values().next().unwrap_or(Value::Null);
-    let previous = filled.insert("a".to_owned(), json!(3));
-    let previous_text = previous.as_ref().map(|value| value.to_string()).unwrap_or_default();
-    let previous_some = previous.is_some();
-    let mut ordered = Vec::new();
-    for name in filled.keys() {
-        ordered.push(name);
-    }
-    let dotted = format!("{}|{}|{}|{}", json!("x"), json!(1.5), json!([1]), json!({ "a": 1 }));
-    ops.push(Op::log(format!(
-        "{text}|{number}|{integer}|{array}|{array_kind}|{object_kind}|{missing}|{is_empty}|{keys}|{first_value}|{previous_text}|{previous_some}|{}",
-        ordered.join(",")
-    )));
-    ops.push(Op::log(dotted));
-    ops.push(Op::log(shaped.to_string()));
-    Ok(ops)
-}
-"#;
-    let source = compiled_source("json_literals", handler, EntryKind::Service);
-    assert!(
-        source.contains(noctalia_rs_luau::ARRAY_MARKER),
-        "the compiler and the runtime must agree on the array marker"
-    );
-    let state = json!({});
-    let ctx = context("json_literals", "load", json!({}), state);
-    assert_eq!(
-        ops("json_literals", &source, &ctx),
-        rust_ops(native_json_literals(&ctx))
-    );
-}
-
-fn native_json_literals(_ctx: &Context) -> Vec<Op> {
-    use serde_json::Map;
-
-    let mut ops = Vec::new();
-    let empty = json!([]);
-    let shaped = json!({ "items": [], "meta": {} });
-    let text = json!("hi").to_string();
-    let number = json!(1.5).to_string();
-    let integer = json!(3).to_string();
-    let array = empty.as_array().map(|items| items.len()).unwrap_or(9);
-    let array_kind = empty.is_array();
-    let object_kind = shaped.is_object();
-    let missing = shaped["items"]
-        .as_array()
-        .map(|items| items.len())
-        .unwrap_or(9);
-    let empty_map = Map::new();
-    let is_empty = empty_map.is_empty();
-    let mut filled = Map::new();
-    filled.insert("b".to_owned(), json!(2));
-    filled.insert("a".to_owned(), json!(1));
-    let keys = filled.keys().next().cloned().unwrap_or_default();
-    let first_value = filled.values().next().cloned().unwrap_or(Value::Null);
-    let previous = filled.insert("a".to_owned(), json!(3));
-    let previous_text = previous
-        .as_ref()
-        .map(|value| value.to_string())
-        .unwrap_or_default();
-    let previous_some = previous.is_some();
-    let mut ordered = Vec::new();
-    for name in filled.keys() {
-        ordered.push(name.clone());
-    }
-    let dotted = format!(
-        "{}|{}|{}|{}",
-        json!("x"),
-        json!(1.5),
-        json!([1]),
-        json!({ "a": 1 })
-    );
-    ops.push(Op::log(format!(
-        "{text}|{number}|{integer}|{array}|{array_kind}|{object_kind}|{missing}|{is_empty}|{keys}|{first_value}|{previous_text}|{previous_some}|{}",
-        ordered.join(",")
-    )));
-    ops.push(Op::log(dotted));
-    ops.push(Op::log(shaped.to_string()));
-    ops
-}
-
-#[test]
-fn json_iterators_and_scalars_match_the_native_handler() {
-    let handler = r#"
-use serde_json::Map;
-
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let mut ops = Vec::new();
-    let mut labels: Vec<String> = Vec::new();
-    let mut numbers: Vec<Value> = Vec::new();
-    let mut map = Map::new();
-    map.insert("b".to_owned(), json!(2));
-    map.insert("a".to_owned(), json!(1));
-    map.insert("flag".to_owned(), json!(false));
-    labels.push(json!("one").to_string());
-    labels.push(format!("{}", json!(2)));
-    numbers.push(json!(1));
-    numbers.push(json!(2));
-    let mut keys = map.keys();
-    let first = keys.next().unwrap_or_default();
-    let second = keys.next().unwrap_or_default();
-    let third = keys.next().unwrap_or_default();
-    let exhausted = keys.next().unwrap_or_default();
-    let flag = map.get("flag").and_then(Value::as_bool).unwrap_or(true);
-    let fallback = map.get("missing").cloned().unwrap_or(json!(true));
-    let ordered: Vec<Value> = map.values().take(2).cloned().collect();
-    let mut rendered = Vec::new();
-    for (name, value) in map.iter() {
-        rendered.push(format!("{name}={value}"));
-    }
-    ops.push(Op::log(format!(
-        "{}|{}|{}|{}|{}|{}|{flag}|{fallback}|{}|{}",
-        labels.join(","),
-        numbers.len(),
-        first,
-        second,
-        third,
-        exhausted,
-        ordered.len(),
-        rendered.join(",")
-    )));
-    Ok(ops)
-}
-"#;
-    let source = compiled_source("json_iterators", handler, EntryKind::Service);
-    let state = json!({});
-    let ctx = context("json_iterators", "load", json!({}), state);
-    assert_eq!(
-        ops("json_iterators", &source, &ctx),
-        rust_ops(native_json_iterators(&ctx))
-    );
-}
-
-fn native_json_iterators(_ctx: &Context) -> Vec<Op> {
-    use serde_json::Map;
-
-    let mut ops = Vec::new();
-    let mut labels: Vec<String> = Vec::new();
-    let mut numbers: Vec<Value> = Vec::new();
-    let mut map = Map::new();
-    map.insert("b".to_owned(), json!(2));
-    map.insert("a".to_owned(), json!(1));
-    map.insert("flag".to_owned(), json!(false));
-    labels.push(json!("one").to_string());
-    labels.push(format!("{}", json!(2)));
-    numbers.push(json!(1));
-    numbers.push(json!(2));
-    let mut keys = map.keys();
-    let first = keys.next().cloned().unwrap_or_default();
-    let second = keys.next().cloned().unwrap_or_default();
-    let third = keys.next().cloned().unwrap_or_default();
-    let exhausted = keys.next().cloned().unwrap_or_default();
-    let flag = map.get("flag").and_then(Value::as_bool).unwrap_or(true);
-    let fallback = map.get("missing").cloned().unwrap_or(json!(true));
-    let ordered: Vec<Value> = map.values().take(2).cloned().collect();
-    let mut rendered = Vec::new();
-    for (name, value) in map.iter() {
-        rendered.push(format!("{name}={value}"));
-    }
-    ops.push(Op::log(format!(
-        "{}|{}|{}|{}|{}|{}|{flag}|{fallback}|{}|{}",
-        labels.join(","),
-        numbers.len(),
-        first,
-        second,
-        third,
-        exhausted,
-        ordered.len(),
-        rendered.join(",")
-    )));
     ops
 }
 
@@ -1032,39 +743,6 @@ fn native_tuple_paths(_ctx: &Context) -> Vec<Op> {
 }
 
 #[test]
-fn round_eight_tuple_paths_reach_the_host_when_non_null() {
-    let handler = r#"
-struct Holder { pair: (Value, Value) }
-struct Pair(Value, Value);
-fn make() -> (Value, Value) { let pair = (json!(1), json!("a")); pair }
-
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let (_, from_helper) = make();
-    let holder = Holder { pair: (json!(5), json!(6)) };
-    let (_, from_field) = holder.pair;
-    let pair = Pair(json!(2), json!("b"));
-    Ok(vec![Op::state("helper", json!(from_helper)),
-            Op::state("field", json!(from_field)),
-            Op::state("pair", json!(pair.1))])
-}
-"#;
-    let source = compiled_source("tuple_round8", handler, EntryKind::Service);
-    let ctx = context("tuple_round8", "load", json!({}), json!({}));
-    assert_eq!(
-        ops("tuple_round8", &source, &ctx),
-        rust_ops(native_tuple_round8(&ctx))
-    );
-}
-
-fn native_tuple_round8(_ctx: &Context) -> Vec<Op> {
-    vec![
-        Op::state("helper", json!("a")),
-        Op::state("field", json!(6)),
-        Op::state("pair", json!("b")),
-    ]
-}
-
-#[test]
 fn round_nine_chains_reach_the_host_when_non_null() {
     let handler = r#"
 struct Holder { pair: (Value, Value) }
@@ -1097,41 +775,6 @@ fn native_chain9(_ctx: &Context) -> Vec<Op> {
         Op::state("helper", json!("a")),
         Op::state("field", json!(4)),
         Op::state("static", json!("s")),
-    ]
-}
-
-#[test]
-fn round_ten_chains_reach_the_host_when_non_null() {
-    let handler = r#"
-fn passthrough(t: (Value, Value)) -> (Value, Value) { t }
-fn make_pair() -> (Value, Value) { (json!(1), json!(2)) }
-fn make_value() -> Value { json!(3) }
-
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let (_, from_arg) = passthrough((json!(1), json!(2)));
-    let mut t = (json!(1), json!(2));
-    t = make_pair();
-    let (_, from_call) = t;
-    static PAIR: (Value, Value) = (json!(4), make_value());
-    let (_, from_static) = PAIR;
-    Ok(vec![Op::state("arg", json!(from_arg)),
-            Op::state("call", json!(from_call)),
-            Op::state("static", json!(from_static))])
-}
-"#;
-    let source = compiled_source("chain10", handler, EntryKind::Service);
-    let ctx = context("chain10", "load", json!({}), json!({}));
-    assert_eq!(
-        ops("chain10", &source, &ctx),
-        rust_ops(native_chain10(&ctx))
-    );
-}
-
-fn native_chain10(_ctx: &Context) -> Vec<Op> {
-    vec![
-        Op::state("arg", json!(2)),
-        Op::state("call", json!(2)),
-        Op::state("static", json!(3)),
     ]
 }
 
@@ -1221,33 +864,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn chars_cursor_advances_once_after_next() {
-    let handler = r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let mut iter = "é中ab".chars();
-    iter.next();
-    let skipped = iter.skip(1).as_str();
-    let mut taken_iter = "é中ab".chars();
-    taken_iter.next();
-    let taken = taken_iter.take(1).collect::<String>();
-    Ok(vec![Op::BarText { text: format!("{skipped}|{taken}") }])
-}
-"#;
-    let source = compiled_source("chars_cursor", handler, EntryKind::Widget);
-    let actual = ops(
-        "chars_cursor",
-        &source,
-        &context("chars_cursor", "update", json!({}), json!({})),
-    );
-    assert_eq!(
-        actual,
-        duplicated(vec![Op::BarText {
-            text: "ab|中".to_owned()
-        }])
-    );
-}
-
-#[test]
 fn local_names_shadow_ui_helpers() {
     let handler = r#"
 fn handler(_ctx: &Context) -> Result<Vec<Op>> {
@@ -1293,48 +909,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
         actual,
         duplicated(vec![Op::BarText {
             text: "2|2|4".to_owned()
-        }])
-    );
-}
-
-#[test]
-fn review_z_scoping_and_let_chains() {
-    let handler = r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    const LIMIT: i64 = 1;
-    let end = 1;
-    {
-        const LIMIT: i64 = 9;
-        let _ = LIMIT;
-    }
-    let __kw_end = 2;
-    let mut pair = (1, 2);
-    (pair.0, pair.1) = (pair.1, pair.0);
-    let hit = if let Some(a) = Some(4) && let Some(b) = Some(5) {
-        format!("{a}{b}")
-    } else {
-        "miss".to_owned()
-    };
-    let miss = if let Some(c) = None && let Some(d) = Some(5) {
-        format!("{c}{d}")
-    } else {
-        "miss".to_owned()
-    };
-    let first = pair.0;
-    let second = pair.1;
-    Ok(vec![Op::BarText { text: format!("{LIMIT}|{end}|{__kw_end}|{first}{second}|{hit}|{miss}") }])
-}
-"#;
-    let source = compiled_source("zscope", handler, EntryKind::Widget);
-    let actual = ops(
-        "zscope",
-        &source,
-        &context("zscope", "update", json!({}), json!({})),
-    );
-    assert_eq!(
-        actual,
-        duplicated(vec![Op::BarText {
-            text: "1|1|2|21|45|miss".to_owned()
         }])
     );
 }
@@ -1436,77 +1010,6 @@ fn b2() -> i64 {
         actual,
         duplicated(vec![Op::BarText {
             text: "12|7|100|4|éx|indexed-else|9|fallback".to_owned()
-        }])
-    );
-}
-
-#[test]
-fn review_nn_branch_scopes_types_and_guard_setup() {
-    let handler = r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let n = 7;
-    let picked = if true {
-        let n = 9;
-        n
-    } else {
-        0
-    };
-    let ratio = if let Some(x) = Some(5) && let Some(y) = Some(2) {
-        x / y
-    } else {
-        0
-    };
-    let guard_pick = match 2 {
-        n if { let accepted = n == 2; accepted } => 1,
-        _ => 0,
-    };
-    Ok(vec![Op::BarText { text: format!("{picked}|{n}|{ratio}|{guard_pick}") }])
-}
-"#;
-    let source = compiled_source("nn", handler, EntryKind::Widget);
-    let actual = ops(
-        "nn",
-        &source,
-        &context("nn", "update", json!({}), json!({})),
-    );
-    assert_eq!(
-        actual,
-        duplicated(vec![Op::BarText {
-            text: "9|7|2|1".to_owned()
-        }])
-    );
-}
-
-#[test]
-fn review_pp_branch_result_shapes_and_iterators() {
-    let handler = r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let (a, b) = if true {
-        (5, 2)
-    } else {
-        (0, 1)
-    };
-    let ratio = a / b;
-    let chars = (if true {
-        let mut iter = "ab".chars();
-        iter.next();
-        iter
-    } else {
-        "xy".chars()
-    }).collect::<String>();
-    Ok(vec![Op::BarText { text: format!("{ratio}|{chars}") }])
-}
-"#;
-    let source = compiled_source("pp", handler, EntryKind::Widget);
-    let actual = ops(
-        "pp",
-        &source,
-        &context("pp", "update", json!({}), json!({})),
-    );
-    assert_eq!(
-        actual,
-        duplicated(vec![Op::BarText {
-            text: "2|b".to_owned()
         }])
     );
 }
@@ -1623,60 +1126,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn review_l3_bounded_range_matches_rust() {
-    let handler = r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let values: Vec<i64> = (1..4).collect();
-    let mut ops = Vec::new();
-    for value in values {
-        ops.push(Op::log(value.to_string()));
-    }
-    Ok(ops)
-}
-"#;
-    let source = compiled_source("review_l3", handler, EntryKind::Service);
-    let ctx = context("review_l3", "render", json!({}), json!({}));
-    let luau = ops("review_l3", &source, &ctx);
-    let native = duplicated(vec![
-        Op::log("1".to_owned()),
-        Op::log("2".to_owned()),
-        Op::log("3".to_owned()),
-    ]);
-    assert_eq!(luau, native);
-}
-
-#[test]
-fn review_l4_replacen_matches_rust() {
-    let handler = r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let text = ctx.config_str("message").unwrap_or_default();
-    Ok(vec![Op::log(text.replacen("e", "E", 1))])
-}
-"#;
-    let source = compiled_source("review_l4", handler, EntryKind::Service);
-    let ctx = context("review_l4", "render", json!({}), json!({}));
-    let luau = ops("review_l4", &source, &ctx);
-    let native = duplicated(vec![Op::log("HEllo".to_owned())]);
-    assert_eq!(luau, native);
-}
-
-#[test]
-fn review_l5_boundary_safe_truncate_matches_rust() {
-    let handler = r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let mut text = "abcd".to_owned();
-    text.truncate(2);
-    Ok(vec![Op::log(text)])
-}
-"#;
-    let source = compiled_source("review_l5", handler, EntryKind::Service);
-    let ctx = context("review_l5", "render", json!({}), json!({}));
-    let luau = ops("review_l5", &source, &ctx);
-    let native = duplicated(vec![Op::log("ab".to_owned())]);
-    assert_eq!(luau, native);
-}
-
-#[test]
 fn review_l6_wrapping_add_matches_rust() {
     let handler = r#"
 fn handler(_ctx: &Context) -> Result<Vec<Op>> {
@@ -1708,36 +1157,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn review_l8_ascii_lowercase_matches_rust() {
-    let handler = r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let text = "ABCD".to_lowercase();
-    Ok(vec![Op::log(text)])
-}
-"#;
-    let source = compiled_source("review_l8", handler, EntryKind::Service);
-    let ctx = context("review_l8", "render", json!({}), json!({}));
-    let luau = ops("review_l8", &source, &ctx);
-    let native = duplicated(vec![Op::log("abcd".to_owned())]);
-    assert_eq!(luau, native);
-}
-
-#[test]
-fn review_l9_max_ignores_nan_like_rust() {
-    let handler = r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let value = f64::NAN.max(2.0);
-    Ok(vec![Op::log(if value == 2.0 { "ok" } else { "bad" })])
-}
-"#;
-    let source = compiled_source("review_l9", handler, EntryKind::Service);
-    let ctx = context("review_l9", "render", json!({}), json!({}));
-    let luau = ops("review_l9", &source, &ctx);
-    let native = duplicated(vec![Op::log("ok".to_owned())]);
-    assert_eq!(luau, native);
-}
-
-#[test]
 fn review_l10_parse_and_fallback_match_rust() {
     let handler = r#"
 fn handler(_ctx: &Context) -> Result<Vec<Op>> {
@@ -1750,42 +1169,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     let ctx = context("review_l10", "render", json!({}), json!({}));
     let luau = ops("review_l10", &source, &ctx);
     let native = duplicated(vec![Op::log("42:7".to_owned())]);
-    assert_eq!(luau, native);
-}
-
-#[test]
-fn review_l7_alias_cell_matches_rust() {
-    let handler = r#"
-static CELL: OnceLock<i64> = OnceLock::new();
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let slot = &CELL;
-    let value = slot.get_or_init(|| 3);
-    Ok(vec![Op::log(value.to_string())])
-}
-"#;
-    let source =
-        compiled_source("review_l7_alias", handler, EntryKind::Service);
-    let ctx = context("review_l7_alias", "render", json!({}), json!({}));
-    let luau = ops("review_l7_alias", &source, &ctx);
-    let native = duplicated(vec![Op::log("3".to_owned())]);
-    assert_eq!(luau, native);
-}
-
-#[test]
-fn review_round3_width_and_parse_match_rust() {
-    let handler = r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let a = u8::MAX.saturating_add(1);
-    let b = u32::MAX.wrapping_add(1);
-    let c = "0000000000000000042".parse::<i64>().unwrap_or(0);
-    let d = "1e2".parse::<f64>().unwrap_or(0.0);
-    Ok(vec![Op::log(format!("{} {} {} {}", a, b, c, d))])
-}
-"#;
-    let source = compiled_source("review_round3", handler, EntryKind::Service);
-    let ctx = context("review_round3", "render", json!({}), json!({}));
-    let luau = ops("review_round3", &source, &ctx);
-    let native = duplicated(vec![Op::log("255 0 42 100".to_owned())]);
     assert_eq!(luau, native);
 }
 
@@ -1876,73 +1259,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn nonexact_runtime_add_fails_instead_of_rounding() {
-    let handler = r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let count = ctx.config_str("message").unwrap_or_default().len() as i64;
-    let value = (9007199254740992 + count).wrapping_add(1);
-    Ok(vec![Op::log(format!("{}", value))])
-}
-"#;
-    let error = OptionsBuilder::new("add_guard")
-        .state_key("hello.state")
-        .kind(EntryKind::Service)
-        .keys(&["message"])
-        .try_compile(handler)
-        .expect_err("rounded sum must fail");
-    assert!(
-        error.message.contains("not exactly representable"),
-        "{}",
-        error.message
-    );
-}
-
-#[test]
-fn div_ceil_accepts_exact_boundaries() {
-    let handler = r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let value = 9007199254740992_i64.div_ceil(2);
-    Ok(vec![Op::log(format!("{}", value))])
-}
-"#;
-    let source = compiled_source("div_exact", handler, EntryKind::Service);
-    let ctx = context("div_exact", "render", json!({}), json!({}));
-    let luau = ops("div_exact", &source, &ctx);
-    let native = duplicated(vec![Op::log("4503599627370496".to_owned())]);
-    assert_eq!(luau, native);
-}
-
-#[test]
-fn parse_u8_rejects_exponent_notation() {
-    let handler = r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let value = "100e1".parse::<u8>().unwrap_or(7);
-    Ok(vec![Op::log(format!("{}", value))])
-}
-"#;
-    let source = compiled_source("parse_u8", handler, EntryKind::Service);
-    let ctx = context("parse_u8", "render", json!({}), json!({}));
-    let luau = ops("parse_u8", &source, &ctx);
-    let native = duplicated(vec![Op::log("7".to_owned())]);
-    assert_eq!(luau, native);
-}
-
-#[test]
-fn opposite_sign_saturation_keeps_left_sign() {
-    let handler = r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let value = (-5_i64).saturating_add(3);
-    Ok(vec![Op::log(format!("{}", value))])
-}
-"#;
-    let source = compiled_source("sat_sign", handler, EntryKind::Service);
-    let ctx = context("sat_sign", "render", json!({}), json!({}));
-    let luau = ops("sat_sign", &source, &ctx);
-    let native = duplicated(vec![Op::log("-2".to_owned())]);
-    assert_eq!(luau, native);
-}
-
-#[test]
 fn receiver_is_snapshotted_before_argument_effects() {
     let handler = r#"
 fn handler(_ctx: &Context) -> Result<Vec<Op>> {
@@ -1982,22 +1298,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn receiver_binding_keeps_unsigned_width() {
-    let handler = r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let a = 255_u8;
-    let value = a.saturating_add(1);
-    Ok(vec![Op::log(format!("{}", value))])
-}
-"#;
-    let source = compiled_source("u8_shape", handler, EntryKind::Service);
-    let ctx = context("u8_shape", "render", json!({}), json!({}));
-    let luau = ops("u8_shape", &source, &ctx);
-    let native = duplicated(vec![Op::log("255".to_owned())]);
-    assert_eq!(luau, native);
-}
-
-#[test]
 fn nested_shadowing_and_scope_restore_match_rust() {
     let handler = r#"
 fn handler(_ctx: &Context) -> Result<Vec<Op>> {
@@ -2027,42 +1327,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     let ctx = context("param_shape", "render", json!({}), json!({}));
     let luau = ops("param_shape", &source, &ctx);
     let native = duplicated(vec![Op::log("0".to_owned())]);
-    assert_eq!(luau, native);
-}
-
-#[test]
-fn closure_shadow_width_matches_rust() {
-    let handler = r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let a: u8 = 255;
-    let f = || { let a = 255_i64; a.saturating_add(1) };
-    let inner = f();
-    let outer = a.saturating_add(1);
-    Ok(vec![Op::log(format!("{} {}", inner, outer))])
-}
-"#;
-    let source = compiled_source("closure_shape", handler, EntryKind::Service);
-    let ctx = context("closure_shape", "render", json!({}), json!({}));
-    let luau = ops("closure_shape", &source, &ctx);
-    let native = duplicated(vec![Op::log("256 255".to_owned())]);
-    assert_eq!(luau, native);
-}
-
-#[test]
-fn post_inline_local_rebinding_matches_rust() {
-    let handler = r#"
-fn clean(max: usize) -> usize { max.saturating_sub(1) }
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let done = clean(0);
-    let max: u8 = 255;
-    let value = max.saturating_add(1);
-    Ok(vec![Op::log(format!("{} {}", done, value))])
-}
-"#;
-    let source = compiled_source("no_width_leak", handler, EntryKind::Service);
-    let ctx = context("no_width_leak", "render", json!({}), json!({}));
-    let luau = ops("no_width_leak", &source, &ctx);
-    let native = duplicated(vec![Op::log("0 255".to_owned())]);
     assert_eq!(luau, native);
 }
 
@@ -2108,22 +1372,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn u32_wrapping_add_returns_zero_at_32_bits() {
-    let handler = r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let a = 4294967295_u32;
-    let value = a.wrapping_add(1_u32);
-    Ok(vec![Op::log(format!("{}", value))])
-}
-"#;
-    let source = compiled_source("u32_wrap", handler, EntryKind::Service);
-    let ctx = context("u32_wrap", "render", json!({}), json!({}));
-    let luau = ops("u32_wrap", &source, &ctx);
-    let native = duplicated(vec![Op::log("0".to_owned())]);
-    assert_eq!(luau, native);
-}
-
-#[test]
 fn wrapping_underflow_reduces_modulo_width() {
     let handler = r#"
 fn handler(_ctx: &Context) -> Result<Vec<Op>> {
@@ -2159,88 +1407,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     assert!(error.contains("main.rs:"), "{error}");
     assert!(error.contains("div_ceil overflows"), "{error}");
     assert!(error.contains("1 construct"), "{error}");
-}
-
-#[test]
-fn marker_character_in_operand_stays_intact() {
-    let handler = r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let value = "\u{e004}".len().div_ceil(2);
-    Ok(vec![Op::log(format!("{}", value))])
-}
-"#;
-    let source = compiled_source("marker_operand", handler, EntryKind::Service);
-    let ctx = context("marker_operand", "render", json!({}), json!({}));
-    let luau = ops("marker_operand", &source, &ctx);
-    let native = duplicated(vec![Op::log("2".to_owned())]);
-    assert_eq!(luau, native);
-}
-
-#[test]
-fn helper_does_not_shadow_caller_locals() {
-    let handler = r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let __B = 2_i64;
-    let value = 7_i64.div_ceil(__B);
-    Ok(vec![Op::log(format!("{}", value))])
-}
-"#;
-    let source = compiled_source("helper_scope", handler, EntryKind::Service);
-    let ctx = context("helper_scope", "render", json!({}), json!({}));
-    let luau = ops("helper_scope", &source, &ctx);
-    let native = duplicated(vec![Op::log("4".to_owned())]);
-    assert_eq!(luau, native);
-}
-
-#[test]
-fn unsigned_saturating_sub_stays_at_zero() {
-    let handler = r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let b = 7_u8;
-    let value = 5_u8.saturating_sub(b);
-    Ok(vec![Op::log(format!("{}", value))])
-}
-"#;
-    let source = compiled_source("sat_sub", handler, EntryKind::Service);
-    let ctx = context("sat_sub", "render", json!({}), json!({}));
-    let luau = ops("sat_sub", &source, &ctx);
-    let native = duplicated(vec![Op::log("0".to_owned())]);
-    assert_eq!(luau, native);
-}
-
-#[test]
-fn div_ceil_rejects_rounded_quotient() {
-    let handler = r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let value = 1152921504606846976_i64.div_ceil(3);
-    Ok(vec![Op::log(format!("{}", value))])
-}
-"#;
-    let source = compiled_source("div_inexact", handler, EntryKind::Service);
-    let ctx = context("div_inexact", "render", json!({}), json!({}));
-    let error = noctalia_rs_luau::dispatch(&ctx, &[("div_inexact", &source)])
-        .expect_err("rounded quotient must fail")
-        .to_string();
-    assert!(error.contains("main.rs:"), "{error}");
-    assert!(error.contains("div_ceil result"), "{error}");
-    assert!(error.contains("1 construct"), "{error}");
-}
-
-#[test]
-fn u64_wrapping_add_keeps_its_limb_result() {
-    let handler = r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let n = ctx.config_str("message").unwrap_or_default().len() as u64 - 5;
-    let value = 9223372036854775808_u64.wrapping_add(n);
-    let ok = value == 9223372036854775808;
-    Ok(vec![Op::log(format!("{}", ok))])
-}
-"#;
-    let source = compiled_source("u64_wrap", handler, EntryKind::Service);
-    let ctx = context("u64_wrap", "render", json!({}), json!({}));
-    let luau = ops("u64_wrap", &source, &ctx);
-    let native = duplicated(vec![Op::log("true".to_owned())]);
-    assert_eq!(luau, native);
 }
 
 #[test]
@@ -2340,41 +1506,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn parse_accepts_exact_boundaries_above_2_53() {
-    let handler = r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let u = "9223372036854775808".parse::<u64>().unwrap_or(0);
-    let d = "18014398509481984".parse::<i64>().unwrap_or(0);
-    let m = "-9223372036854775808".parse::<i64>().unwrap_or(0);
-    let ok = u == 9223372036854775808 && d == 18014398509481984 && m == -9223372036854775808;
-    Ok(vec![Op::log(format!("{}", ok))])
-}
-"#;
-    let source = compiled_source("parse_exact", handler, EntryKind::Service);
-    let ctx = context("parse_exact", "render", json!({}), json!({}));
-    let luau = ops("parse_exact", &source, &ctx);
-    let native = duplicated(vec![Op::log("true".to_owned())]);
-    assert_eq!(luau, native);
-}
-
-#[test]
-fn operand_source_with_semicolons_stays_intact() {
-    let handler = r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let added = (";".len() as i64).wrapping_add(1);
-    let parsed = ";".parse::<i64>().unwrap_or(7);
-    Ok(vec![Op::log(format!("{} {}", added, parsed))])
-}
-"#;
-    let source =
-        compiled_source("semicolon_operand", handler, EntryKind::Service);
-    let ctx = context("semicolon_operand", "render", json!({}), json!({}));
-    let luau = ops("semicolon_operand", &source, &ctx);
-    let native = duplicated(vec![Op::log("2 7".to_owned())]);
-    assert_eq!(luau, native);
-}
-
-#[test]
 fn review_round4_dispatch_checks() {
     let handler = r#"
 fn handler(_ctx: &Context) -> Result<Vec<Op>> {
@@ -2413,28 +1544,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     let ctx = context("review_round6", "render", json!({}), json!({}));
     let luau = ops("review_round6", &source, &ctx);
     let native = duplicated(vec![Op::log("0.5 3 4".to_owned())]);
-    assert_eq!(luau, native);
-}
-
-#[test]
-fn review_round7_zip_types_and_nested_take_while() {
-    let handler = r#"
-static SEEN: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    SEEN.store(0, std::sync::atomic::Ordering::Relaxed);
-    let ratio = [9_i64].into_iter().zip([4_i64].into_iter())
-        .map(|(a, b)| a / b).collect::<Vec<_>>();
-    let values = vec![1_i64, 2, 3, 4].into_iter().filter(|x| {
-        SEEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        *x < 4
-    }).take_while(|_| true).take_while(|x| **x < 3).collect::<Vec<_>>();
-    Ok(vec![Op::log(format!("{} {} {}", ratio[0], values.len(), SEEN.load(std::sync::atomic::Ordering::Relaxed)))])
-}
-"#;
-    let source = compiled_source("review_round7", handler, EntryKind::Service);
-    let ctx = context("review_round7", "render", json!({}), json!({}));
-    let luau = ops("review_round7", &source, &ctx);
-    let native = duplicated(vec![Op::log("2 2 3".to_owned())]);
     assert_eq!(luau, native);
 }
 

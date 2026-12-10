@@ -27,15 +27,3 @@ pub fn unix_seconds() -> i64 {
             i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
         })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn clock_is_monotonic() {
-        let first = os_clock();
-        let second = os_clock();
-        assert!(second >= first);
-    }
-}

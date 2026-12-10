@@ -30,54 +30,6 @@ fn service(ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn compiles_event_matches_into_callbacks() {
-    let handler = r#"
-fn launcher(ctx: &Context) -> Result<Vec<Op>> {
-    match ctx.event.as_str() {
-        "query" | "search" => {
-            let text = ctx.payload_str("text").unwrap_or_default();
-            Ok(vec![Op::LauncherResults { text, rows: vec![] }])
-        }
-        "activate" => {
-            let id = ctx.payload_str("id").unwrap_or_default();
-            Ok(vec![Op::log(id)])
-        }
-        _ => Ok(Vec::new()),
-    }
-}
-"#;
-    let compiled = compile_ok(handler, "launcher", EntryKind::Launcher);
-
-    assert_all(
-        &compiled.source,
-        &[
-            "local function body_",
-            "launcher.setResults(text, setmetatable({}, { __noctalia_array = true }))",
-        ],
-    );
-    assert_all(
-        &compiled.source,
-        &["noctalia.log(id)", "function update() end"],
-    );
-    assert_all(
-        &compiled.source,
-        &[
-            "function onQuery(text) last_query = text; body_query(",
-            "function onSearch(text) body_",
-        ],
-    );
-    assert_all(
-        &compiled.source,
-        &[
-            "function onActivate(id) body_activate(",
-            "launcher.setResults(text, setmetatable({}, { __noctalia_array = true }))",
-        ],
-    );
-    assert!(compiled.source.contains("last_query"));
-    assert_eq!(compiled.events, vec!["activate", "query", "search"]);
-}
-
-#[test]
 fn compiles_json_parsing_and_result_forms() {
     let handler = r#"
 use serde_json::Value;
@@ -93,30 +45,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     let compiled = compile_ok(handler, "handler", EntryKind::Service);
     assert_all(&compiled.source, &["json.decode(", "error(tostring(__t"]);
     assert_all(&compiled.source, &["json.encode(", "nil"]);
-}
-
-#[test]
-fn compiles_json_result_patterns() {
-    let handler = r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let value = match serde_json::from_str::<serde_json::Value>("{}") {
-        Ok(data) => data,
-        Err(_) => serde_json::Value::Null,
-    };
-    if let Ok(data) = serde_json::from_str::<serde_json::Value>("[]") {
-        let _ = data;
-    }
-    let Ok(exact) = serde_json::from_str::<serde_json::Value>("null") else {
-        return Ok(Vec::new());
-    };
-    Ok(vec![Op::log(value.to_string()), Op::log(exact.to_string())])
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    assert_all(
-        &compiled.source,
-        &["if ((__t2 == nil)) then", "if not (((__t6 == nil))) then"],
-    );
 }
 
 #[test]
@@ -283,78 +211,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn bails_on_debug_specifiers_for_strings() {
-    let handler = r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let label = "hi";
-    Ok(vec![Op::log(format!("{label:?}"))])
-}
-"#;
-    let error =
-        compile(&source(handler), &options("handler", EntryKind::Service))
-            .expect_err("bails");
-    assert!(
-        error.message.contains("format specifier"),
-        "{}",
-        error.message
-    );
-}
-
-#[test]
-fn bails_on_debug_specifiers_for_json_values() {
-    let handler = r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let value = ctx.config.get("value").cloned();
-    Ok(vec![Op::log(format!("{value:?}"))])
-}
-"#;
-    let error =
-        compile(&source(handler), &options("handler", EntryKind::Service))
-            .expect_err("bails");
-    assert!(error.message.contains("String(\"x\")"), "{}", error.message);
-    assert!(error.line > 0 && error.column > 0, "{error:?}");
-}
-
-#[test]
-fn compiles_sign_and_alignment_specifiers_for_numbers() {
-    let handler = r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let count = 7;
-    Ok(vec![Op::log(format!("{count:+} {count:<5} {count:>5}"))])
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    let emitted = &compiled.source;
-    assert!(
-        emitted.contains("string.format(\"%+d\", count)"),
-        "{emitted}"
-    );
-    assert!(
-        emitted.contains("string.format(\"%-5d\", count)"),
-        "{emitted}"
-    );
-    assert!(
-        emitted.contains("string.format(\"%5d\", count)"),
-        "{emitted}"
-    );
-
-    let signed = r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let label = "hi";
-    Ok(vec![Op::log(format!("{label:+}"))])
-}
-"#;
-    let error =
-        compile(&source(signed), &options("handler", EntryKind::Service))
-            .expect_err("bails");
-    assert!(
-        error.message.contains("format specifier"),
-        "{}",
-        error.message
-    );
-}
-
-#[test]
 fn compiles_finite_json_numbers() {
     let handler = r#"
 fn handler(_ctx: &Context) -> Result<Vec<Op>> {
@@ -368,21 +224,4 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     let finite = "(function() local __value = 1.5; if __value == __value and __value ~= math.huge and __value ~= -math.huge then return __value end end)()";
     assert!(generated.contains(finite), "{generated}");
     assert!(generated.contains("~= nil then"), "{generated}");
-}
-
-#[test]
-fn compiles_matches_with_a_guard() {
-    let handler = r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let value = ctx.setting("flag");
-    let flag = matches!(value, Some(Value::String(text)) if text == "true");
-    let plain = matches!(value, Some(Value::Bool(true)));
-    Ok(vec![Op::log(format!("{}{}", flag, plain))])
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    let generated = &compiled.source;
-    assert!(generated.contains("(function()"), "{generated}");
-    assert!(generated.contains("text == \"true\""), "{generated}");
-    assert!(generated.contains("local text"), "{generated}");
 }

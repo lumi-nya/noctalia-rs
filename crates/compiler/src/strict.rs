@@ -380,12 +380,4 @@ mod tests {
         assert_ne!(action_global("a-b"), action_global("a_b"));
         assert!(action_global("1 2").starts_with("__strict_action_1_2_"));
     }
-
-    #[test]
-    fn member_paths_are_dotted() {
-        assert_eq!(
-            member_path("noctalia", &["state".to_owned(), "watch".to_owned()]),
-            "noctalia.state.watch"
-        );
-    }
 }

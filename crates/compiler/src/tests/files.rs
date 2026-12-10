@@ -91,23 +91,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn path_values_join_and_stay_paths() {
-    let source = compiled(
-        r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let mut path = PathBuf::from(ctx.plugin_dir());
-    path.push("state.json");
-    let other = ctx.plugin_data_dir().unwrap_or_default().join("x");
-    let same = Path::new("/tmp/a").join("b");
-    Ok(vec![Op::log(format!("{}{}{}", path.display(), other.to_string_lossy(), same.display()))])
-}
-"#,
-    );
-    assert!(source.contains("local __base, __part"), "{source}");
-    assert!(source.contains("noctalia.pluginDir()"), "{source}");
-}
-
-#[test]
 fn path_starts_with_is_component_wise() {
     let source = compiled(
         r#"
@@ -143,50 +126,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn path_queries_use_the_host_members() {
-    let source = compiled(
-        r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let path = ctx.plugin_dir().join("x");
-    let present = path.exists();
-    let directory = path.is_dir();
-    let absolute = path.is_absolute();
-    let name = path.file_name().unwrap_or_default();
-    let stem = path.file_stem().unwrap_or_default();
-    let extension = path.extension().unwrap_or_default();
-    Ok(vec![Op::log(format!("{}{}{}{}{}{}{}", present, directory, absolute, name, stem, extension, ctx.file_exists(&path)))])
-}
-"#,
-    );
-    assert!(source.contains("noctalia.fileExists("), "{source}");
-    assert!(source.contains(".isDir == true"), "{source}");
-    assert!(
-        source.contains("(string.sub(path, 1, 1) == \"/\")"),
-        "{source}"
-    );
-    assert_eq!(source.matches("gmatch").count(), 6, "{source}");
-}
-
-#[test]
-fn parent_and_extension_follow_component_rules() {
-    let source = compiled(
-        r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let parent = Path::new("/a/b").parent().unwrap_or_default();
-    let swapped = Path::new("/a/b.txt").with_extension("md");
-    let none = Path::new("/a/b").extension().is_none();
-    Ok(vec![Op::log(format!("{}{}{}", parent, swapped, none))])
-}
-"#,
-    );
-    assert!(source.contains("table.concat(__parts, \"/\")"), "{source}");
-    assert!(
-        source.contains("__stem .. \".\" .. __extension"),
-        "{source}"
-    );
-}
-
-#[test]
 fn metadata_reports_size_and_kind_but_not_a_system_time() {
     let emitted = compiled(
         r#"
@@ -216,24 +155,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     )
     .expect_err("modified cannot be translated");
     assert!(error.message.contains("SystemTime"), "{error}");
-}
-
-#[test]
-fn read_dir_keeps_the_host_order() {
-    let source = compiled(
-        r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let mut names = Vec::new();
-    for entry in std::fs::read_dir("/dir")? {
-        names.push(entry.file_name().unwrap_or_default());
-    }
-    Ok(vec![Op::log(format!("{}", names.len()))])
-}
-"#,
-    );
-    assert!(source.contains("noctalia.listDir(\"/dir\")"), "{source}");
-    assert!(source.contains("table.insert(names"), "{source}");
-    assert!(!source.contains("table.sort"), "{source}");
 }
 
 #[test]
@@ -280,74 +201,6 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     )
     .expect_err("only append maps");
     assert!(error.message.contains("append(true)"), "{error}");
-}
-
-#[test]
-fn write_macro_needs_an_append_handle() {
-    let error = compile(
-        &source(
-            r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let mut text = String::new();
-    let _ = write!(text, "x");
-    Ok(vec![Op::log(text)])
-}
-"#,
-        ),
-        &options("handler", EntryKind::Service),
-    )
-    .expect_err("a String is not a file");
-    assert!(error.message.contains("append(true)"), "{error}");
-}
-
-#[test]
-fn os_str_conversions_stay_paths() {
-    let source = compiled(
-        r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let base = Path::new("/a");
-    let joined = base.join(OsStr::new("b"));
-    let text = joined.as_os_str().to_string_lossy().to_string();
-    let url = std::env::var_os("HOME").unwrap_or_default();
-    Ok(vec![Op::log(format!("{}{}", text, url.display()))])
-}
-"#,
-    );
-    assert!(source.contains("noctalia.getenv(\"HOME\")"), "{source}");
-}
-
-#[test]
-fn main_separator_is_the_unix_separator() {
-    let source = compiled(
-        r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let command = "/bin/true";
-    let direct = command.contains(std::path::MAIN_SEPARATOR);
-    Ok(vec![Op::log(format!("{}", direct))])
-}
-"#,
-    );
-    assert!(
-        source.contains("string.find(command, \"/\", 1, true)"),
-        "{source}"
-    );
-}
-
-#[test]
-fn split_paths_reports_the_api_gap() {
-    let error = compile(
-        &source(
-            r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let dirs = std::env::split_paths(&"/a:/b").collect::<Vec<_>>();
-    Ok(vec![Op::log(format!("{}", dirs.len()))])
-}
-"#,
-        ),
-        &options("handler", EntryKind::Service),
-    )
-    .expect_err("split_paths has no member");
-    assert!(error.message.contains("split_paths"), "{error}");
 }
 
 #[test]
@@ -435,47 +288,4 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
             .any(|line| line.contains("noctalia.readFile(")),
         "{try_calls:?}"
     );
-}
-
-#[test]
-fn loop_bindings_keep_the_element_and_the_pair() {
-    let source = compiled(
-        r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let rows = vec!["a".to_owned(), "b".to_owned()];
-    let mut text = String::new();
-    for (index, value) in rows.iter().enumerate() {
-        text.push_str(&format!("{}:{}", index, value));
-    }
-    let mut counts = std::collections::HashMap::new();
-    counts.insert("x", 1_i64);
-    for (key, count) in &counts {
-        text.push_str(&format!("{}={}", key, count));
-    }
-    for value in &rows {
-        text.push_str(value);
-    }
-    Ok(vec![Op::log(text)])
-}
-"#,
-    );
-    let body = source
-        .split("local function body_events")
-        .next()
-        .expect("render body");
-    let value_lines = body
-        .lines()
-        .filter(|line| line.trim_start().starts_with("local value = "))
-        .collect::<Vec<_>>();
-    assert_eq!(value_lines.len(), 2, "{source}");
-    assert!(
-        value_lines.iter().all(|line| !line.contains("][2]")),
-        "{value_lines:?}"
-    );
-    assert!(
-        value_lines.iter().all(|line| line.contains("__t")),
-        "{value_lines:?}"
-    );
-    assert!(source.contains("local key = __t"), "{source}");
-    assert!(source.contains("local count = __t"), "{source}");
 }

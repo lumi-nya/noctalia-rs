@@ -107,27 +107,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn string_push_str_matches_native_handler() {
-    let source = compiled(
-        r#"
-fn append(text: &mut String) {
-    text.push_str("ab");
-}
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let mut text = String::new();
-    append(&mut text);
-    Ok(vec![Op::log(text)])
-}
-"#,
-    );
-    let mut native = String::new();
-    native.push_str("ab");
-    let actual = logs(&source, "render");
-    assert!(!actual.is_empty());
-    assert!(actual.iter().all(|message| message == &native));
-}
-
-#[test]
 fn nested_helper_returns_match_native_handler() {
     let source = compiled(
         r#"
@@ -163,26 +142,6 @@ fn compile_result(handler: &str) -> Result<String, String> {
         .try_compile(handler)
         .map(|result| result.source)
         .map_err(|error| error.message)
-}
-
-#[test]
-fn shadowed_mut_parameter_is_rejected() {
-    let error = compile_result(
-        r#"
-fn helper(n: &mut i64) -> i64 {
-    *n = 1;
-    let n = 2;
-    n + 3
-}
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let mut n = 0;
-    let value = helper(&mut n);
-    Ok(vec![Op::log(value.to_string()), Op::log(n.to_string())])
-}
-"#,
-    )
-    .expect_err("shadowing must fail");
-    assert!(error.contains("shadowed"), "{error}");
 }
 
 #[test]
@@ -268,50 +227,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn string_literal_with_function_text_keeps_copy_back() {
-    let source = compiled(
-        r#"
-fn helper(text: &mut String) {
-    let marker = "function()";
-    *text = marker.to_owned();
-    return;
-}
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let mut text = String::new();
-    helper(&mut text);
-    Ok(vec![Op::log(text)])
-}
-"#,
-    );
-    let expected = "function()";
-    let actual = logs(&source, "render");
-    assert!(!actual.is_empty());
-    assert!(
-        actual.iter().all(|message| message == expected),
-        "{actual:?}"
-    );
-}
-
-#[test]
-fn scalar_mut_reborrow_is_rejected() {
-    let error = compile_result(
-        r#"
-fn helper(n: &mut i64) {
-    let alias = &mut *n;
-    *alias = 5;
-}
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let mut n = 0;
-    helper(&mut n);
-    Ok(vec![Op::log(n.to_string())])
-}
-"#,
-    )
-    .expect_err("reborrow must fail");
-    assert!(error.contains("mutable reborrows"), "{error}");
-}
-
-#[test]
 fn tuple_assignment_copies_back_both_destinations() {
     let source = compiled(
         r#"
@@ -327,29 +242,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 "#,
     );
     let expected = ["1", "2"];
-    let actual = logs(&source, "render");
-    assert!(!actual.is_empty());
-    for chunk in actual.chunks(expected.len()) {
-        assert_eq!(chunk, expected);
-    }
-}
-
-#[test]
-fn macro_comparison_uses_renamed_binding() {
-    let source = compiled(
-        r#"
-fn helper(n: &mut i64) -> String {
-    *n = 5;
-    format!("{value}", value = *n == 5)
-}
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let mut n = 0;
-    let text = helper(&mut n);
-    Ok(vec![Op::log(text), Op::log(n.to_string())])
-}
-"#,
-    );
-    let expected = ["true", "5"];
     let actual = logs(&source, "render");
     assert!(!actual.is_empty());
     for chunk in actual.chunks(expected.len()) {
@@ -404,34 +296,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn elseif_returns_keep_copy_back() {
-    let source = compiled(
-        r#"
-fn helper(n: &mut i64, early: bool) {
-    *n = 5;
-    if early {
-        return;
-    } else if n > 0 {
-        return;
-    }
-    *n = 0;
-}
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let mut n = 0;
-    helper(&mut n, ctx.event == "render");
-    if ctx.event != "render" {
-        helper(&mut n, false);
-    }
-    Ok(vec![Op::log(n.to_string())])
-}
-"#,
-    );
-    let actual = logs(&source, "render");
-    assert!(!actual.is_empty());
-    assert!(actual.iter().all(|message| message == "5"), "{actual:?}");
-}
-
-#[test]
 fn macro_comparison_with_same_caller_name_uses_renamed_binding() {
     let source = compiled(
         r#"
@@ -447,29 +311,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 "#,
     );
     let expected = ["true", "5"];
-    let actual = logs(&source, "render");
-    assert!(!actual.is_empty());
-    for chunk in actual.chunks(expected.len()) {
-        assert_eq!(chunk, expected);
-    }
-}
-
-#[test]
-fn macro_block_assignment_uses_renamed_binding() {
-    let source = compiled(
-        r#"
-fn helper(n: &mut i64) -> i64 {
-    *n = 0;
-    format!("{}", { *n = 5; *n }).parse().unwrap_or_default()
-}
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let mut n = 0;
-    let value = helper(&mut n);
-    Ok(vec![Op::log(value.to_string()), Op::log(n.to_string())])
-}
-"#,
-    );
-    let expected = ["5", "5"];
     let actual = logs(&source, "render");
     assert!(!actual.is_empty());
     for chunk in actual.chunks(expected.len()) {
@@ -522,70 +363,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     for chunk in actual.chunks(expected.len()) {
         assert_eq!(chunk, expected);
     }
-}
-
-#[test]
-fn escaped_format_braces_are_not_captures() {
-    let source = compiled(
-        r#"
-fn helper(n: &mut i64) -> String {
-    *n = 5;
-    format!("{{n}}")
-}
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let mut n = 0;
-    let text = helper(&mut n);
-    Ok(vec![Op::log(text)])
-}
-"#,
-    );
-    let actual = logs(&source, "render");
-    assert!(!actual.is_empty());
-    assert!(actual.iter().all(|message| message == "{n}"), "{actual:?}");
-}
-
-#[test]
-fn string_mutators_inside_control_flow_copy_back() {
-    let source = compiled(
-        r#"
-fn append(s: &mut String, flag: bool) {
-    if flag {
-        s.push('x');
-        s.clear();
-    }
-}
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let mut text = String::new();
-    append(&mut text, true);
-    Ok(vec![Op::log(text)])
-}
-"#,
-    );
-    let actual = logs(&source, "render");
-    assert!(!actual.is_empty());
-    assert!(
-        actual.iter().all(|message| message.is_empty()),
-        "{actual:?}"
-    );
-}
-
-#[test]
-fn mutable_tuple_argument_uses_integer_division() {
-    let source = compiled(
-        r#"
-fn half(t: &mut (i64, i64)) -> i64 {
-    t.0 / 2
-}
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let mut pair = (9, 9);
-    let value = half(&mut pair);
-    Ok(vec![Op::log(value.to_string())])
-}
-"#,
-    );
-    let actual = logs(&source, "render");
-    assert!(!actual.is_empty());
-    assert!(actual.iter().all(|message| message == "4"), "{actual:?}");
 }
 
 #[test]

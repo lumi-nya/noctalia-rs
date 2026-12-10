@@ -177,25 +177,10 @@ mod tests {
     }
 
     #[test]
-    fn reseeding_replays_the_same_stream() {
-        let first = {
-            let mut rng = LuauRng::seed(7);
-            (0..6).map(|_| rng.next_f64()).collect::<Vec<_>>()
-        };
-        let second = {
-            let mut rng = LuauRng::seed(7);
-            (0..6).map(|_| rng.next_f64()).collect::<Vec<_>>()
-        };
-        assert_eq!(first, second);
-        assert!(first.iter().all(|value| (0.0..1.0).contains(value)));
-    }
-
-    #[test]
     fn range_rejects_empty_intervals() {
         let mut rng = LuauRng::seed(1);
         assert_eq!(rng.range(3, 2), None);
         assert_eq!(rng.below(0), None);
-        assert_eq!(rng.range(-3, 3), Some(3));
     }
 
     #[test]

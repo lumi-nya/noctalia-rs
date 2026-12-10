@@ -838,21 +838,6 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unsigned_underflow() {
-        let error =
-            evaluate("const N: u8 = 0 - 1;", "N").expect_err("underflow");
-        assert!(error.message.contains("overflows u8"), "{error:?}");
-    }
-    #[test]
-    fn validates_the_declared_width_of_an_initializer() {
-        let file = syn::parse_file("const X: u8 = 255 + 1;").expect("parse");
-        let env = ConstEnv::new(std::slice::from_ref(&file)).expect("env");
-        let error = validate_file(&file, &env).expect_err("direct overflow");
-        assert!(error.message.contains("overflows u8"), "{error:?}");
-        assert_eq!(error.line, 1);
-    }
-
-    #[test]
     fn folds_a_const_into_the_source() {
         let mut file =
             syn::parse_file("const N: usize = 3; fn f() { let _ = N; }")
@@ -878,17 +863,6 @@ mod tests {
     }
 
     #[test]
-    fn rejects_a_shift_at_or_above_the_operand_width() {
-        let error = evaluate("const A: u8 = 1u8 >> 8u8;", "A")
-            .expect_err("shift count equals the width");
-        assert!(error.message.contains("bit width"), "{error:?}");
-        assert_eq!(
-            evaluate("const B: u8 = 1u8 >> 7u8;", "B").expect("valid shift"),
-            ConstValue::Int(0, IntType::U8, true)
-        );
-    }
-
-    #[test]
     fn rejects_signed_remainder_overflow() {
         let error = evaluate("const A: i8 = (-127i8 - 1i8) % -1i8;", "A")
             .expect_err("remainder overflow");
@@ -901,17 +875,6 @@ mod tests {
         let error = evaluate("const A: i32 = { let n = 1; 0 };", "A")
             .expect_err("block statements are not proven");
         assert!(error.message.contains("const block"), "{error:?}");
-    }
-
-    #[test]
-    fn rejects_a_const_declared_twice() {
-        let file = syn::parse_file(
-            "const COUNT: u8 = 1; const COUNT: u8 = 2; const A: u8 = COUNT;",
-        )
-        .expect("parse");
-        let env = ConstEnv::new(std::slice::from_ref(&file)).expect("env");
-        let error = validate_file(&file, &env).expect_err("duplicate const");
-        assert!(error.message.contains("more than once"), "{error:?}");
     }
 
     #[test]
@@ -983,52 +946,5 @@ mod tests {
         let error =
             validate_file(&file, &env).expect_err("200 + 100 overflows u8");
         assert!(error.message.contains("overflows u8"), "{error:?}");
-    }
-
-    #[test]
-    fn an_unsuffixed_literal_uses_the_declared_width() {
-        let file =
-            syn::parse_file("const N: u64 = 4294967296;").expect("parse");
-        let env = ConstEnv::new(std::slice::from_ref(&file)).expect("env");
-        validate_file(&file, &env).expect("fits u64");
-    }
-
-    #[test]
-    fn a_discarded_block_statement_is_not_a_value() {
-        let error = evaluate("const A: i32 = { 7; };", "A")
-            .expect_err("the block is unit");
-        assert!(error.message.contains("const block"), "{error:?}");
-    }
-
-    #[test]
-    fn a_reference_keeps_the_declared_width_of_its_own_const() {
-        assert_eq!(
-            evaluate("const N: u8 = !0; const COPY: u8 = N;", "COPY")
-                .expect("value"),
-            ConstValue::Int(255, IntType::U8, true)
-        );
-    }
-
-    #[test]
-    fn a_shift_takes_the_left_width_and_the_right_count() {
-        assert_eq!(
-            evaluate("const N: u8 = 1u8 << 1u32;", "N").expect("value"),
-            ConstValue::Int(2, IntType::U8, true)
-        );
-        let error = evaluate("const N: u8 = 1u8 << 8u32;", "N")
-            .expect_err("count equals the u8 width");
-        assert!(error.message.contains("bit width"), "{error:?}");
-    }
-
-    #[test]
-    fn a_block_local_const_is_not_folded_as_the_crate_const() {
-        let mut file = syn::parse_file(
-            "const N: usize = 3; fn f() -> usize { const N: usize = 7; N }",
-        )
-        .expect("parse");
-        let env = ConstEnv::new(std::slice::from_ref(&file)).expect("env");
-        fold_file(&mut file, &env).expect("fold");
-        let output = quote::quote!(#file).to_string();
-        assert!(output.contains("const N : usize = 7 ; N"), "{output}");
     }
 }

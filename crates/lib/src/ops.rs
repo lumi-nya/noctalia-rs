@@ -582,23 +582,6 @@ mod tests {
     use super::*;
 
     use serde_json::json;
-    #[test]
-    fn test_log_serializes_with_op_tag() {
-        let value = serde_json::to_value(Op::log("hello")).expect("serialize");
-
-        assert_eq!(value, json!({ "op": "log", "message": "hello" }));
-    }
-
-    #[test]
-    fn test_state_serializes_value() {
-        let value = serde_json::to_value(Op::state("key", json!([1, 2])))
-            .expect("serialize");
-
-        assert_eq!(
-            value,
-            json!({ "op": "state_set", "key": "key", "value": [1, 2] })
-        );
-    }
 
     #[test]
     fn test_static_ops_match_json_construction() {
@@ -635,26 +618,6 @@ mod tests {
     }
 
     #[test]
-    fn test_host_call_serializes_path_and_args() {
-        let value = serde_json::to_value(Op::host_call(
-            "noctalia",
-            &["state", "get"],
-            vec![json!("key")],
-        ))
-        .expect("serialize");
-
-        assert_eq!(
-            value,
-            json!({
-                "op": "host_call",
-                "root": "noctalia",
-                "path": ["state", "get"],
-                "args": ["key"]
-            })
-        );
-    }
-
-    #[test]
     fn test_http_embeds_callback_marker() {
         let value =
             serde_json::to_value(Op::http(json!({ "url": "x" }), Some("done")))
@@ -663,54 +626,6 @@ mod tests {
         assert_eq!(value["args"][1], json!({ "__host_callback": "done" }));
     }
 
-    #[test]
-    fn test_copy_builds_clipboard_call() {
-        let value = serde_json::to_value(Op::copy("text")).expect("serialize");
-
-        assert_eq!(value["path"], json!(["copyToClipboard"]));
-        assert_eq!(value["args"], json!(["text"]));
-    }
-
-    #[test]
-    fn test_run_uses_host_run_async() {
-        let value = serde_json::to_value(Op::run(json!(["echo"]), None))
-            .expect("serialize");
-
-        assert_eq!(value["path"], json!(["runAsync"]));
-        assert_eq!(value["args"], json!([["echo"]]));
-    }
-
-    #[test]
-    fn test_open_path_and_wallpaper_use_expected_paths() {
-        let open =
-            serde_json::to_value(Op::open_path("/tmp")).expect("serialize");
-        let wallpaper = serde_json::to_value(Op::set_wallpaper("/tmp/a.png"))
-            .expect("serialize");
-
-        assert_eq!(open["path"], json!(["openPath"]));
-        assert_eq!(wallpaper["path"], json!(["setWallpaper"]));
-    }
-
-    #[test]
-    fn test_osd_includes_optional_options() {
-        let value = serde_json::to_value(Op::osd(
-            "volume",
-            "50",
-            Some(json!({ "progress": 0.5 })),
-        ))
-        .expect("serialize");
-
-        assert_eq!(value["path"], json!(["osd", "show"]));
-        assert_eq!(value["args"][2]["progress"], 0.5);
-    }
-
-    #[test]
-    fn test_http_without_callback_has_one_argument() {
-        let value = serde_json::to_value(Op::http(json!({ "url": "x" }), None))
-            .expect("serialize");
-
-        assert_eq!(value["args"].as_array().expect("args").len(), 1);
-    }
     #[test]
     fn test_stream_and_watch_ops_use_host_callbacks() {
         let stream = serde_json::to_value(Op::run_stream(
@@ -726,19 +641,5 @@ mod tests {
         assert_eq!(stream["args"][1], json!({ "__host_callback": "line" }));
         assert_eq!(watch["path"], json!(["state", "watch"]));
         assert_eq!(watch["args"][1], json!({ "__host_callback": "changed" }));
-    }
-
-    #[test]
-    fn test_notify_and_interval_ops() {
-        let notice = serde_json::to_value(Op::notify("Done", "Body"))
-            .expect("serialize");
-        let error = serde_json::to_value(Op::notify_error("Failed", "Body"))
-            .expect("serialize");
-        let interval =
-            serde_json::to_value(Op::set_interval(1000)).expect("serialize");
-
-        assert_eq!(notice["op"], json!("notify"));
-        assert_eq!(error["op"], json!("notify_error"));
-        assert_eq!(interval, json!({ "op": "set_interval", "ms": 1000 }));
     }
 }

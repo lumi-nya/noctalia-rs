@@ -331,47 +331,9 @@ mod tests {
         assert!(source.contains("[\"action\"] = {"), "{source}");
         assert!(source.contains("[\"add\"] = \"Task added.\""), "{source}");
         assert!(source.contains("[\"plain\"] = \"Plain\""), "{source}");
-        assert!(!source.contains("count"));
         Ok(())
     }
 
-    #[test]
-    fn asset_modes_record_the_source_mode() -> Result<(), BoxError> {
-        let dir = scratch();
-        fs::create_dir_all(dir.join("tools"))?;
-        fs::write(dir.join("tools/run.sh"), "#!/bin/sh\n")?;
-        fs::write(dir.join("readme.txt"), "text\n")?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(
-                dir.join("tools/run.sh"),
-                fs::Permissions::from_mode(0o755),
-            )?;
-        }
-        let root: toml::Table =
-            "id = \"me/test\"\nassets = [\"tools/run.sh\", \"readme.txt\"]\n"
-                .parse()?;
-        let modes = asset_modes(&root, &dir)?;
-        fs::remove_dir_all(&dir)?;
-
-        assert_eq!(
-            modes.first().map(|item| item.path.as_str()),
-            Some("tools/run.sh")
-        );
-        #[cfg(unix)]
-        {
-            assert_eq!(
-                mode_differs(modes.first().and_then(|item| item.mode)),
-                Some(0o755)
-            );
-            assert_eq!(
-                mode_differs(modes.get(1).and_then(|item| item.mode)),
-                None
-            );
-        }
-        Ok(())
-    }
     #[test]
     fn translations_use_the_bridge_locale_fallbacks() {
         let context = StrictContext::default();

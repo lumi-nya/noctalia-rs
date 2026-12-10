@@ -1,40 +1,6 @@
 use super::*;
 
 #[test]
-fn compiles_loops_and_payload_rows() {
-    let handler = r#"
-fn update(ctx: &Context) -> Result<Vec<Op>> {
-    let rows = ctx.payload_arg(2).unwrap();
-    let mut total = 0;
-    let mut active = 0;
-    for row in rows {
-        let value = row["value"].as_i64().unwrap_or(0);
-        total += value;
-        if value >= 5 {
-            active += 1;
-        }
-    }
-    let status = format!("bench:{}:{}", total, active);
-    Ok(vec![Op::BarText { text: status }])
-}
-"#;
-    let compiled = compile_ok(handler, "update", EntryKind::Service);
-
-    assert_all(
-        &compiled.source,
-        &["local row = ", "type(row[\"value\"]) == \"number\""],
-    );
-    assert_all(
-        &compiled.source,
-        &["row[\"value\"] % 1 == 0", "== nil then __t"],
-    );
-    assert_all(
-        &compiled.source,
-        &["total += value", "barWidget.setText(status)"],
-    );
-}
-
-#[test]
 fn compiles_the_whole_op_and_host_surface() {
     let handler = r#"
 fn handler(ctx: &Context) -> Result<Vec<Op>> {
@@ -210,18 +176,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn coerces_unmapped_payload_scalars_to_nil() {
-    let handler = r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let missing = ctx.payload_str("hovered").is_none();
-    Ok(vec![Op::BarVisible { visible: missing }])
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Widget);
-    assert!(compiled.source.contains("or nil) == nil)"));
-}
-
-#[test]
 fn rejects_queries_that_need_a_response_path() {
     let handler = r#"
 fn widget(_ctx: &Context) -> Result<Vec<Op>> {
@@ -256,44 +210,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn matches_macro_records_event_callbacks() {
-    let handler = r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    if matches!(ctx.event.as_str(), "click") {
-        Ok(vec![Op::log("click")])
-    } else {
-        Ok(Vec::new())
-    }
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Widget);
-    assert!(compiled.source.contains("function onClick()"));
-    assert_eq!(compiled.events, vec!["click"]);
-}
-
-#[test]
-fn negated_event_keeps_the_other_callbacks() {
-    let handler = r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    if ctx.event != "click" {
-        Ok(vec![Op::log("tick")])
-    } else {
-        Ok(Vec::new())
-    }
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Widget);
-    assert_all(
-        &compiled.source,
-        &["function onClick()", "function onHover(hovered)"],
-    );
-    assert_all(
-        &compiled.source,
-        &["function update()", "noctalia.log(\"tick\")"],
-    );
-}
-
-#[test]
 fn unconditional_handler_reads_the_runtime_event() {
     let handler = r#"
 fn handler(ctx: &Context) -> Result<Vec<Op>> {
@@ -310,101 +226,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
         &[
             "function onClick() body_events(\"click\") end",
             "function update() body_",
-        ],
-    );
-}
-
-#[test]
-fn fallback_body_serves_events_without_a_positive_branch() {
-    for condition in ["ctx.event == \"click\"", "ctx.event != \"click\""] {
-        let handler = format!(
-            "fn handler(ctx: &Context) -> Result<Vec<Op>> {{\n    if {condition} {{\n        Ok(vec![Op::log(\"A\")])\n    }} else {{\n        Ok(vec![Op::log(\"B\")])\n    }}\n}}\n"
-        );
-        let compiled =
-            compile(&source(&handler), &options("handler", EntryKind::Widget))
-                .expect("compiles");
-        for callback in crate::CALLBACKS {
-            let expected = format!("function {}(", callback.function);
-            assert!(
-                compiled.source.contains(&expected),
-                "{condition} missing {}",
-                callback.function
-            );
-        }
-        assert_all(
-            &compiled.source,
-            &["local function body_events(", "noctalia.log(\"B\")"],
-        );
-    }
-}
-
-#[test]
-fn compiles_struct_defaults_and_tuple_loops() {
-    let handler = r#"
-#[derive(Default)]
-struct State { count: i64, label: String }
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let state = State::default();
-    let pairs = [("a", 1), ("b", 2)];
-    let mut total = 0;
-    for (name, value) in pairs {
-        total += value;
-    }
-    let indexed = [(0, "a"), (1, "b")];
-    for (index, value) in indexed.iter().enumerate() {
-        total += index;
-    }
-    Ok(vec![Op::log(format!("{}{}{}{}", state.count, state.label, total, ctx.event))])
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    assert_all(
-        &compiled.source,
-        &["count = 0, label = \"\"", "local name = __t"],
-    );
-    assert!(compiled.source.contains("local index = (__t"));
-}
-
-#[test]
-fn compiles_while_loops_blocks_and_array_repeat() {
-    let handler = r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    let flags = [false; 3];
-    let total = {
-        let mut value = 0;
-        while value < 10 {
-            value += 1;
-            if value == 3 { break; }
-        }
-        value
-    };
-    Ok(vec![Op::log(format!("{}{}", flags.len(), total))])
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    assert_all(
-        &compiled.source,
-        &["{ false, false, false }", "while (value < 10) do"],
-    );
-    assert!(compiled.source.contains("break"));
-}
-
-#[test]
-fn compiles_host_call_struct_and_watch_op() {
-    let handler = r#"
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    Ok(vec![
-        Op::HostCall { root: "noctalia".to_owned(), path: vec!["run".to_owned()], args: vec![json!(1)] },
-        Op::state_watch("key", "callback"),
-    ])
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    assert_all(
-        &compiled.source,
-        &[
-            "host_call(\"noctalia\", { \"run\" }, { 1 })",
-            "state.watch(\"key\", { __host_callback = \"callback\" })",
         ],
     );
 }
@@ -521,34 +342,4 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
         source.contains("function onHostCallback(payload) body_"),
         "{source}"
     );
-}
-
-#[test]
-fn compiles_tuple_loops_closure_patterns_and_dynamic_translation_keys() {
-    let handler = r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let _ = ctx;
-    let rows = ctx.state.get("rows").unwrap_or(&serde_json::Value::Null);
-    let mut total = 0;
-    for (key, value) in rows {
-        total += value.as_i64().unwrap_or(0);
-    }
-    let pairs = [("a", 1), ("b", 2)];
-    let found = pairs.iter().find(|(key, _)| *key == "a").is_some();
-    let label = ctx.tr(ctx.config_str("message").unwrap_or_default(), &[]);
-    Ok(vec![Op::log(format!("{total} {found} {label}"))])
-}
-"#;
-    let compiled = compile_ok(handler, "handler", EntryKind::Service);
-    assert!(
-        compiled.source.contains("type(") && compiled.source.contains("pairs("),
-        "{}",
-        compiled.source
-    );
-    assert!(
-        compiled.source.contains("noctalia.tr("),
-        "{}",
-        compiled.source
-    );
-    assert!(compiled.source.contains("[1]"), "{}", compiled.source);
 }

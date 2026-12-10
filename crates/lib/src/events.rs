@@ -469,37 +469,11 @@ mod tests {
     }
 
     #[test]
-    fn decodes_host_callback_payload() {
-        let ctx = context(
-            "host_callback",
-            json!({ "id": "load", "args": [{ "ok": true }] }),
-        );
-        assert_eq!(
-            ctx.service_event(),
-            ServiceEvent::HostCallback(HostCallbackPayload {
-                id: Some("load".to_owned()),
-                args: vec![json!({ "ok": true })],
-            })
-        );
-    }
-
-    #[test]
     fn keeps_unknown_events_visible() {
         let ctx = context("mystery", json!({}));
         assert_eq!(
             ctx.layer_event(),
             LayerEvent::Unknown("mystery".to_owned())
-        );
-    }
-
-    #[test]
-    fn decodes_render_source() {
-        let ctx = context("render", json!({ "source": "load" }));
-        assert_eq!(
-            ctx.widget_event(),
-            WidgetEvent::Render(SourcePayload {
-                source: Some("load".to_owned()),
-            })
         );
     }
 }

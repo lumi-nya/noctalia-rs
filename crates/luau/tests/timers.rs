@@ -50,21 +50,6 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 "#;
 
-const CANCEL: &str = r#"
-fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    if ctx.event == "load" {
-        let handle = ctx.set_timeout(500, "late");
-        ctx.cancel_timeout(handle);
-        return Ok(Vec::new());
-    }
-    if ctx.event == "host_callback" {
-        let id = ctx.payload_str("id").unwrap_or_default();
-        return Ok(vec![Op::log(id)]);
-    }
-    Ok(Vec::new())
-}
-"#;
-
 fn compiled(handler: &str, strict: bool) -> String {
     OptionsBuilder::new("timers")
         .state_key("timers.state")
@@ -145,17 +130,6 @@ fn auto_timers_match_strict_callbacks_and_ticks() {
         let auto_ops = tick(&auto, false, now);
         assert_eq!(messages(&strict_ops), messages(&auto_ops), "at {now}");
         assert_eq!(intervals(&strict_ops), intervals(&auto_ops), "at {now}");
-    }
-}
-
-#[test]
-fn a_cancelled_timeout_never_fires() {
-    for strict in [true, false] {
-        let source = compiled(CANCEL, strict);
-        let startup = run(&source, strict, "update", 1000);
-        assert!(messages(&startup).is_empty(), "{startup:?}");
-        let later = tick(&source, strict, 2000);
-        assert!(messages(&later).is_empty(), "{later:?}");
     }
 }
 

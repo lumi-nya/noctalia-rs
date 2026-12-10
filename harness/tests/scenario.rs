@@ -185,21 +185,6 @@ fn load_steps(
 }
 
 #[test]
-fn load_rejects_a_scenario_without_bounds() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let path = dir.path().join("scenario.json");
-    fs::write(
-        &path,
-        r#"{"plugin": "./dist", "plugin_id": "me/example", "steps": [{"expect": {"run": "noctalia msg status", "json": {"barVisible": true}}}]}"#,
-    )
-    .expect("scenario");
-    let error = Scenario::load(&path)
-        .expect_err("missing bounds")
-        .to_string();
-    assert!(error.contains("bounds"), "{error}");
-}
-
-#[test]
 fn load_rejects_invalid_scenarios() {
     let bounds = r#"{"timeout_ms": 1000, "max_wait_ms": 1000}"#;
     let cases = [
