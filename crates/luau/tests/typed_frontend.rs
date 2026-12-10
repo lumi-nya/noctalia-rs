@@ -115,3 +115,39 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
         rust_ops(vec![Op::log("0".to_owned()), Op::log("0".to_owned())])
     );
 }
+
+#[test]
+fn strict_self_assoc_result_fn_value_runs_at_runtime() {
+    let script = compile_handler(
+        r#"
+struct Widget;
+impl Widget {
+    fn inner() -> Result<i64, String> {
+        return Err("boom".to_owned());
+    }
+    fn make() -> Result<i64, String> {
+        let value = Self::inner()?;
+        Ok(value + 1)
+    }
+    fn via() -> i64 {
+        let f = Self::make;
+        match f() {
+            Ok(value) => value,
+            Err(_) => 0,
+        }
+    }
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    Ok(vec![Op::log(format!("{}", Widget::via()))])
+}
+"#,
+        true,
+    );
+    let ctx = context("typed", "render", json!({ "source": "update" }));
+    let actual = noctalia_rs_luau::dispatch_strict(&ctx, &[("typed", &script)])
+        .expect("dispatch strict");
+    assert_eq!(
+        rust_ops(actual),
+        rust_ops(vec![Op::log("0".to_owned()), Op::log("0".to_owned())])
+    );
+}
