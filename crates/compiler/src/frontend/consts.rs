@@ -80,11 +80,34 @@ impl IntType {
     }
 }
 
+/// A declared const type with its width, element type, and length proven.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) enum DeclaredType {
+    Int(IntType),
+    Float,
+    Bool,
+    Str,
+    Array(Box<DeclaredType>, usize),
+    Ref(Box<DeclaredType>),
+    Invalid,
+}
+
+impl DeclaredType {
+    fn deref(&self) -> &Self {
+        match self {
+            Self::Ref(inner) => inner.deref(),
+            _ => self,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum ConstValue {
     Int(i128, IntType, bool),
     Bool(bool),
     Str(String),
+    Float(String),
+    Array(Vec<ConstValue>),
 }
 
 impl ConstValue {
@@ -115,6 +138,15 @@ impl ConstValue {
             Self::Bool(true) => "true".to_owned(),
             Self::Bool(false) => "false".to_owned(),
             Self::Str(text) => crate::quote(text),
+            Self::Float(digits) => digits.clone(),
+            Self::Array(items) => format!(
+                "[{}]",
+                items
+                    .iter()
+                    .map(ConstValue::literal)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
         }
     }
 }
@@ -123,8 +155,8 @@ impl ConstValue {
 pub(super) struct ConstEnv {
     values: BTreeMap<String, Expr>,
     associated: BTreeMap<(String, String), Expr>,
-    types: BTreeMap<String, IntType>,
-    associated_types: BTreeMap<(String, String), IntType>,
+    types: BTreeMap<String, Type>,
+    associated_types: BTreeMap<(String, String), Type>,
     duplicates: BTreeMap<String, Span>,
 }
 
@@ -136,9 +168,7 @@ impl ConstEnv {
                 match item {
                     Item::Const(item) => {
                         let name = item.ident.to_string();
-                        if let Some(ty) = int_type(&item.ty) {
-                            env.types.insert(name.clone(), ty);
-                        }
+                        env.types.insert(name.clone(), (*item.ty).clone());
                         if env
                             .values
                             .insert(name.clone(), (*item.expr).clone())
@@ -169,15 +199,10 @@ impl ConstEnv {
                                     ));
                                 }
                                 env.associated.insert(key, value.expr.clone());
-                                if let Some(ty) = int_type(&value.ty) {
-                                    env.associated_types.insert(
-                                        (
-                                            class.clone(),
-                                            value.ident.to_string(),
-                                        ),
-                                        ty,
-                                    );
-                                }
+                                env.associated_types.insert(
+                                    (class.clone(), value.ident.to_string()),
+                                    value.ty.clone(),
+                                );
                             }
                         }
                     }
@@ -194,10 +219,139 @@ impl ConstEnv {
         ty: Option<IntType>,
         span: Span,
     ) -> Result<ConstValue, Error> {
-        if let (Some(ty), ConstValue::Int(number, _, _)) = (ty, &value) {
-            checked(*number, ty, true, span)
-        } else {
-            Ok(value)
+        self.coerce_typed(value, ty.map(DeclaredType::Int), span)
+    }
+
+    fn coerce_typed(
+        &self,
+        value: ConstValue,
+        ty: Option<DeclaredType>,
+        span: Span,
+    ) -> Result<ConstValue, Error> {
+        let Some(ty) = ty else {
+            return Ok(value);
+        };
+        match ty {
+            DeclaredType::Int(ty) => match value {
+                ConstValue::Int(number, _, _) => {
+                    checked(number, ty, true, span)
+                }
+                _ => Err(Error::at(
+                    span,
+                    "const value does not match the declared integer type",
+                )),
+            },
+            DeclaredType::Float => match value {
+                ConstValue::Float(_) => Ok(value),
+                _ => Err(Error::at(
+                    span,
+                    "const value does not match the declared f64 type",
+                )),
+            },
+            DeclaredType::Bool => match value {
+                ConstValue::Bool(_) => Ok(value),
+                _ => Err(Error::at(
+                    span,
+                    "const value does not match the declared bool type",
+                )),
+            },
+            DeclaredType::Str => match value {
+                ConstValue::Str(_) => Ok(value),
+                _ => Err(Error::at(
+                    span,
+                    "const value does not match the declared str type",
+                )),
+            },
+            DeclaredType::Invalid => Err(Error::at(
+                span,
+                "const declared type is not supported by the typed frontend",
+            )),
+            DeclaredType::Ref(inner) => {
+                self.coerce_typed(value, Some(*inner), span)
+            }
+            DeclaredType::Array(elem, len) => match value {
+                ConstValue::Array(items) => {
+                    if items.len() != len {
+                        return Err(Error::at(
+                            span,
+                            format!(
+                                "const array has {} elements but the declared length is {len}",
+                                items.len()
+                            ),
+                        ));
+                    }
+                    items
+                        .into_iter()
+                        .map(|item| {
+                            self.coerce_typed(item, Some((*elem).clone()), span)
+                        })
+                        .collect::<Result<Vec<_>, _>>()
+                        .map(ConstValue::Array)
+                }
+                _ => Err(Error::at(
+                    span,
+                    "const value does not match the declared array type",
+                )),
+            },
+        }
+    }
+
+    fn declared_type(&self, ty: &Type, depth: usize) -> Option<DeclaredType> {
+        if depth > 32 {
+            return None;
+        }
+        match ty {
+            Type::Reference(reference) => self
+                .declared_type(&reference.elem, depth + 1)
+                .map(|inner| DeclaredType::Ref(Box::new(inner))),
+            Type::Slice(slice) => {
+                match self
+                    .declared_type(&slice.elem, depth + 1)
+                    .as_ref()
+                    .map(|ty| ty.deref())
+                {
+                    Some(DeclaredType::Invalid) | None => {
+                        Some(DeclaredType::Invalid)
+                    }
+                    Some(_) => None,
+                }
+            }
+            Type::Array(array) => {
+                let elem = self.declared_type(&array.elem, depth + 1);
+                match elem.as_ref().map(|ty| ty.deref()) {
+                    Some(DeclaredType::Invalid) | None => {
+                        return Some(DeclaredType::Invalid);
+                    }
+                    Some(_) => {}
+                }
+                let elem = elem.expect("element type checked above");
+                let len = match self.eval_inner(
+                    &array.len,
+                    &BTreeMap::new(),
+                    None,
+                    depth + 1,
+                ) {
+                    Ok(ConstValue::Int(number, _, _)) => number,
+                    _ => return Some(DeclaredType::Invalid),
+                };
+                let Ok(len) = usize::try_from(len) else {
+                    return Some(DeclaredType::Invalid);
+                };
+                Some(DeclaredType::Array(Box::new(elem), len))
+            }
+            Type::Paren(paren) => self.declared_type(&paren.elem, depth + 1),
+            Type::Group(group) => self.declared_type(&group.elem, depth + 1),
+            Type::Path(path) => {
+                let name = path.path.segments.last()?.ident.to_string();
+                match name.as_str() {
+                    "f64" => Some(DeclaredType::Float),
+                    "bool" => Some(DeclaredType::Bool),
+                    "f32" => Some(DeclaredType::Invalid),
+                    "str" => Some(DeclaredType::Str),
+                    _ => int_type(ty).map(DeclaredType::Int),
+                }
+            }
+            _ => None,
         }
     }
 
@@ -214,7 +368,7 @@ impl ConstEnv {
         &self,
         expr: &Expr,
         substitutions: &BTreeMap<String, ConstValue>,
-        expected: Option<IntType>,
+        expected: Option<DeclaredType>,
     ) -> Result<ConstValue, Error> {
         self.eval_inner(expr, substitutions, expected, 0)
     }
@@ -223,7 +377,7 @@ impl ConstEnv {
         &self,
         expr: &Expr,
         substitutions: &BTreeMap<String, ConstValue>,
-        expected: Option<IntType>,
+        expected: Option<DeclaredType>,
         depth: usize,
     ) -> Result<ConstValue, Error> {
         if depth > 32 {
@@ -231,11 +385,15 @@ impl ConstEnv {
         }
         match expr {
             Expr::Lit(literal) => {
+                if let Lit::Float(float) = &literal.lit {
+                    return eval_float(float, expected.as_ref());
+                }
                 let value = eval_literal(&literal.lit)?;
-                match (expected, &value) {
-                    (Some(ty), ConstValue::Int(number, _, false)) => {
-                        checked(*number, ty, true, literal)
-                    }
+                match (expected.as_ref().map(|ty| ty.deref()), &value) {
+                    (
+                        Some(DeclaredType::Int(ty)),
+                        ConstValue::Int(number, _, false),
+                    ) => checked(*number, *ty, true, literal),
                     _ => Ok(value),
                 }
             }
@@ -273,15 +431,21 @@ impl ConstEnv {
                     let class = &segments[segments.len().saturating_sub(2)];
                     let key = (class.clone(), name.clone());
                     match self.associated.get(&key) {
-                        Some(value) => (
-                            self.eval_inner(
-                                value,
-                                substitutions,
-                                None,
-                                depth + 1,
-                            )?,
-                            self.associated_types.get(&key).copied(),
-                        ),
+                        Some(value) => {
+                            let declared =
+                                self.associated_types.get(&key).and_then(
+                                    |ty| self.declared_type(ty, depth + 1),
+                                );
+                            (
+                                self.eval_inner(
+                                    value,
+                                    substitutions,
+                                    declared.clone(),
+                                    depth + 1,
+                                )?,
+                                declared,
+                            )
+                        }
                         None => {
                             return Err(Error::at(
                                 expr.span(),
@@ -306,18 +470,21 @@ impl ConstEnv {
                             format!("unknown const `{name}`"),
                         )
                     })?;
-                    let declared = self.types.get(name).copied();
+                    let declared = self
+                        .types
+                        .get(name)
+                        .and_then(|ty| self.declared_type(ty, depth + 1));
                     (
                         self.eval_inner(
                             value,
                             substitutions,
-                            declared,
+                            declared.clone(),
                             depth + 1,
                         )?,
                         declared,
                     )
                 };
-                self.coerce_declared(evaluated, declared, expr.span())
+                self.coerce_typed(evaluated, declared, expr.span())
             }
             Expr::Unary(unary) => {
                 let value = self.eval_inner(
@@ -327,16 +494,24 @@ impl ConstEnv {
                     depth + 1,
                 )?;
                 match unary.op {
-                    UnOp::Neg(_) => {
-                        let (number, ty, explicit) =
-                            value.int().ok_or_else(|| {
-                                Error::at(
-                                    expr.span(),
-                                    "`-` needs an integer const",
-                                )
-                            })?;
-                        checked(number.saturating_neg(), ty, explicit, expr)
-                    }
+                    UnOp::Neg(_) => match value {
+                        ConstValue::Float(digits) => Ok(ConstValue::Float(
+                            digits.strip_prefix('-').map_or_else(
+                                || format!("-{digits}"),
+                                |rest| rest.to_owned(),
+                            ),
+                        )),
+                        _ => {
+                            let (number, ty, explicit) =
+                                value.int().ok_or_else(|| {
+                                    Error::at(
+                                        expr.span(),
+                                        "`-` needs an integer const",
+                                    )
+                                })?;
+                            checked(number.saturating_neg(), ty, explicit, expr)
+                        }
+                    },
                     UnOp::Not(_) => match value {
                         ConstValue::Bool(value) => Ok(ConstValue::Bool(!value)),
                         ConstValue::Int(number, ty, explicit) => {
@@ -352,7 +527,9 @@ impl ConstEnv {
                                 expr,
                             )
                         }
-                        ConstValue::Str(_) => Err(Error::at(
+                        ConstValue::Str(_)
+                        | ConstValue::Float(_)
+                        | ConstValue::Array(_) => Err(Error::at(
                             expr.span(),
                             "`!` needs an integer or boolean const",
                         )),
@@ -384,6 +561,54 @@ impl ConstEnv {
                 })?;
                 wrap_cast(number.0, ty, expr)
             }
+            Expr::Array(array) => {
+                let (elem_ty, len) =
+                    match expected.as_ref().map(|ty| ty.deref()) {
+                        Some(DeclaredType::Array(elem, len)) => {
+                            (Some((**elem).clone()), Some(*len))
+                        }
+                        Some(_) => {
+                            return Err(Error::at(
+                                expr.span(),
+                                "const array needs an array declared type",
+                            ));
+                        }
+                        None => (None, None),
+                    };
+                if let Some(len) = len
+                    && array.elems.len() != len
+                {
+                    return Err(Error::at(
+                        expr.span(),
+                        format!(
+                            "const array has {} elements but the declared length is {len}",
+                            array.elems.len()
+                        ),
+                    ));
+                }
+                let mut items = Vec::with_capacity(array.elems.len());
+                for elem in &array.elems {
+                    let value = self.eval_inner(
+                        elem,
+                        substitutions,
+                        elem_ty.clone(),
+                        depth + 1,
+                    )?;
+                    items.push(self.coerce_typed(
+                        value,
+                        elem_ty.clone(),
+                        elem.span(),
+                    )?);
+                }
+                Ok(ConstValue::Array(items))
+            }
+            Expr::Reference(reference) => self.eval_inner(
+                &reference.expr,
+                substitutions,
+                expected,
+                depth + 1,
+            ),
+            Expr::Macro(mac) => eval_concat(mac, expr.span()),
             _ => Err(Error::at(
                 expr.span(),
                 "expression is not a proven constant",
@@ -395,14 +620,14 @@ impl ConstEnv {
         &self,
         binary: &syn::ExprBinary,
         substitutions: &BTreeMap<String, ConstValue>,
-        expected: Option<IntType>,
+        expected: Option<DeclaredType>,
         depth: usize,
     ) -> Result<ConstValue, Error> {
         if matches!(binary.op, BinOp::And(_) | BinOp::Or(_)) {
             let left = self.eval_inner(
                 &binary.left,
                 substitutions,
-                expected,
+                expected.clone(),
                 depth + 1,
             )?;
             let short_circuit = match binary.op {
@@ -447,8 +672,12 @@ impl ConstEnv {
                 binary.span(),
             );
         }
-        let left =
-            self.eval_inner(&binary.left, substitutions, expected, depth + 1)?;
+        let left = self.eval_inner(
+            &binary.left,
+            substitutions,
+            expected.clone(),
+            depth + 1,
+        )?;
         let right =
             self.eval_inner(&binary.right, substitutions, expected, depth + 1)?;
         if let (
@@ -504,13 +733,77 @@ impl ConstEnv {
 pub(super) fn validate_file(file: &File, env: &ConstEnv) -> Result<(), Error> {
     for item in &file.items {
         if let Item::Const(item) = item {
-            let declared = int_type(&item.ty);
+            let declared = env.declared_type(&item.ty, 0);
             let value =
-                env.eval_typed(&item.expr, &BTreeMap::new(), declared)?;
-            env.coerce_declared(value, declared, item.expr.span())?;
+                env.eval_typed(&item.expr, &BTreeMap::new(), declared.clone())?;
+            env.coerce_typed(value, declared, item.expr.span())?;
         }
     }
     Ok(())
+}
+
+fn eval_float(
+    literal: &syn::LitFloat,
+    expected: Option<&DeclaredType>,
+) -> Result<ConstValue, Error> {
+    let declared_f64 =
+        matches!(expected.map(|ty| ty.deref()), Some(DeclaredType::Float));
+    if literal.suffix() == "f32" || !(declared_f64 || literal.suffix() == "f64")
+    {
+        return Err(Error::at(
+            literal.span(),
+            "float const needs a declared f64 type",
+        ));
+    }
+    let finite = literal
+        .base10_digits()
+        .replace('_', "")
+        .parse::<f64>()
+        .is_ok_and(|value| value.is_finite());
+    if !finite {
+        return Err(Error::at(literal.span(), "float const is not finite"));
+    }
+    let mut digits = literal.base10_digits().replace('_', "");
+    if digits.ends_with('.') {
+        digits.push('0');
+    }
+    let digits = digits.replace(".e", ".0e").replace(".E", ".0E");
+    Ok(ConstValue::Float(digits))
+}
+
+fn eval_concat(mac: &syn::ExprMacro, span: Span) -> Result<ConstValue, Error> {
+    if !mac.mac.path.is_ident("concat") {
+        return Err(Error::at(span, "macro is not a proven constant"));
+    }
+    let args = syn::parse::Parser::parse2(
+        syn::punctuated::Punctuated::<Expr, syn::Token![,]>::parse_terminated,
+        mac.mac.tokens.clone(),
+    )
+    .map_err(|_| {
+        Error::at(span, "concat! arguments are not proven constant")
+    })?;
+    let mut out = String::new();
+    for arg in &args {
+        match arg {
+            Expr::Lit(lit) => match &lit.lit {
+                Lit::Str(value) => out.push_str(&value.value()),
+                Lit::Char(value) => out.push(value.value()),
+                _ => {
+                    return Err(Error::at(
+                        arg.span(),
+                        "concat! const needs string or char literals",
+                    ));
+                }
+            },
+            _ => {
+                return Err(Error::at(
+                    arg.span(),
+                    "concat! const needs string or char literals",
+                ));
+            }
+        }
+    }
+    Ok(ConstValue::Str(out))
 }
 
 fn eval_literal(literal: &Lit) -> Result<ConstValue, Error> {
@@ -1033,5 +1326,134 @@ mod tests {
         let error =
             validate_file(&file, &env).expect_err("200 + 100 overflows u8");
         assert!(error.message.contains("overflows u8"), "{error:?}");
+    }
+    #[test]
+    fn float_consts_need_declared_f64_and_stay_finite() {
+        assert_eq!(
+            evaluate("const TAU: f64 = 6.283185307179586;", "TAU")
+                .expect("f64 const"),
+            ConstValue::Float("6.283185307179586".to_owned())
+        );
+        assert_eq!(
+            evaluate("const NEG: f64 = -1.5;", "NEG")
+                .expect("negated f64 const"),
+            ConstValue::Float("-1.5".to_owned())
+        );
+        for source in [
+            "const X: f32 = 1.5;",
+            "const X: f32 = 1.5f64;",
+            "const XS: [f32; 1] = [1.5f64];",
+            "const XS: &[f32] = &[1.5f64];",
+            "const XS: [f32; 0] = [];",
+            "const XS: &[&f32] = &[&1.5f64];",
+            "const XS: [&f32; 0] = [];",
+        ] {
+            let file = syn::parse_file(source).expect("parse");
+            let env = ConstEnv::new(std::slice::from_ref(&file)).expect("env");
+            assert!(
+                validate_file(&file, &env).is_err(),
+                "f32 const must fail closed: {source}"
+            );
+        }
+        let error = evaluate("const X: f64 = 1.5;", "1.5")
+            .expect_err("undeclared float literal");
+        assert!(error.line > 0, "{error:?}");
+    }
+
+    #[test]
+    fn float_arithmetic_and_casts_stay_fail_closed() {
+        for source in [
+            "const X: f64 = 1.5 + 1.5;",
+            "const X: f64 = 1e400;",
+            "const X: f64 = 1.5f64 as f64;",
+        ] {
+            let file = syn::parse_file(source).expect("parse");
+            let env = ConstEnv::new(std::slice::from_ref(&file)).expect("env");
+            assert!(
+                validate_file(&file, &env).is_err(),
+                "{source} must fail closed"
+            );
+        }
+    }
+
+    #[test]
+    fn array_consts_check_the_declared_length_and_element_width() {
+        assert_eq!(
+            evaluate("const XS: &[u8; 2] = &[1, 2];", "XS")
+                .expect("ref array const"),
+            ConstValue::Array(vec![
+                ConstValue::Int(1, IntType::U8, true),
+                ConstValue::Int(2, IntType::U8, true),
+            ])
+        );
+        let file =
+            syn::parse_file("const XS: [u8; 2] = [1, 2, 3];").expect("parse");
+        let env = ConstEnv::new(std::slice::from_ref(&file)).expect("env");
+        let error = validate_file(&file, &env).expect_err("length mismatch");
+        assert!(error.message.contains("elements"), "{error:?}");
+        let file =
+            syn::parse_file("const XS: [u8; 1] = [300];").expect("parse");
+        let env = ConstEnv::new(std::slice::from_ref(&file)).expect("env");
+        let error = validate_file(&file, &env).expect_err("element overflow");
+        assert!(error.message.contains("overflows u8"), "{error:?}");
+        for source in [
+            "const XS: [u8; true] = [];",
+            "const N: f64 = 1.5; const XS: [u8; N] = [];",
+        ] {
+            let file = syn::parse_file(source).expect("parse");
+            let env = ConstEnv::new(std::slice::from_ref(&file)).expect("env");
+            assert!(
+                validate_file(&file, &env).is_err(),
+                "unproven array length must fail closed: {source}"
+            );
+        }
+    }
+
+    #[test]
+    fn float_arrays_use_the_declared_element_type() {
+        assert_eq!(
+            evaluate("const XS: [f64; 2] = [0.5, -1.5];", "XS")
+                .expect("float array"),
+            ConstValue::Array(vec![
+                ConstValue::Float("0.5".to_owned()),
+                ConstValue::Float("-1.5".to_owned()),
+            ])
+        );
+    }
+
+    #[test]
+    fn struct_literal_array_elements_stay_fail_closed() {
+        let file = syn::parse_file(
+            "struct Point { x: u8 } const XS: [Point; 1] = [Point { x: 1 }];",
+        )
+        .expect("parse");
+        let env = ConstEnv::new(std::slice::from_ref(&file)).expect("env");
+        assert!(validate_file(&file, &env).is_err());
+        let file = syn::parse_file(
+            "struct Point { x: u8 } const XS: [Point; 1] = [300];",
+        )
+        .expect("parse");
+        let env = ConstEnv::new(std::slice::from_ref(&file)).expect("env");
+        assert!(validate_file(&file, &env).is_err());
+    }
+
+    #[test]
+    fn concat_folds_string_and_char_literals_only() {
+        assert_eq!(
+            evaluate("const S: &str = concat!(\"a\", 'b', \"cd\");", "S")
+                .expect("concat"),
+            ConstValue::Str("abcd".to_owned())
+        );
+        for source in [
+            "const S: &str = concat!(b\"a\");",
+            "const A: &str = \"a\"; const S: &str = concat!(A);",
+        ] {
+            let file = syn::parse_file(source).expect("parse");
+            let env = ConstEnv::new(std::slice::from_ref(&file)).expect("env");
+            assert!(
+                validate_file(&file, &env).is_err(),
+                "{source} must fail closed"
+            );
+        }
     }
 }

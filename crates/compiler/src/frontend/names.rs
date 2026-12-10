@@ -484,6 +484,38 @@ impl ItemIndex {
             })
     }
 
+    /// True only when `name` reaches this unit through a glob import alone.
+    /// A direct item or a named import wins and reports false.
+    fn glob_only(&self, unit: usize, name: &str) -> bool {
+        if !self.valid(unit) {
+            return false;
+        }
+        let current = &self.units[unit];
+        if current.functions.contains(name)
+            || current.constants.contains(name)
+            || current.statics.contains(name)
+            || current.types.contains_key(name)
+            || current.imports.contains_key(name)
+        {
+            return false;
+        }
+        for glob in current.globs.clone() {
+            if glob
+                .first()
+                .is_some_and(|part| EXTERNAL_ROOTS.contains(&part.as_str()))
+            {
+                continue;
+            }
+            let Some(owner) = self.resolve_module_path(unit, &glob, 1) else {
+                continue;
+            };
+            if matches!(self.resolve_name(owner, name, 1), Ok(Some(_))) {
+                return true;
+            }
+        }
+        false
+    }
+
     fn resolve_path(
         &self,
         from: usize,
@@ -1033,6 +1065,7 @@ pub(super) fn resolve_file(
         unit,
         plain_params: false,
         self_types: Vec::new(),
+        drop_allowed: false,
     };
     resolver.visit_file_mut(file);
     match resolver.error {
@@ -1081,6 +1114,7 @@ struct Resolver<'a> {
     unit: usize,
     plain_params: bool,
     self_types: Vec<Option<Vec<String>>>,
+    drop_allowed: bool,
 }
 
 impl Resolver<'_> {
@@ -1163,6 +1197,7 @@ impl Resolver<'_> {
                     | "write"
                     | "writeln"
                     | "plugin"
+                    | "drop"
             )
     }
 
@@ -1476,16 +1511,35 @@ impl VisitMut for Resolver<'_> {
                     );
                 }
                 Ok(Some(target)) => {
-                    self.note(&target);
-                    if target.kind == TargetKind::Type
-                        && !target.declared.is_empty()
+                    if name == "drop" && self.index.glob_only(self.unit, &name)
                     {
-                        let declared = target.declared.clone();
-                        Self::rename_segment(&mut node.path, 0, &declared);
+                        self.fail(
+                            ident.span(),
+                            format!(
+                                "unresolved name `{name}` in typed frontend"
+                            ),
+                        );
+                    } else {
+                        self.note(&target);
+                        if target.kind == TargetKind::Type
+                            && !target.declared.is_empty()
+                        {
+                            let declared = target.declared.clone();
+                            Self::rename_segment(&mut node.path, 0, &declared);
+                        }
                     }
                 }
                 Ok(None) => {
-                    if !self.known_external(&name) {
+                    let known = self.known_external(&name)
+                        && (name != "drop" || self.drop_allowed);
+                    if name == "drop" && !self.drop_allowed {
+                        self.fail(
+                            ident.span(),
+                            format!(
+                                "unresolved name `{name}` in typed frontend"
+                            ),
+                        );
+                    } else if !known {
                         match self.index.global_unique(&name) {
                             Ok(Some(target)) => {
                                 self.note(&target);
@@ -1670,6 +1724,34 @@ impl VisitMut for Resolver<'_> {
         }
         visit_mut::visit_pat_struct_mut(self, node);
     }
+    fn visit_expr_call_mut(&mut self, node: &mut syn::ExprCall) {
+        let mut func = &*node.func;
+        while let Expr::Paren(paren) = func {
+            func = &paren.expr;
+        }
+        let drop_call = matches!(
+            func,
+            Expr::Path(path)
+                if path.qself.is_none()
+                    && path.path.segments.len() == 1
+                    && path.path.segments[0].ident == "drop"
+        );
+        if !drop_call {
+            visit_mut::visit_expr_call_mut(self, node);
+            return;
+        }
+        let saved = self.drop_allowed;
+        self.drop_allowed = true;
+        self.visit_expr_mut(&mut node.func);
+        self.drop_allowed = saved;
+        for attr in &mut node.attrs {
+            self.visit_attribute_mut(attr);
+        }
+        for arg in &mut node.args {
+            self.visit_expr_mut(arg);
+        }
+    }
+
     fn visit_expr_mut(&mut self, node: &mut Expr) {
         if let Expr::Closure(closure) = node {
             self.push();
@@ -2472,5 +2554,84 @@ mod tests {
             "{error:?}"
         );
         assert!(error.line > 0 && error.column > 0, "{error:?}");
+    }
+    fn typed_parse(entry: &str) -> String {
+        let source = typed_ok(entry, &[]);
+        let parsed = crate::luau_ast::parse_script(&source, "main.luau");
+        assert!(!parsed.opaque, "emitted Luau does not parse: {source}");
+        source
+    }
+
+    #[test]
+    fn drop_releases_the_guard_and_the_next_lock_runs() {
+        let source = typed_parse(
+            "use std::sync::Mutex; static STATE: Mutex<i64> = Mutex::new(0); fn handler(_ctx: &Context) -> Result<Vec<Op>> { *STATE.lock().unwrap() = 1; let state = STATE.lock().unwrap(); let value = *state; drop(state); let state = STATE.lock().unwrap(); Ok(vec![Op::log(format!(\"{}\", *state + value))]) }",
+        );
+        assert!(source.contains("noctalia.log"), "{source}");
+    }
+
+    #[test]
+    fn a_user_drop_wins_over_the_prelude_drop() {
+        let source = typed_parse(
+            "fn drop<T>(value: T) -> T { value } fn handler(_ctx: &Context) -> Result<Vec<Op>> { let value = drop(41); Ok(vec![Op::log(format!(\"{}\", value))]) }",
+        );
+        assert!(source.contains("41"), "{source}");
+    }
+
+    #[test]
+    fn drop_as_a_value_fails_closed() {
+        let error = typed(
+            "fn handler(_ctx: &Context) -> Result<Vec<Op>> { let f = drop; let _ = f; Ok(Vec::new()) }",
+            &[],
+        )
+        .expect_err("prelude drop is call-only");
+        assert!(
+            error.message.contains("unresolved name `drop`"),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn drop_as_a_value_does_not_fall_back_to_an_unimported_sibling() {
+        let error = resolve_error(
+            "mod other { pub fn drop(value: i64) -> i64 { value } } fn main() { let f = drop; let _ = f; }",
+        );
+        assert!(
+            error.message.contains("unresolved name `drop`"),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn parenthesized_drop_call_is_call_position() {
+        report("fn main() { let state = 1; (drop)(state); }");
+    }
+
+    #[test]
+    fn glob_imported_drop_stays_rejected() {
+        let error = typed(
+            "mod other { pub fn drop(value: i64) -> i64 { value } } use other::*; fn handler(_ctx: &Context) -> Result<Vec<Op>> { Ok(vec![Op::log(format!(\"{}\", drop(1)))]) }",
+            &[],
+        )
+        .expect_err("glob-imported drop");
+        assert!(error.message.contains("drop"), "{error:?}");
+    }
+
+    #[test]
+    fn named_imported_drop_resolves_before_the_prelude_drop() {
+        let found = report(
+            "mod other { pub fn drop(value: i64) -> i64 { value } } use other::drop; fn main() { let value = drop(41); let _ = value; }",
+        );
+        assert!(found.functions.contains(&"drop".to_owned()), "{found:?}");
+    }
+
+    #[test]
+    fn float_array_and_concat_consts_compile_through_typed() {
+        let source = typed_parse(
+            "const FACTOR: f64 = 1.5; const TABLE: [f64; 2] = [0.5, -1.5]; const LABEL: &str = concat!(\"a\", 'b'); fn handler(_ctx: &Context) -> Result<Vec<Op>> { Ok(vec![Op::log(format!(\"{} {} {}\", FACTOR, TABLE[1], LABEL))]) }",
+        );
+        assert!(source.contains("1.5"), "{source}");
+        assert!(source.contains("-1.5"), "{source}");
+        assert!(source.contains("\"ab\""), "{source}");
     }
 }
