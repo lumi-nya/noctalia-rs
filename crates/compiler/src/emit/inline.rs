@@ -250,6 +250,10 @@ impl<'a> Emitter<'a> {
             let target = mutable_lvalue(argument).then(|| text.clone());
             let operands = lvalue_operands(argument);
             let scalar = is_mut_scalar(&type_text(&reference.elem));
+            // A `&mut` argument can rewrite the caller's table.
+            if let Some(source) = path_ident(strip_reference(argument)) {
+                self.invalidate_literal_json_props(&source);
+            }
             return Ok(Binding::Mut {
                 name,
                 text,
@@ -283,6 +287,12 @@ impl<'a> Emitter<'a> {
             && let Some(name) = path.path.get_ident()
         {
             self.containers.insert(name.to_string(), kind);
+        }
+        // A by-value argument aliases the caller's table inside the body.
+        // A shared reference cannot write through it, so it stays live.
+        let shared = matches!(ty, Type::Reference(reference) if reference.mutability.is_none());
+        if !shared && let Some(source) = path_ident(strip_reference(argument)) {
+            self.invalidate_literal_json_props(&source);
         }
         Ok(Binding::Local {
             width,

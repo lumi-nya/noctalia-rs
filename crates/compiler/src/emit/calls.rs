@@ -204,6 +204,30 @@ impl<'a> Emitter<'a> {
             {
                 let mut values = Vec::new();
                 for argument in &args {
+                    // A by-value or `&mut` argument aliases the caller's
+                    // table inside the callee. A shared reference stays live.
+                    let shared = match argument {
+                        Expr::Reference(reference) => {
+                            reference.mutability.is_none()
+                        }
+                        Expr::Paren(paren) => matches!(
+                            &*paren.expr,
+                            Expr::Reference(reference)
+                                if reference.mutability.is_none()
+                        ),
+                        Expr::Group(group) => matches!(
+                            &*group.expr,
+                            Expr::Reference(reference)
+                                if reference.mutability.is_none()
+                        ),
+                        _ => false,
+                    };
+                    if !shared
+                        && let Some(source) =
+                            path_ident(strip_reference(argument))
+                    {
+                        self.invalidate_literal_json_props(&source);
+                    }
                     values.push(self.expr(argument)?.0);
                 }
                 return Ok((

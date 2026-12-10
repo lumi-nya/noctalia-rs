@@ -134,24 +134,94 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn strict_rejects_a_variable_held_json_prop_map_with_a_location() {
+fn strict_held_literal_json_prop_map_emits_the_api57_constructor() {
     let handler = r#"
 fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let props = json!({ "text": "hi" });
+    let props = json!({ "text": "hi", "fontSize": 12 });
+    let tree = ui::label(props);
+    Ok(vec![Op::BarRender { tree }])
+}
+"#;
+    let output = compile_strict(handler).expect("compile");
+    assert!(
+        output.contains("{ text = \"hi\", fontSize = 12 }"),
+        "{output}"
+    );
+    assert!(output.contains("ui.label(__t"), "{output}");
+    assert!(!output.contains("kind ="), "{output}");
+}
+
+#[test]
+fn strict_rejects_a_mutated_held_literal_json_prop_map() {
+    let handler = r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let mut props = json!({ "text": "hi" });
+    props["text"] = json!("evil");
     let tree = ui::label(props);
     Ok(vec![Op::BarRender { tree }])
 }
 "#;
     let error =
-        compile_strict(handler).expect_err("variable-held map must fail");
+        compile_strict(handler).expect_err("mutated held map must fail");
     assert!(
         error.contains("strict UI props must come from Props::new()"),
         "{error}"
     );
-    assert!(error.contains("literal json!"), "{error}");
+}
+
+#[test]
+fn strict_rejects_an_index_write_to_a_held_literal_json_prop_map() {
+    let handler = r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let props = json!({ "text": "hi" });
+    props["text"] = json!("evil");
+    let tree = ui::label(props);
+    Ok(vec![Op::BarRender { tree }])
+}
+"#;
+    let error =
+        compile_strict(handler).expect_err("index-written held map must fail");
     assert!(
-        error.starts_with("widget.rs:7:"),
-        "the error must carry file, line and column: {error}"
+        error.contains("strict UI props must come from Props::new()"),
+        "{error}"
+    );
+}
+
+#[test]
+fn strict_rejects_a_value_object_binding_passed_as_props() {
+    let handler = r#"
+use serde_json::Value;
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let value = json!({ "text": "hi" });
+    if let Value::Object(param) = value {
+        let tree = ui::label(param);
+        return Ok(vec![Op::BarRender { tree }]);
+    }
+    Ok(Vec::new())
+}
+"#;
+    let error =
+        compile_strict(handler).expect_err("destructured map must fail");
+    assert!(
+        error.contains("strict UI props must come from Props::new()"),
+        "{error}"
+    );
+}
+
+#[test]
+fn strict_rejects_an_alias_of_a_held_literal_json_prop_map() {
+    let handler = r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let props = json!({ "text": "hi" });
+    let q = props;
+    let tree = ui::label(q);
+    Ok(vec![Op::BarRender { tree }])
+}
+"#;
+    let error = compile_strict(handler).expect_err("alias must fail");
+    assert!(
+        error.contains("strict UI props must come from Props::new()"),
+        "{error}"
     );
 }
 

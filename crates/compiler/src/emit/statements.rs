@@ -367,6 +367,30 @@ impl<'a> Emitter<'a> {
             self.push(&name, ty);
             return Ok(());
         }
+        // A literal map held in an immutable binding keeps the validation
+        // from the call-site path. A mutable binding gets none, because a
+        // later write or a mutable capture can change its shape.
+        if self.strict()
+            && matches!(pattern, Pat::Ident(ident) if ident.mutability.is_none())
+            && name != "_"
+            && let Some(node) = self.validated_literal_json_props(&init.expr)?
+        {
+            let (text, _) = self.json_node(&node)?;
+            let lua = self.bind_name(&name);
+            self.line(&format!("local {lua} = {text}"));
+            let mut ty = hint.map_or(Ty::VALUE, type_hint);
+            if hint.is_some_and(|hint| type_hint(hint).optional) {
+                ty.optional = true;
+            }
+            self.push(&name, ty);
+            if let Some(kind) = hint.map(static_kind)
+                && kind != StaticKind::Value
+            {
+                self.containers.insert(name.clone(), kind);
+            }
+            self.mark_literal_json_props(&name);
+            return Ok(());
+        }
         let saved_value = self.value_needed;
         if !matches!(pattern, Pat::Wild(_)) {
             self.value_needed = true;
