@@ -1589,10 +1589,8 @@ impl<'a> Emitter<'a> {
         }
         if is_config_expr(&call.receiver) && method == "get" {
             let (key, _) = self.expr(arg(&args, 0, call)?)?;
-            if self.strict() {
-                strict_config_key(arg(&args, 0, call)?)?;
-            }
-            if self.strict() && self.declares_config_key(key.trim_matches('"'))
+            if self.strict()
+                && self.is_declared_config_key(arg(&args, 0, call)?)
             {
                 self.uses_config_table = true;
                 return Ok((format!("CONFIG[{key}]"), Ty::OPT_VALUE));
@@ -1730,14 +1728,18 @@ impl<'a> Emitter<'a> {
         match method {
             "config_str" => {
                 let key = self.string_arg(args, 0, call)?;
-                let raw = key.trim_matches('"');
-                if self.strict() {
-                    strict_config_key(arg(args, 0, call)?)?;
-                }
-                if self.strict() && self.declares_config_key(raw) {
+                let raw = literal_config_key(arg(args, 0, call)?);
+                let known_string = raw
+                    .as_deref()
+                    .is_some_and(|item| self.strings.iter().any(|known| item == *known));
+                if self.strict()
+                    && raw
+                        .as_deref()
+                        .is_some_and(|item| self.declares_config_key(item))
+                {
                     self.uses_config_table = true;
                     let source = format!("CONFIG[{key}]");
-                    if self.strings.iter().any(|item| item == raw) {
+                    if known_string {
                         return Ok((source, Ty::OPT_STR));
                     }
                     return Ok((
@@ -1745,7 +1747,7 @@ impl<'a> Emitter<'a> {
                         Ty::OPT_STR,
                     ));
                 }
-                if self.strings.iter().any(|item| item == raw) {
+                if known_string {
                     return Ok((
                         format!("noctalia.getConfig({key})"),
                         Ty::OPT_STR,
@@ -1762,11 +1764,8 @@ impl<'a> Emitter<'a> {
             "config_bool" => {
                 self.uses_bool_or = true;
                 let key = self.string_arg(args, 0, call)?;
-                if self.strict() {
-                    strict_config_key(arg(args, 0, call)?)?;
-                }
-                let declared = self.strict()
-                    && self.declares_config_key(key.trim_matches('"'));
+                let declared =
+                    self.strict() && self.is_declared_config_key(arg(args, 0, call)?);
                 if declared {
                     self.uses_config_table = true;
                 }

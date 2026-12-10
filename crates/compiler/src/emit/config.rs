@@ -10,28 +10,32 @@ use crate::config::{ConfigField, ConfigKind, ConfigLiteral};
 const UNSUPPORTED_ARG: &str =
     "Config::from_ctx takes the handler's &Context as its only argument";
 
-/// A strict config table has only manifest-declared keys, so a dynamic key
-/// cannot be proved equivalent to the host `getConfig` call.
-pub(super) fn strict_config_key(expr: &Expr) -> Result<(), Error> {
-    if matches!(
-        strip_reference(expr),
+/// The value of a string literal config key. Only a literal can be proved
+/// at compile time to name a manifest-declared key, so only a literal takes
+/// the strict `CONFIG` table path. Every other key expression routes to the
+/// host `noctalia.getConfig` read, the same fallback undeclared literal
+/// keys already use.
+pub(super) fn literal_config_key(expr: &Expr) -> Option<String> {
+    match strip_reference(expr) {
         Expr::Lit(ExprLit {
-            lit: Lit::Str(_),
-            ..
-        })
-    ) {
-        return Ok(());
+            lit: Lit::Str(lit), ..
+        }) => Some(lit.value()),
+        _ => None,
     }
-    Err(Error::at(
-        expr.span(),
-        "strict config keys must be string literals declared in noctalia.toml",
-    ))
 }
 
 impl<'a> Emitter<'a> {
     /// Whether the entry's generated table carries this key.
     pub(super) fn declares_config_key(&self, key: &str) -> bool {
         self.settings.iter().any(|item| item == key)
+    }
+
+    /// Whether this key expression is a string literal naming a declared key.
+    /// A dynamic expression never qualifies, even when its emitted Lua text
+    /// coincides with a declared key name.
+    pub(super) fn is_declared_config_key(&self, expr: &Expr) -> bool {
+        literal_config_key(expr)
+            .is_some_and(|key| self.declares_config_key(&key))
     }
 
     pub(super) fn config_from_ctx(

@@ -1468,11 +1468,8 @@ impl<'a> Emitter<'a> {
         }
         let (key, key_ty) = self.expr(&index.index)?;
         if is_config_expr(&index.expr) {
-            if self.strict() {
-                strict_config_key(&index.index)?;
-            }
-            let declared = self.strict()
-                && self.declares_config_key(key.trim_matches('"'));
+            let declared =
+                self.strict() && self.is_declared_config_key(&index.index);
             if declared {
                 self.uses_config_table = true;
                 return Ok((format!("CONFIG[{key}]"), Ty::OPT_VALUE));
