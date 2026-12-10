@@ -1602,6 +1602,9 @@ fn module_tree(
         let syn::Item::Mod(item_mod) = item else {
             continue;
         };
+        if !cfg_attrs_enabled(&item_mod.attrs) {
+            continue;
+        }
         let name = item_mod.ident.to_string();
         let child = if is_root {
             name.clone()
@@ -1686,8 +1689,8 @@ pub(crate) fn walk_all(root: &Path) -> Result<Vec<ModuleFile>, BoxError> {
     Ok(files)
 }
 
-fn cfg_enabled(function: &syn::ItemFn) -> bool {
-    function.attrs.iter().all(|attr| {
+fn cfg_attrs_enabled(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().all(|attr| {
         if !attr.path().is_ident("cfg") {
             return true;
         }
@@ -1783,21 +1786,42 @@ fn split_cfg(inner: &str) -> Vec<String> {
     parts
 }
 
+fn use_binds_handler(tree: &syn::UseTree, handler: &str) -> bool {
+    match tree {
+        syn::UseTree::Path(path) => use_binds_handler(&path.tree, handler),
+        syn::UseTree::Name(name) => name.ident == handler,
+        syn::UseTree::Rename(rename) => rename.rename == handler,
+        syn::UseTree::Group(group) => group
+            .items
+            .iter()
+            .any(|item| use_binds_handler(item, handler)),
+        syn::UseTree::Glob(_) => false,
+    }
+}
+
+fn item_binds_handler(item: &syn::Item, handler: &str) -> bool {
+    match item {
+        syn::Item::Fn(function) => {
+            function.sig.ident == handler && cfg_attrs_enabled(&function.attrs)
+        }
+        syn::Item::Use(item_use) => {
+            cfg_attrs_enabled(&item_use.attrs)
+                && use_binds_handler(&item_use.tree, handler)
+        }
+        _ => false,
+    }
+}
+
 fn find_handler(
     items: &[syn::Item],
     module: &str,
     is_root: bool,
     handler: &str,
 ) -> Result<Option<String>, BoxError> {
-    let mut direct = 0_usize;
-    for item in items {
-        if let syn::Item::Fn(function) = item
-            && function.sig.ident == handler
-            && cfg_enabled(function)
-        {
-            direct += 1;
-        }
-    }
+    let direct = items
+        .iter()
+        .filter(|item| item_binds_handler(item, handler))
+        .count();
     if direct > 1 {
         return Err(format!(
             "multiple `{handler}` handlers in module `{module}`; cfg-gate all but the active one or rename them"
@@ -1805,13 +1829,11 @@ fn find_handler(
         .into());
     }
     for item in items {
-        if let syn::Item::Fn(function) = item
-            && function.sig.ident == handler
-            && cfg_enabled(function)
-        {
+        if item_binds_handler(item, handler) {
             return Ok(Some(module.to_owned()));
         }
         if let syn::Item::Mod(item_mod) = item
+            && cfg_attrs_enabled(&item_mod.attrs)
             && let Some((_, inner)) = &item_mod.content
         {
             let name = item_mod.ident.to_string();
@@ -3561,6 +3583,71 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
         assert!(script.contains("REAL_SUB"), "{script}");
         assert!(!script.contains("CFG_DISABLED"), "{script}");
         assert!(warnings.is_empty(), "{warnings:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn an_aliased_handler_in_lib_behind_a_main_shim_generates()
+    -> Result<(), BoxError> {
+        let manifest_text = "id = \"me/test\"\nname = \"Test\"\n\n[[widget]]\nid = \"widget\"\nentry = \"widget.luau\"\nhandler = \"service_handler\"\n";
+        let (manifest, dir) =
+            compile_fixture("alias-handler", manifest_text, "fn main() {}\n")?;
+        fs::write(
+            dir.join("src/lib.rs"),
+            "mod service;\nuse service::handler as service_handler;\n",
+        )?;
+        fs::write(
+            dir.join("src/service.rs"),
+            "use noctalia_rs::{Context, Op, Result};\n\npub fn handler(ctx: &Context) -> Result<Vec<Op>> {\n    if ctx.event == \"render\" {\n        Ok(vec![Op::BarText { text: \"ALIAS_OK\".to_owned() }])\n    } else {\n        Ok(Vec::new())\n    }\n}\n",
+        )?;
+        generate_with_report(&manifest, &dir, None, false)?;
+        let script = fs::read_to_string(dir.join("luau/widget.luau"))?;
+        fs::remove_dir_all(&dir)?;
+        assert!(script.contains("ALIAS_OK"), "{script}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_cfg_test_module_file_does_not_block_generation() -> Result<(), BoxError>
+    {
+        let manifest = format!("compile = \"strict\"\n{DISCOVERED_MANIFEST}");
+        let source = format!("{COMPILED_HANDLER}\n#[cfg(test)]\nmod tests;\n");
+        let (manifest, dir) =
+            compile_fixture("cfg-test-module", &manifest, &source)?;
+        fs::write(
+            dir.join("src/tests.rs"),
+            "pub fn parts(_value: noctalia_rs::Parts) {}\n",
+        )?;
+        generate_with_report(&manifest, &dir, None, false)?;
+        let script = fs::read_to_string(dir.join("luau/widget.luau"))?;
+        fs::remove_dir_all(&dir)?;
+        assert!(script.contains("hi"), "{script}");
+        Ok(())
+    }
+
+    #[test]
+    fn two_handlers_binding_the_same_name_still_error() -> Result<(), BoxError>
+    {
+        let two_fns = format!("{COMPILED_HANDLER}\n{COMPILED_HANDLER}");
+        let (manifest, dir) =
+            compile_fixture("two-handlers", DISCOVERED_MANIFEST, &two_fns)?;
+        let result = generate_with_report(&manifest, &dir, None, false);
+        fs::remove_dir_all(&dir)?;
+        let message = result.expect_err("two handlers").to_string();
+        assert!(message.contains("multiple `handler` handlers"), "{message}");
+
+        let aliased =
+            format!("use sub::handler as handler;\n{COMPILED_HANDLER}");
+        let (manifest, dir) = compile_fixture(
+            "fn-and-alias-handler",
+            DISCOVERED_MANIFEST,
+            &aliased,
+        )?;
+        fs::write(dir.join("src/sub.rs"), COMPILED_HANDLER)?;
+        let result = generate_with_report(&manifest, &dir, None, false);
+        fs::remove_dir_all(&dir)?;
+        let message = result.expect_err("fn plus alias").to_string();
+        assert!(message.contains("multiple `handler` handlers"), "{message}");
         Ok(())
     }
 
