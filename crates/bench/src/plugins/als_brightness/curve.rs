@@ -434,11 +434,10 @@ pub fn eval(curve: Option<&Compiled>, x: f64) -> Option<f64> {
     if x >= curve.x[n - 1] {
         return Some(curve.y[n - 1]);
     }
-    let i = curve
-        .x
-        .partition_point(|&node_x| node_x < x)
-        .saturating_sub(1)
-        .min(n - 2);
+    let mut i = 0;
+    while i < n - 2 && x > curve.x[i + 1] {
+        i += 1;
+    }
     let h = curve.h[i];
     let t = (x - curve.x[i]) / h;
     let t2 = t * t;
