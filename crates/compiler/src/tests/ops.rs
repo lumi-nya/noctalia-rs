@@ -92,7 +92,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
         "noctalia.notify(",
         "noctalia.notifyError(",
         "state.set(",
-        "noctalia.togglePanel(entry)",
+        "noctalia.togglePanel(entry_1)",
         "noctalia.openSettings()",
         "barWidget.setColor(",
         "barWidget.setVisible(flag)",

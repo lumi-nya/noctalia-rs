@@ -160,16 +160,27 @@ fn translations(source: &Path) -> Result<TranslationTables, BoxError> {
     if !dir.is_dir() {
         return Ok(result);
     }
+    let mut paths = Vec::new();
     for entry in fs::read_dir(&dir)
         .map_err(|error| format!("read translations: {error}"))?
     {
-        let path = entry
-            .map_err(|error| format!("read translation entry: {error}"))?
-            .path();
-        let Some(name) = path.file_name().and_then(|value| value.to_str())
-        else {
-            continue;
-        };
+        paths.push(
+            entry
+                .map_err(|error| format!("read translation entry: {error}"))?
+                .path(),
+        );
+    }
+    paths.sort();
+    for path in paths {
+        let name = path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .ok_or_else(|| {
+                format!(
+                    "translation file name is not valid UTF-8: {}",
+                    path.display()
+                )
+            })?;
         let lower = name.to_ascii_lowercase();
         if !lower.ends_with(".json")
             || name.contains('/')
@@ -184,7 +195,12 @@ fn translations(source: &Path) -> Result<TranslationTables, BoxError> {
         let mut templates = BTreeMap::new();
         flatten(&value, "", &mut templates);
         let language = name[..name.len().saturating_sub(5)].to_owned();
-        result.insert(language, templates);
+        if result.insert(language.clone(), templates).is_some() {
+            return Err(format!(
+                "duplicate translation language `{language}` from files differing only in extension case"
+            )
+            .into());
+        }
     }
     Ok(result)
 }

@@ -273,4 +273,14 @@ mod tests {
         assert!(!compiled.source.contains("__host_callback"));
         assert!(!compiled.source.contains("__strict_callback"));
     }
+
+    #[test]
+    fn typed_frontend_resolves_ref_pattern_bindings() {
+        let text = source(
+            "fn handler(_ctx: &Context) -> Result<Vec<Op>> { let x = 7i64; let ref y = x; Ok(vec![Op::log(format!(\"{}\", y))]) }",
+        );
+        let compiled =
+            compile_typed(&text, &options("handler")).expect("typed compile");
+        assert!(!compiled.source.is_empty());
+    }
 }

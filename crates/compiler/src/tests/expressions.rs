@@ -250,3 +250,78 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
         compiled.source
     );
 }
+
+#[test]
+fn control_characters_escape_as_padded_bytes() {
+    let handler = r#"
+fn widget(_ctx: &Context) -> Result<Vec<Op>> {
+    let s = "\u{1}2";
+    Ok(vec![Op::log(s)])
+}
+"#;
+    let compiled =
+        compile(&source(handler), &options("widget", EntryKind::Widget))
+            .expect("compiles");
+    assert!(
+        compiled.source.contains(r#""\0012""#),
+        "{}",
+        compiled.source
+    );
+}
+
+#[test]
+fn user_binding_named_like_the_prelude_is_renamed() {
+    let handler = r#"
+fn widget(_ctx: &Context) -> Result<Vec<Op>> {
+    let irem = 5i64;
+    let r = 10i64 % 3;
+    Ok(vec![Op::log(format!("{irem},{r}"))])
+}
+"#;
+    let compiled =
+        compile(&source(handler), &options("widget", EntryKind::Widget))
+            .expect("compiles");
+    assert!(
+        compiled.source.contains("local irem_1 = 5"),
+        "{}",
+        compiled.source
+    );
+    assert!(
+        compiled.source.contains("irem(10, 3)"),
+        "{}",
+        compiled.source
+    );
+}
+
+#[test]
+fn helper_parameter_named_like_a_temp_does_not_steal_the_result_temp() {
+    let handler = r#"
+fn pick(__t1: i64, m: &mut i64) -> i64 {
+    *m += __t1;
+    __t1 + *m
+}
+fn widget(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut n = 1i64;
+    let value = pick(41, &mut n);
+    Ok(vec![Op::log(format!("{value}"))])
+}
+"#;
+    let compiled = compile(
+        &source(handler),
+        &super::strict_options(
+            "widget",
+            EntryKind::Widget,
+            crate::StrictOptions {
+                config: "local CONFIG = {}\n",
+                translations: "local LANGUAGES = {}\nlocal TRANSLATIONS = {}\n",
+                assets: &[],
+            },
+        ),
+    )
+    .expect("compiles");
+    assert!(
+        !compiled.source.contains("local __t1 = 41"),
+        "{}",
+        compiled.source
+    );
+}

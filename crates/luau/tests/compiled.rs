@@ -1640,3 +1640,410 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
         );
     }
 }
+
+fn log_messages(entry: &str, handler: &str) -> Vec<String> {
+    let source = compiled_source(entry, handler, EntryKind::Widget);
+    let ctx =
+        context(entry, "render", json!({ "source": "update" }), json!({}));
+    let mut messages = ops(entry, &source, &ctx)
+        .iter()
+        .filter(|op| op["op"] == json!("log"))
+        .map(|op| op["message"].as_str().unwrap_or_default().to_owned())
+        .collect::<Vec<_>>();
+    messages.dedup();
+    messages
+}
+
+fn compile_err(entry: &str, handler: &str) -> String {
+    let source = format!(
+        "use noctalia_rs::{{Context, Op, Result}};\nuse serde_json::json;\n\n{handler}\n"
+    );
+    noctalia_rs_compiler::compile(
+        &source,
+        &noctalia_rs_compiler::Options {
+            handler: "handler",
+            entry,
+            state_key: "hello.state",
+            kind: EntryKind::Widget,
+            strings: &["message"],
+            settings: &["message"],
+            module: "main",
+            modules: &[],
+            native: noctalia_rs_compiler::NativeMode::Deny,
+            strict: None,
+        },
+    )
+    .expect_err("compile must fail")
+    .render("widget.rs")
+}
+
+#[test]
+fn integer_remainder_uses_rust_signs() {
+    let messages = log_messages(
+        "rem_signs",
+        r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let r1 = -5i64 % 3;
+    let r2 = 5i64 % -3;
+    Ok(vec![Op::log(format!("{r1},{r2}"))])
+}
+"#,
+    );
+    assert_eq!(messages, ["-2,2"], "{messages:?}");
+}
+
+#[test]
+fn integer_division_by_zero_is_a_runtime_error() {
+    let handler = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let x = 5i64 / 0i64;
+    Ok(vec![Op::log(format!("{x}"))])
+}
+"#;
+    let source = compiled_source("div_zero", handler, EntryKind::Widget);
+    let ctx = context(
+        "div_zero",
+        "render",
+        json!({ "source": "update" }),
+        json!({}),
+    );
+    let error = noctalia_rs_luau::dispatch(&ctx, &[("div_zero", &source)])
+        .expect_err("divide by zero");
+    assert!(error.to_string().contains("divide by zero"), "{error}");
+}
+
+#[test]
+fn short_circuit_skips_a_statement_emitting_right_side() {
+    let messages = log_messages(
+        "short_circuit",
+        r#"
+fn set_flag(x: &mut bool) -> bool {
+    *x = true;
+    true
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut flag = false;
+    let a = false && set_flag(&mut flag);
+    Ok(vec![Op::log(format!("{a},{flag}"))])
+}
+"#,
+    );
+    assert_eq!(messages, ["false,false"], "{messages:?}");
+}
+
+#[test]
+fn inline_arguments_evaluate_in_source_order() {
+    let messages = log_messages(
+        "inline_order",
+        r#"
+fn reset(x: &mut i64) -> i64 {
+    *x = 99;
+    99
+}
+fn pick(a: i64, b: i64, m: &mut i64) -> i64 {
+    a * 10 + b + *m
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut n = 1i64;
+    let v = pick(n, reset(&mut n), &mut n);
+    Ok(vec![Op::log(format!("{v},{n}"))])
+}
+"#,
+    );
+    assert_eq!(messages, ["208,99"], "{messages:?}");
+}
+
+#[test]
+fn index_assignment_evaluates_the_right_side_first() {
+    let messages = log_messages(
+        "index_order",
+        r#"
+fn idx(x: &mut i64) -> usize {
+    *x = 100;
+    0
+}
+fn rhs(x: &mut i64) -> i64 {
+    *x = 200;
+    7
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut n = 0i64;
+    let mut v = vec![0i64];
+    v[idx(&mut n)] = rhs(&mut n);
+    Ok(vec![Op::log(format!("{},{}", v[0], n))])
+}
+"#,
+    );
+    assert_eq!(messages, ["7,100"], "{messages:?}");
+}
+
+#[test]
+fn index_assignment_snapshots_a_place_right_side() {
+    let messages = log_messages(
+        "index_place_rhs",
+        r#"
+fn idx(x: &mut i64) -> usize {
+    *x = 100;
+    0
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut m = 1i64;
+    let mut w = vec![0i64];
+    w[idx(&mut m)] = m;
+    Ok(vec![Op::log(format!("{},{}", w[0], m))])
+}
+"#,
+    );
+    assert_eq!(messages, ["1,100"], "{messages:?}");
+}
+
+#[test]
+fn block_locals_do_not_shadow_the_outer_scope() {
+    let messages = log_messages(
+        "block_shadow",
+        r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let y = 1i64;
+    let x = { let y = 2i64; y };
+    Ok(vec![Op::log(format!("{x},{y}"))])
+}
+"#,
+    );
+    assert_eq!(messages, ["2,1"], "{messages:?}");
+}
+
+#[test]
+fn take_after_map_does_not_run_the_map_closure_extra_times() {
+    let messages = log_messages(
+        "take_map",
+        r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut calls: Vec<i64> = Vec::new();
+    let v: Vec<i64> = vec![1i64, 2, 3, 4]
+        .into_iter()
+        .map(|x| { calls.push(x); x * 10 })
+        .take(2)
+        .collect();
+    Ok(vec![Op::log(format!("{}:{}:{}", calls.len(), v.len(), v[0] + v[1]))])
+}
+"#,
+    );
+    assert_eq!(messages, ["2:2:30"], "{messages:?}");
+}
+
+#[test]
+fn take_before_map_collects_the_full_take_count() {
+    let messages = log_messages(
+        "take_then_map",
+        r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let v: Vec<i64> = vec![1i64, 2, 3, 4]
+        .into_iter()
+        .take(2)
+        .map(|x| x * 10)
+        .collect();
+    Ok(vec![Op::log(format!("{}:{}", v.len(), v[0] + v[1]))])
+}
+"#,
+    );
+    assert_eq!(messages, ["2:30"], "{messages:?}");
+}
+
+#[test]
+fn flat_map_take_does_not_run_the_closure_past_the_limit() {
+    let messages = log_messages(
+        "flat_map_take",
+        r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut calls: Vec<i64> = Vec::new();
+    let v: Vec<i64> = vec![1i64, 2, 3, 4]
+        .into_iter()
+        .flat_map(|x| { calls.push(x); vec![x * 10] })
+        .take(2)
+        .collect();
+    Ok(vec![Op::log(format!("{}:{}:{}", calls.len(), v.len(), v[0] + v[1]))])
+}
+"#,
+    );
+    assert_eq!(messages, ["2:2:30"], "{messages:?}");
+}
+
+#[test]
+fn take_while_take_does_not_run_the_predicate_past_the_limit() {
+    let messages = log_messages(
+        "take_while_take",
+        r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut calls: Vec<i64> = Vec::new();
+    let v: Vec<i64> = vec![1i64, 2, 3, 1]
+        .into_iter()
+        .take_while(|x| { calls.push(x); x < 3 })
+        .take(2)
+        .collect();
+    Ok(vec![Op::log(format!("{}:{}:{}", calls.len(), v.len(), v[0] + v[1]))])
+}
+"#,
+    );
+    assert_eq!(messages, ["2:2:3"], "{messages:?}");
+}
+
+#[test]
+fn flat_map_stops_when_a_downstream_take_while_fails() {
+    let messages = log_messages(
+        "flat_map_take_while",
+        r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut calls: Vec<i64> = Vec::new();
+    let v: Vec<i64> = vec![1i64, 2, 3, 4]
+        .into_iter()
+        .flat_map(|x| { calls.push(x); vec![x] })
+        .take_while(|y| y < 3)
+        .collect();
+    Ok(vec![Op::log(format!("{}:{}:{}", calls.len(), v.len(), v[0] + v[1]))])
+}
+"#,
+    );
+    assert_eq!(messages, ["3:2:3"], "{messages:?}");
+}
+
+#[test]
+fn nth_evaluates_its_argument_once() {
+    let messages = log_messages(
+        "nth_once",
+        r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut c = 0i64;
+    let f = || { c += 1; c };
+    let v = vec![10i64, 20, 30].into_iter().nth(f() as usize);
+    Ok(vec![Op::log(format!("{},{}", v.unwrap_or(-1), c))])
+}
+"#,
+    );
+    assert_eq!(messages, ["20,1"], "{messages:?}");
+}
+
+#[test]
+fn euclid_methods_match_rust_for_negative_operands() {
+    let messages = log_messages(
+        "euclid",
+        r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let a = 7i64.div_euclid(-2);
+    let b = 7i64.rem_euclid(-2);
+    let c = (-1.5f64).fract();
+    Ok(vec![Op::log(format!("{a},{b},{c}"))])
+}
+"#,
+    );
+    assert_eq!(messages, ["-3,1,-0.5"], "{messages:?}");
+}
+
+#[test]
+fn bytes_next_yields_byte_numbers() {
+    let messages = log_messages(
+        "bytes_next",
+        r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let first = "ab".bytes().next().unwrap_or(0);
+    Ok(vec![Op::log(format!("{first}"))])
+}
+"#,
+    );
+    assert_eq!(messages, ["97"], "{messages:?}");
+}
+
+#[test]
+fn split_with_empty_separator_keeps_the_edge_parts() {
+    let messages = log_messages(
+        "split_empty",
+        r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let parts: Vec<&str> = "ab".split("").collect();
+    Ok(vec![Op::log(format!("{}", parts.len()))])
+}
+"#,
+    );
+    assert_eq!(messages, ["4"], "{messages:?}");
+}
+
+#[test]
+fn value_match_return_fails_closed() {
+    let error = compile_err(
+        "match_return",
+        r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let n = 1i64;
+    let y = match n {
+        _ => {
+            return Ok(vec![Op::log("early")]);
+        }
+    };
+    Ok(vec![Op::log(format!("{y}"))])
+}
+"#,
+    );
+    assert!(error.contains("cannot leave"), "{error}");
+}
+
+#[test]
+fn while_condition_emitting_statements_fails_closed() {
+    let error = compile_err(
+        "while_cond",
+        r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut n = 0i64;
+    while if n < 3 { true } else { false } {
+        n += 1;
+    }
+    Ok(vec![Op::log(format!("{n}"))])
+}
+"#,
+    );
+    assert!(error.contains("loop condition"), "{error}");
+}
+
+#[test]
+fn deref_assignment_through_a_plain_local_fails_closed() {
+    let error = compile_err(
+        "deref_assign",
+        r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut n = 1i64;
+    let p = &mut n;
+    *p = 42;
+    Ok(vec![Op::log(format!("{n}"))])
+}
+"#,
+    );
+    assert!(error.contains("not rooted at a proven static"), "{error}");
+}
+
+#[test]
+fn rfind_evaluates_its_needle_once() {
+    let messages = log_messages(
+        "rfind_once",
+        r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut c = 0i64;
+    let needle = || { c += 1; "b" };
+    let at = "abcb".rfind(&needle());
+    Ok(vec![Op::log(format!("{},{}", at.unwrap_or(99), c))])
+}
+"#,
+    );
+    assert_eq!(messages, ["3,1"], "{messages:?}");
+}
+
+#[test]
+fn uppercase_of_a_non_ascii_literal_fails_closed() {
+    let error = compile_err(
+        "upper_non_ascii",
+        r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let up = "é".to_uppercase();
+    Ok(vec![Op::log(up)])
+}
+"#,
+    );
+    assert!(error.contains("to_uppercase"), "{error}");
+}

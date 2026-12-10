@@ -181,3 +181,62 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
         compile_strict(handler).expect_err("earlier call keeps its effect");
     assert!(error.contains("effect `std::thread::sleep`"), "{error}");
 }
+
+#[test]
+fn turbofish_calls_reach_the_effect_classifier() {
+    let handler = r#"
+fn tick(_value: u8) {
+    std::thread::sleep(std::time::Duration::from_millis(1));
+}
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    tick::<u8>(1u8);
+    Ok(Vec::new())
+}
+"#;
+    let error = compile_strict(handler).expect_err("turbofish effect");
+    assert!(error.contains("effect `std::thread::sleep`"), "{error}");
+}
+
+#[test]
+fn match_guards_reach_the_effect_classifier() {
+    let handler = r#"
+fn tick() -> bool {
+    std::thread::sleep(std::time::Duration::from_millis(1));
+    true
+}
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    match 1i64 {
+        _ if tick() => {}
+        _ => {}
+    }
+    Ok(Vec::new())
+}
+"#;
+    let error = compile_strict(handler).expect_err("guard effect");
+    assert!(error.contains("effect `std::thread::sleep`"), "{error}");
+}
+
+#[test]
+fn a_binding_in_a_nested_block_does_not_hide_a_later_crate_call() {
+    let handler = r#"
+fn tick() {
+    std::thread::sleep(std::time::Duration::from_millis(1));
+}
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    match 1i64 {
+        _ => {
+            let tick = 1i64;
+            let _ = tick;
+        }
+    }
+    tick();
+    Ok(Vec::new())
+}
+"#;
+    let error =
+        compile_strict(handler).expect_err("later call keeps its effect");
+    assert!(error.contains("effect `std::thread::sleep`"), "{error}");
+}

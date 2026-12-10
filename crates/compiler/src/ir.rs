@@ -65,6 +65,21 @@ impl IntType {
     /// Parses a Rust integer type name.
     #[must_use]
     pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "usize" => {
+                return Some(Self {
+                    signed: false,
+                    width: 64,
+                });
+            }
+            "isize" => {
+                return Some(Self {
+                    signed: true,
+                    width: 64,
+                });
+            }
+            _ => {}
+        }
         let (signed, digits) = match name.strip_prefix('u') {
             Some(digits) => (false, digits),
             None => (true, name.strip_prefix('i')?),
@@ -383,6 +398,11 @@ pub enum ExprKind {
         length: Box<Expr>,
     },
     Tuple(Vec<Expr>),
+    Range {
+        start: Option<Box<Expr>>,
+        end: Option<Box<Expr>>,
+        inclusive: bool,
+    },
     Table(Vec<(String, Expr)>),
     Macro {
         name: String,
@@ -906,7 +926,17 @@ impl<'a> Lowerer<'a> {
                             ));
                         }
                     },
-                    UnaryOp::Not => Ty::Bool,
+                    UnaryOp::Not => match operand.ty {
+                        Ty::Bool => Ty::Bool,
+                        Ty::Int(width) => Ty::Int(width),
+                        Ty::Dynamic => Ty::Dynamic,
+                        _ => {
+                            return Err(error(
+                                &span,
+                                "logical not needs a boolean or integer operand",
+                            ));
+                        }
+                    },
                     UnaryOp::Deref => operand.ty.clone(),
                     UnaryOp::Ref => Ty::Dynamic,
                 };
@@ -1221,15 +1251,26 @@ impl<'a> Lowerer<'a> {
                     effects = effects.union(&value.effects);
                 }
                 Ok(node(
-                    ExprKind::Tuple(
-                        start.into_iter().chain(end).map(pure).collect(),
-                    ),
+                    ExprKind::Range {
+                        start: start.map(|value| Box::new(pure(value))),
+                        end: end.map(|value| Box::new(pure(value))),
+                        inclusive: matches!(
+                            range.limits,
+                            syn::RangeLimits::Closed(_)
+                        ),
+                    },
                     Ty::Dynamic,
                     effects,
                     span,
                 ))
             }
             syn::Expr::Assign(assign) => {
+                if !is_place(&assign.left) {
+                    return Err(error(
+                        &span,
+                        "assignment target must be a local, a field, an index, or a dereference",
+                    ));
+                }
                 let target = self.expr(&assign.left, scope)?;
                 let value = self.expr(&assign.right, scope)?;
                 if is_null(&value) {
@@ -1749,6 +1790,19 @@ fn path_segments(path: &syn::Path) -> Option<Vec<String>> {
         .collect()
 }
 
+fn is_place(expr: &syn::Expr) -> bool {
+    match expr {
+        syn::Expr::Reference(reference) => is_place(&reference.expr),
+        syn::Expr::Paren(paren) => is_place(&paren.expr),
+        syn::Expr::Group(group) => is_place(&group.expr),
+        syn::Expr::Path(_) | syn::Expr::Field(_) | syn::Expr::Index(_) => true,
+        syn::Expr::Unary(unary) => {
+            matches!(unary.op, syn::UnOp::Deref(_)) && is_place(&unary.expr)
+        }
+        _ => false,
+    }
+}
+
 fn base_text(expr: &Expr) -> String {
     match &expr.kind {
         ExprKind::Path(path) => path.clone(),
@@ -2265,5 +2319,115 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
             };
             assert_eq!(value.ty, ty, "{member}");
         }
+    }
+
+    #[test]
+    fn range_endpoints_keep_inclusivity() {
+        let inclusive = lower_handler(
+            r#"fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let r = 1..=5;
+    let _ = r;
+    Ok(vec![])
+}"#,
+        );
+        let StmtKind::Let { value, .. } =
+            &inclusive.functions[0].body.stmts[0].kind
+        else {
+            panic!("expected a let");
+        };
+        assert!(
+            matches!(
+                &value.kind,
+                ExprKind::Range {
+                    inclusive: true,
+                    ..
+                }
+            ),
+            "{value:?}"
+        );
+        let exclusive = lower_handler(
+            r#"fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let r = 1..5;
+    let _ = r;
+    Ok(vec![])
+}"#,
+        );
+        let StmtKind::Let { value, .. } =
+            &exclusive.functions[0].body.stmts[0].kind
+        else {
+            panic!("expected a let");
+        };
+        assert!(
+            matches!(
+                &value.kind,
+                ExprKind::Range {
+                    inclusive: false,
+                    ..
+                }
+            ),
+            "{value:?}"
+        );
+    }
+
+    #[test]
+    fn assignment_to_a_non_place_fails_closed() {
+        let source = source(
+            r#"fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    1 = 2;
+    Ok(vec![])
+}"#,
+        );
+        let error = lower_strict(&source, &options()).expect_err("non-place");
+        assert!(
+            error.message.contains("assignment target must be a local"),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn bitwise_not_on_an_integer_keeps_the_integer_type() {
+        let program = lower_handler(
+            r#"fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let b = !0u8;
+    let c = b + 1u8;
+    let _ = c;
+    Ok(vec![])
+}"#,
+        );
+        let StmtKind::Let { value, .. } =
+            &program.functions[0].body.stmts[0].kind
+        else {
+            panic!("expected a let");
+        };
+        assert_eq!(
+            value.ty,
+            Ty::Int(IntType {
+                signed: false,
+                width: 8
+            })
+        );
+    }
+
+    #[test]
+    fn usize_suffix_lowers_as_a_64_bit_unsigned() {
+        let program = lower_handler(
+            r#"fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let x = 5usize;
+    let _ = x;
+    Ok(vec![])
+}"#,
+        );
+        let StmtKind::Let { value, .. } =
+            &program.functions[0].body.stmts[0].kind
+        else {
+            panic!("expected a let");
+        };
+        assert_eq!(
+            value.ty,
+            Ty::Int(IntType {
+                signed: false,
+                width: 64
+            })
+        );
     }
 }

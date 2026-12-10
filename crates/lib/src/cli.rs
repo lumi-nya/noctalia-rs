@@ -321,7 +321,9 @@ impl<W: Write> Serve<'_, W> {
             value
         } else {
             let context = self.native_context(entry, context_value);
-            self.plugin.native(name, args, context.as_ref())?
+            let result = self.plugin.native(name, args, context.as_ref());
+            self.emit_pending_ops(context.as_ref())?;
+            result?
         };
         if cache_ms > 0 {
             self.remember_native(&key, value.clone());
@@ -375,6 +377,18 @@ impl<W: Write> Serve<'_, W> {
         }
     }
 
+    fn emit_pending_ops(
+        &mut self,
+        maybe_context: Option<&crate::Context>,
+    ) -> StdResult<(), String> {
+        let Some(context) = maybe_context else {
+            return Ok(());
+        };
+        for op in context.take_pending_ops() {
+            self.emit(&op).map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
     fn emit_native_value(&mut self, id: &str, value: &Value) -> Result<()> {
         self.emit(&json!({
             "control": "native_result",
@@ -508,7 +522,11 @@ fn execute(plugin: &Plugin, args: &[String]) -> Result<()> {
 
     let context = Context::new(parts, plugin.translations_value());
 
-    for op in plugin.dispatch(&context)? {
+    let returned = plugin.dispatch(&context);
+    for op in context.take_pending_ops() {
+        println!("{}", serde_json::to_string(&op)?);
+    }
+    for op in returned? {
         println!("{}", serde_json::to_string(&op)?);
     }
 
@@ -1543,6 +1561,54 @@ mod tests {
         assert_eq!(results[0]["value"]["now_ms"], 1_700_000_000_i64);
         assert_eq!(results[1]["value"]["event"], "render");
         assert_eq!(results[2]["value"]["now_ms"], 1_700_000_000_i64);
+    }
+
+    #[test]
+    fn test_native_context_pending_ops_are_emitted() {
+        fn dispatch(
+            _name: &str,
+            _args: Value,
+            context: Option<&crate::Context>,
+        ) -> StdResult<Value, String> {
+            let handler = context.ok_or("missing context")?;
+            let _ = handler.set_timeout(1500, "finish");
+            Ok(json!({ "ok": true }))
+        }
+
+        let spool = TestSpool::new("serve-native-pending");
+        let mut request =
+            native_request("boot-native-pending", "arm", 0, "one", json!({}));
+        request["context"] = json!({
+            "event": "click",
+            "payload": {},
+            "config": {},
+            "state": {},
+            "host": {},
+        });
+        spool.write("000000000001.json", &request);
+        let plugin = Plugin::new(Meta::new("me/hello", "Hello", "0.1.0"))
+            .with_native(dispatch);
+
+        let writer = Capture {
+            plugin: &plugin,
+            data: &spool.data,
+            spool: &spool.spool,
+            boot: "boot-native-pending",
+            stop_after: 3,
+        }
+        .run();
+        let lines = writer.lines();
+        spool.cleanup();
+
+        let timer_at = lines
+            .iter()
+            .position(|line| line.contains("\"timer_start\""))
+            .expect("timer_start op emitted");
+        let result_at = lines
+            .iter()
+            .position(|line| line.contains("native_result"))
+            .expect("native result emitted");
+        assert!(timer_at < result_at, "{lines:?}");
     }
 
     #[test]

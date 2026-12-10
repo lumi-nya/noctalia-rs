@@ -46,8 +46,24 @@ fn parse_assignment(
     let value: LitStr = input.parse()?;
 
     match key.to_string().as_str() {
-        "kind" => *kind_value = Some(value.value()),
-        "id" => *id_value = Some(value.value()),
+        "kind" => {
+            if kind_value.is_some() {
+                return Err(Error::new(
+                    value.span(),
+                    "duplicate `kind` argument",
+                ));
+            }
+            *kind_value = Some(value.value());
+        }
+        "id" => {
+            if id_value.is_some() {
+                return Err(Error::new(
+                    value.span(),
+                    "duplicate `id` argument",
+                ));
+            }
+            *id_value = Some(value.value());
+        }
         other => {
             return Err(Error::new(
                 value.span(),
@@ -213,10 +229,12 @@ fn kind_expression(kind: &str) -> Result<TokenStream2> {
         "widget" => quote!(::noctalia_rs::EntryKind::Widget),
         "shortcut" => quote!(::noctalia_rs::EntryKind::Shortcut),
         "desktop_widget" => quote!(::noctalia_rs::EntryKind::DesktopWidget),
-        "launcher" => quote!(::noctalia_rs::EntryKind::LauncherProvider {
-            prefix: "plugin".to_owned(),
-            glyph: "puzzle".to_owned(),
-        }),
+        "launcher" | "launcher_provider" => {
+            quote!(::noctalia_rs::EntryKind::LauncherProvider {
+                prefix: "plugin".to_owned(),
+                glyph: "puzzle".to_owned(),
+            })
+        }
         "panel" => quote!(::noctalia_rs::EntryKind::Panel {
             width: 320,
             height: 240,
@@ -273,7 +291,7 @@ fn expand_state(item: TokenStream2) -> Result<TokenStream2> {
     let parsed = state_fields(fields)?;
     let reads = parsed.iter().map(|field| {
         let ident = &field.name;
-        let label = ident.to_string();
+        let label = ident.to_string().strip_prefix("r#").map_or_else(|| ident.to_string(), str::to_owned);
         let default = field_default(field);
         if field.skip {
             quote!(#ident: #default)
@@ -283,7 +301,10 @@ fn expand_state(item: TokenStream2) -> Result<TokenStream2> {
     });
     let writes = parsed.iter().filter(|field| !field.skip).map(|field| {
         let ident = &field.name;
-        let label = ident.to_string();
+        let label = ident
+            .to_string()
+            .strip_prefix("r#")
+            .map_or_else(|| ident.to_string(), str::to_owned);
         quote!(::noctalia_rs::state::insert(&mut object, #label, &self.#ident))
     });
     let (impl_generics, type_generics, where_clause) =
@@ -363,10 +384,18 @@ fn state_key(attrs: &[syn::Attribute], name: &Ident) -> Result<String> {
     let groups = state_attrs(attrs)
         .map(state_metas)
         .collect::<Result<Vec<_>>>()?;
+    let mut assigned = false;
     for meta in groups.into_iter().flatten() {
         let Some(value) = key_meta(meta)? else {
             continue;
         };
+        if assigned {
+            return Err(Error::new_spanned(
+                name,
+                "duplicate state `key` argument",
+            ));
+        }
+        assigned = true;
         key = value;
     }
     Ok(key)
@@ -584,5 +613,57 @@ mod tests {
             error.to_string(),
             "State requires a struct with named fields"
         );
+    }
+
+    #[test]
+    fn test_expand_accepts_launcher_provider_kind() {
+        let tokens = expand(
+            quote!(kind = "launcher_provider", id = "lp"),
+            quote!(
+                fn update(
+                    _ctx: &::noctalia_rs::Context,
+                ) -> ::noctalia_rs::Result<Vec<::noctalia_rs::Op>>
+                {
+                    Ok(Vec::new())
+                }
+            ),
+        )
+        .expect("launcher_provider kind");
+        let text = tokens.to_string();
+        assert!(text.contains("LauncherProvider"), "{text}");
+    }
+
+    #[test]
+    fn test_expand_rejects_duplicate_kind_argument() {
+        let error = expand(
+            quote!(kind = "service", kind = "widget", id = "x"),
+            quote!(
+                fn update() {}
+            ),
+        )
+        .expect_err("duplicate kind");
+        assert!(error.to_string().contains("duplicate"), "{error}");
+    }
+
+    #[test]
+    fn state_derive_strips_raw_identifier_prefix_from_keys() {
+        let tokens = expand_state(quote! {
+            struct AppState { r#type: i64 }
+        })
+        .expect("valid state")
+        .to_string();
+        assert!(tokens.contains("\"type\""), "{tokens}");
+        assert!(!tokens.contains("\"r#type\""), "{tokens}");
+    }
+
+    #[test]
+    fn state_derive_rejects_duplicate_keys() {
+        let error = expand_state(quote! {
+            #[state(key = "first.key")]
+            #[state(key = "second.key")]
+            struct AppState { enabled: bool }
+        })
+        .expect_err("duplicate state key");
+        assert!(error.to_string().contains("duplicate state"), "{error}");
     }
 }

@@ -29,7 +29,7 @@ fn is_mut_ops_vec(ty: &Type) -> bool {
 
 /// A place whose lowering emits no statements and whose index keys are also
 /// statement-free. Nothing after it can change what it reads.
-fn statement_free_place(expr: &Expr) -> bool {
+pub(super) fn statement_free_place(expr: &Expr) -> bool {
     match strip_reference(expr) {
         Expr::Path(_) | Expr::Lit(_) => true,
         Expr::Field(field) => statement_free_place(&field.base),

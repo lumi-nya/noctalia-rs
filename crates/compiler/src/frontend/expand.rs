@@ -600,9 +600,12 @@ fn template_binding_collision(
     captures: &Captures,
 ) -> Option<String> {
     let mut bound = Vec::new();
-    collect_bindings(template, &mut bound);
-    for ident in bound {
-        for values in captures.values() {
+    collect_bindings(template, &mut bound, captures, false);
+    for (ident, source_meta) in bound {
+        for (meta_name, values) in captures {
+            if source_meta.as_deref() == Some(meta_name.as_str()) {
+                continue;
+            }
             for value in values {
                 if token_stream_has_ident(&value.tokens, &ident) {
                     return Some(ident);
@@ -613,27 +616,71 @@ fn template_binding_collision(
     None
 }
 
-fn collect_bindings(template: &[PatternToken], bound: &mut Vec<String>) {
-    let mut previous_was_let = false;
-    for token in template {
+fn collect_bindings(
+    template: &[PatternToken],
+    bound: &mut Vec<(String, Option<String>)>,
+    captures: &Captures,
+    after_let: bool,
+) {
+    let mut previous_was_let = after_let;
+    for (index, token) in template.iter().enumerate() {
         match token {
             PatternToken::Nested { tokens, .. } => {
-                collect_bindings(tokens, bound);
-                previous_was_let = false;
+                collect_bindings(tokens, bound, captures, previous_was_let);
             }
             PatternToken::Repeat { pattern, .. } => {
-                collect_bindings(pattern, bound);
-                previous_was_let = false;
+                collect_bindings(pattern, bound, captures, previous_was_let);
             }
             PatternToken::Token(TokenTree::Ident(ident)) => {
-                if previous_was_let && !bound.contains(&ident.to_string()) {
-                    bound.push(ident.to_string());
+                let name = ident.to_string();
+                let next_is_group = matches!(
+                    template.get(index + 1),
+                    Some(PatternToken::Nested { .. })
+                );
+                if previous_was_let
+                    && !next_is_group
+                    && !bound.iter().any(|(bound, _)| bound == &name)
+                {
+                    bound.push((name.clone(), None));
                 }
-                previous_was_let = ident == "let" || ident == "mut";
+                previous_was_let =
+                    previous_was_let || name == "let" || name == "mut";
             }
-            PatternToken::Token(TokenTree::Punct(_)) => {}
-            PatternToken::Token(_) => previous_was_let = false,
-            PatternToken::Meta { .. } => previous_was_let = false,
+            PatternToken::Token(TokenTree::Punct(punct)) => {
+                if punct.as_char() == '=' || punct.as_char() == ';' {
+                    previous_was_let = false;
+                }
+            }
+            PatternToken::Token(_) => {}
+            PatternToken::Meta { name, .. } => {
+                if previous_was_let && let Some(values) = captures.get(name) {
+                    for value in values {
+                        collect_stream_idents(&value.tokens, bound, Some(name));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn collect_stream_idents(
+    stream: &TokenStream,
+    bound: &mut Vec<(String, Option<String>)>,
+    source_meta: Option<&str>,
+) {
+    for token in stream.clone() {
+        match token {
+            TokenTree::Ident(ident) => {
+                let name = ident.to_string();
+                let entry = (name, source_meta.map(str::to_owned));
+                if !bound.contains(&entry) {
+                    bound.push(entry);
+                }
+            }
+            TokenTree::Group(group) => {
+                collect_stream_idents(&group.stream(), bound, source_meta);
+            }
+            _ => {}
         }
     }
 }

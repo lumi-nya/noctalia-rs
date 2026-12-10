@@ -556,11 +556,12 @@ impl<'a> Emitter<'a> {
             Expr::ForLoop(item) => self.for_stmt(item),
             Expr::While(item) => {
                 let staged = self.staged();
+                let before = self.out.len();
                 let condition = match strip_reference(&item.cond) {
                     Expr::Let(condition) => self.let_condition(condition)?,
                     other => self.expr(other)?.0,
                 };
-                if self.staged() != staged {
+                if self.staged() != staged || self.out.len() != before {
                     return Err(Error::at(
                         item.cond.span(),
                         "a helper call in a loop condition would be evaluated once for the whole loop; bind its arguments to locals before the loop",
@@ -2331,6 +2332,17 @@ impl<'a> Emitter<'a> {
         if position == 0 { Ty::STR } else { Ty::VALUE }
     }
 
+    fn target_has_index(expr: &Expr) -> bool {
+        match strip_reference(expr) {
+            Expr::Index(_) => true,
+            Expr::Field(field) => Self::target_has_index(&field.base),
+            Expr::Unary(unary) if matches!(unary.op, UnOp::Deref(_)) => {
+                Self::target_has_index(&unary.expr)
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn assign(
         &mut self,
         left: &Expr,
@@ -2368,9 +2380,47 @@ impl<'a> Emitter<'a> {
             return Ok(());
         }
         let mut is_local = false;
-        let target =
-            self.assign_target(strip_reference(left), &mut is_local)?;
-        let (text, ty) = self.expr(right)?;
+        // Rust evaluates the right side before the place components of a
+        // plain assignment, so lower it first and let index expressions in
+        // the target observe its effects. Compound assignment keeps the
+        // place first.
+        let (target, rhs) = if op == "=" {
+            let (mut text, ty) = self.expr(right)?;
+            // The target components run next and may mutate what the
+            // right side read, so a place target needs the value staged.
+            let rereads = match strip_reference(right) {
+                Expr::Path(_) | Expr::Field(_) | Expr::Index(_) => true,
+                Expr::Unary(unary) => matches!(unary.op, UnOp::Deref(_)),
+                _ => text.contains('('),
+            };
+            if !text.is_empty()
+                && ty.base != Base::Void
+                && rereads
+                && Self::target_has_index(left)
+            {
+                let staged = self.temp();
+                self.line(&format!("local {staged} = {text}"));
+                if let Some(shape) = self.tuple_expr_shapes.get(&text).cloned()
+                {
+                    self.tuple_expr_shapes.insert(staged.clone(), shape);
+                }
+                if let Some(types) = self.tuple_types.get(&text).cloned() {
+                    self.tuple_types.insert(staged.clone(), types);
+                }
+                if let Some(origin) = self.tuple_expr_text.get(&text).cloned() {
+                    self.tuple_expr_text.insert(staged.clone(), origin);
+                }
+                text = staged;
+            }
+            let target =
+                self.assign_target(strip_reference(left), &mut is_local)?;
+            (target, (text, ty))
+        } else {
+            let target =
+                self.assign_target(strip_reference(left), &mut is_local)?;
+            (target, self.expr(right)?)
+        };
+        let (text, ty) = rhs;
         if text.is_empty() || ty.base == Base::Void {
             if !text.is_empty() {
                 self.line(&text);
@@ -2723,7 +2773,26 @@ impl<'a> Emitter<'a> {
                 let inner = strip_reference(&unary.expr);
                 match self.guard_place(inner) {
                     Some(place) => self.assign_target(place, is_local),
-                    None => self.assign_target(inner, is_local),
+                    None => {
+                        // Inlined `&mut` parameters write through a copy
+                        // that is written back after the call. A plain
+                        // local reference has no writeback, so assigning
+                        // through it would silently write the local copy.
+                        let is_mut_param =
+                            path_ident(inner).is_some_and(|name| {
+                                self.inline_mut_params
+                                    .iter()
+                                    .any(|frame| frame.contains(&name))
+                            });
+                        if is_mut_param || !matches!(inner, Expr::Path(_)) {
+                            self.assign_target(inner, is_local)
+                        } else {
+                            Err(Error::at(
+                                expr.span(),
+                                "assignment through a dereference that is not rooted at a proven static or an inlined `&mut` parameter is unsupported",
+                            ))
+                        }
+                    }
                 }
             }
             _ => Err(Error::at(

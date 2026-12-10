@@ -267,7 +267,7 @@ impl<'a> Emitter<'a> {
             }
             Expr::Closure(item) => self.closure(item),
             Expr::Match(item) => {
-                if self.helper_result || self.helper_pair || self.value_helper {
+                {
                     let mut escape = Escape::default();
                     escape.match_value(item);
                     if let Some(span) = escape.span {
@@ -571,6 +571,29 @@ impl<'a> Emitter<'a> {
         let Some((last, rest)) = block.stmts.split_last() else {
             return Ok(("nil".to_owned(), Ty::VALUE));
         };
+        if rest.is_empty() {
+            return match last {
+                Stmt::Expr(expr, _) => self.expr(expr),
+                _ => Ok(("nil".to_owned(), Ty::VALUE)),
+            };
+        }
+        // Statements in a value block must not leak locals into the
+        // enclosing Luau block when they shadow an outer binding. A block
+        // that binds only fresh names (monomorphization staging) keeps the
+        // direct lowering.
+        let mut names = Vec::new();
+        for stmt in rest {
+            if let Stmt::Local(local) = stmt {
+                pattern_binding_names(&local.pat, &mut names);
+            }
+        }
+        let shadows = names.iter().any(|name| {
+            self.lookup(name).is_some()
+                || self.kw_scopes.iter().any(|scope| scope.contains_key(name))
+        });
+        if shadows {
+            return self.block_value(block);
+        }
         for stmt in rest {
             self.stmt(stmt)?;
         }
@@ -755,6 +778,16 @@ impl<'a> Emitter<'a> {
         }
         if let Some(types) = tuple_types {
             self.tuple_types.insert(value.clone(), types);
+        }
+        if let Some(Stmt::Expr(tail, _)) = block.stmts.last() {
+            let start = tail.span().start();
+            let key = (self.module.clone(), start.line, start.column);
+            if let Some(id) = self.typed_action_id(tail) {
+                self.block_action_ids.insert(key.clone(), id);
+            }
+            if let Some(id) = self.typed_callback_id(tail) {
+                self.block_callback_ids.insert(key, id);
+            }
         }
         self.pop_scope();
         self.indent = self.indent.saturating_sub(1);
@@ -1171,6 +1204,36 @@ impl<'a> Emitter<'a> {
         };
         let (right, right_ty) = match right_variant {
             Some(label) => (quote(label), Ty::STR),
+            None if matches!(binary.op, BinOp::And(_) | BinOp::Or(_)) => {
+                // A right side that emits statements must run only when
+                // the left side does not decide the result. Capture its
+                // lines and replay them under the condition.
+                let saved_out = std::mem::take(&mut self.out);
+                let saved_indent = self.indent;
+                self.indent = 0;
+                let result = self.expr(&binary.right);
+                let lines = std::mem::replace(&mut self.out, saved_out);
+                self.indent = saved_indent;
+                let (right, right_ty) = result?;
+                if lines.trim().is_empty() {
+                    (right, right_ty)
+                } else {
+                    let temp = self.temp();
+                    let negated = matches!(binary.op, BinOp::Or(_));
+                    self.line(&format!("local {temp} = ({left})"));
+                    if negated {
+                        self.line(&format!("if not {temp} then"));
+                    } else {
+                        self.line(&format!("if {temp} then"));
+                    }
+                    self.indent = self.indent.saturating_add(1);
+                    self.out.push_str(&lines);
+                    self.line(&format!("{temp} = ({right})"));
+                    self.indent = self.indent.saturating_sub(1);
+                    self.line("end");
+                    return Ok((temp, Ty::BOOL));
+                }
+            }
             None => self.expr(&binary.right)?,
         };
         if let Some(operator) = compare_operator(&binary.op) {
@@ -1199,7 +1262,8 @@ impl<'a> Emitter<'a> {
                 numeric(&left_ty, &right_ty),
             )),
             BinOp::Div(_) if integer => {
-                Ok((format!("(math.modf({left} / {right}))"), Ty::INT))
+                self.uses_irem = true;
+                Ok((format!("idiv({left}, {right})"), Ty::INT))
             }
             BinOp::Div(_) => Ok((
                 format!("({left} / {right})"),

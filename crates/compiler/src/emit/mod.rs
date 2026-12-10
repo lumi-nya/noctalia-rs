@@ -147,6 +147,11 @@ impl<'a> Emitter<'a> {
             uses_native_context: false,
             deferred: 0,
             staged_args: 0,
+            allocated_temps: BTreeSet::new(),
+            inline_mut_params: Vec::new(),
+            block_action_ids: HashMap::new(),
+            block_callback_ids: HashMap::new(),
+            iter_guards: Vec::new(),
             strict,
             values: HashMap::new(),
             actions: BTreeSet::new(),
@@ -350,6 +355,34 @@ impl<'a> Emitter<'a> {
             .rev()
             .find_map(|scope| scope.get(name).copied())
     }
+    /// Names the generated scaffolding and prelude own. A user binding with one
+    /// of these names would shadow the generated local or function, so
+    /// `bind_name` renames it like a keyword.
+    const RESERVED_NAMES: &[&str] = &[
+        "ENTRY",
+        "STATE_KEY",
+        "ROOTS",
+        "CONFIG",
+        "CONFIG_KEYS",
+        "LANGUAGES",
+        "TRANSLATIONS",
+        "entry",
+        "payload",
+        "event",
+        "source",
+        "plugin_state",
+        "irem",
+        "idiv",
+        "unwrap",
+        "bool_or",
+        "replace_all",
+        "deep_clone",
+        "host_call",
+        "host_query",
+        "resolve_root",
+        "join",
+    ];
+
     pub(super) fn bind_name(&mut self, name: &str) -> String {
         let reserved = self
             .kw_scopes
@@ -358,7 +391,10 @@ impl<'a> Emitter<'a> {
             .collect::<std::collections::BTreeSet<_>>();
         let mut suffix = 1;
         if !is_luau_keyword(name) {
-            if !reserved.contains(name) {
+            if !reserved.contains(name)
+                && !self.allocated_temps.contains(name)
+                && !Self::RESERVED_NAMES.contains(&name)
+            {
                 return name.to_owned();
             }
             let mut candidate = format!("{name}_{suffix}");
@@ -460,6 +496,7 @@ impl<'a> Emitter<'a> {
             self.temp = self.temp.saturating_add(1);
             let candidate = format!("__t{}", self.temp);
             if !self.declared(&candidate) {
+                self.allocated_temps.insert(candidate.clone());
                 return candidate;
             }
         }
@@ -468,6 +505,7 @@ impl<'a> Emitter<'a> {
     /// Whether a source binding already owns this name in an open scope.
     fn declared(&self, name: &str) -> bool {
         self.scopes.iter().any(|scope| scope.contains_key(name))
+            || self.allocated_temps.contains(name)
             || self
                 .kw_scopes
                 .iter()
@@ -676,6 +714,11 @@ pub(crate) struct Emitter<'a> {
     uses_native_context: bool,
     deferred: usize,
     staged_args: usize,
+    allocated_temps: BTreeSet<String>,
+    inline_mut_params: Vec<BTreeSet<String>>,
+    block_action_ids: HashMap<(String, usize, usize), String>,
+    block_callback_ids: HashMap<(String, usize, usize), String>,
+    iter_guards: Vec<String>,
     strict: Option<StrictOptions<'a>>,
     values: HashMap<String, String>,
     actions: BTreeSet<String>,

@@ -523,6 +523,11 @@ impl<'a> Emitter<'a> {
         }
         match expr {
             Expr::Path(path) => {
+                let start = path.span().start();
+                let key = (self.module.clone(), start.line, start.column);
+                if let Some(id) = self.block_callback_ids.get(&key) {
+                    return Some(id.clone());
+                }
                 let name = path.path.get_ident()?.to_string();
                 self.callback_ids
                     .iter()
@@ -530,6 +535,13 @@ impl<'a> Emitter<'a> {
                     .find_map(|scope| scope.get(&name).cloned())
             }
             Expr::Block(block) => {
+                if let Some(Stmt::Expr(tail, _)) = block.block.stmts.last() {
+                    let start = tail.span().start();
+                    let key = (self.module.clone(), start.line, start.column);
+                    if let Some(id) = self.block_callback_ids.get(&key) {
+                        return Some(id.clone());
+                    }
+                }
                 block
                     .block
                     .stmts
@@ -588,6 +600,11 @@ impl<'a> Emitter<'a> {
         }
         match expr {
             Expr::Path(path) => {
+                let start = path.span().start();
+                let key = (self.module.clone(), start.line, start.column);
+                if let Some(id) = self.block_action_ids.get(&key) {
+                    return Some(id.clone());
+                }
                 let name = path.path.get_ident()?.to_string();
                 self.action_ids
                     .iter()
@@ -595,6 +612,13 @@ impl<'a> Emitter<'a> {
                     .find_map(|scope| scope.get(&name).cloned())
             }
             Expr::Block(block) => {
+                if let Some(Stmt::Expr(tail, _)) = block.block.stmts.last() {
+                    let start = tail.span().start();
+                    let key = (self.module.clone(), start.line, start.column);
+                    if let Some(id) = self.block_action_ids.get(&key) {
+                        return Some(id.clone());
+                    }
+                }
                 block
                     .block
                     .stmts

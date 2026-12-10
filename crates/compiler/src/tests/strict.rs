@@ -1776,7 +1776,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     assert!(
         compiled
             .source
-            .contains("local value = __noctalia_helper_serde_json"),
+            .contains("local value = __noctalia_helper_serde__json"),
         "{}",
         compiled.source
     );

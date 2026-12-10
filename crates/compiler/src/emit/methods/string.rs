@@ -13,6 +13,27 @@ fn literal_pattern(expr: &Expr) -> Option<String> {
     }
 }
 
+/// Rust `split("")` yields an empty first part, one part per character,
+/// and an empty last part. Luau `string.split(s, "")` drops the empties.
+pub(super) fn empty_split(receiver: &str) -> String {
+    format!(
+        "(function() local __s = {receiver}; local __out = {{ \"\" }}; for __pos, __code in utf8.codes(__s) do __out[#__out + 1] = utf8.char(__code) end; __out[#__out + 1] = \"\"; return __out end)()"
+    )
+}
+
+/// Rust `bytes()` yields byte numbers, not one-character strings.
+pub(super) fn byte_table(receiver: &str) -> String {
+    format!(
+        "(function() local __s = {receiver}; local __out = {{}}; for __i = 1, #__s do __out[__i] = string.byte(__s, __i) end; return __out end)()"
+    )
+}
+
+/// Rust `chars()` yields one string per Unicode scalar, not per byte.
+pub(super) fn char_table(receiver: &str) -> String {
+    format!(
+        "(function() local __s = {receiver}; local __out = {{}}; for __pos, __code in utf8.codes(__s) do __out[#__out + 1] = utf8.char(__code) end; return __out end)()"
+    )
+}
 impl<'a> Emitter<'a> {
     pub(super) fn string_method(
         &mut self,
@@ -60,7 +81,7 @@ impl<'a> Emitter<'a> {
                 }
                 Ok((
                     format!(
-                        "(function() local __s = {receiver}; local __i = string.find(__s, {needle}, 1, true); local __last; while __i do __last = __i - 1; __i = string.find(__s, {needle}, __i + 1, true) end; return __last end)()"
+                        "(function() local __s = {receiver}; local __p = {needle}; local __i = string.find(__s, __p, 1, true); local __last; while __i do __last = __i - 1; __i = string.find(__s, __p, __i + 1, true) end; return __last end)()"
                     ),
                     Ty::OPT_INT,
                 ))
@@ -117,9 +138,11 @@ impl<'a> Emitter<'a> {
                 let suffix = self.expr(arg(args, 0, call)?)?.0;
                 let value = self.temp();
                 self.line(&format!("local {value} = {receiver}"));
+                let suffix_local = self.temp();
+                self.line(&format!("local {suffix_local} = {suffix}"));
                 Ok((
                     format!(
-                        "(string.sub({value}, -#{suffix}) == {suffix} and string.sub({value}, 1, #{value} - #{suffix}) or nil)"
+                        "(string.sub({value}, -#{suffix_local}) == {suffix_local} and string.sub({value}, 1, #{value} - #{suffix_local}) or nil)"
                     ),
                     Ty::OPT_STR,
                 ))
@@ -159,9 +182,11 @@ impl<'a> Emitter<'a> {
                 let prefix = self.expr(arg(args, 0, call)?)?.0;
                 let value = self.temp();
                 self.line(&format!("local {value} = {receiver}"));
+                let prefix_local = self.temp();
+                self.line(&format!("local {prefix_local} = {prefix}"));
                 Ok((
                     format!(
-                        "(string.sub({value}, 1, #{prefix}) == {prefix} and string.sub({value}, #{prefix} + 1) or nil)"
+                        "(string.sub({value}, 1, #{prefix_local}) == {prefix_local} and string.sub({value}, #{prefix_local} + 1) or nil)"
                     ),
                     Ty::OPT_STR,
                 ))
@@ -191,17 +216,27 @@ impl<'a> Emitter<'a> {
             }
             "starts_with" => {
                 let prefix = self.expr(arg(args, 0, call)?)?.0;
+                let value = self.temp();
+                self.line(&format!("local {value} = {receiver}"));
+                let prefix_local = self.temp();
+                self.line(&format!("local {prefix_local} = {prefix}"));
                 Ok((
                     format!(
-                        "(string.sub({receiver}, 1, #{prefix}) == {prefix})"
+                        "(string.sub({value}, 1, #{prefix_local}) == {prefix_local})"
                     ),
                     Ty::BOOL,
                 ))
             }
             "ends_with" => {
                 let suffix = self.expr(arg(args, 0, call)?)?.0;
+                let value = self.temp();
+                self.line(&format!("local {value} = {receiver}"));
+                let suffix_local = self.temp();
+                self.line(&format!("local {suffix_local} = {suffix}"));
                 Ok((
-                    format!("(string.sub({receiver}, -#{suffix}) == {suffix})"),
+                    format!(
+                        "(string.sub({value}, -#{suffix_local}) == {suffix_local})"
+                    ),
                     Ty::BOOL,
                 ))
             }
@@ -212,6 +247,9 @@ impl<'a> Emitter<'a> {
                 Ok((format!("replace_all({receiver}, {from}, {to})"), Ty::STR))
             }
             "split" => {
+                if literal_pattern(arg(args, 0, call)?).as_deref() == Some("") {
+                    return Ok(Some((empty_split(receiver), Ty::LIST)));
+                }
                 let delimiter = self.expr(arg(args, 0, call)?)?.0;
                 Ok((
                     format!(
@@ -223,9 +261,8 @@ impl<'a> Emitter<'a> {
             "split_whitespace" => {
                 Ok((self.whitespace_split(receiver), Ty::LIST))
             }
-            "bytes" | "chars" => {
-                Ok((format!("string.split({receiver}, \"\")"), Ty::LIST))
-            }
+            "bytes" => Ok((byte_table(receiver), Ty::LIST)),
+            "chars" => Ok((char_table(receiver), Ty::LIST)),
             "lines" => Ok((self.split_lines(receiver), Ty::LIST)),
             "trim" => Ok((format!("string.trim({receiver})"), Ty::STR)),
             "to_lowercase" => {
@@ -249,7 +286,24 @@ impl<'a> Emitter<'a> {
                 ))
             }
             "to_uppercase" => {
-                Ok((format!("string.upper({receiver})"), Ty::STR))
+                if let Some(literal) = literal_string(&call.receiver)
+                    && !literal.is_ascii()
+                {
+                    return Err(Error::at(
+                        call.method.span(),
+                        "to_uppercase() has no Luau equivalent for non-ASCII text",
+                    ));
+                }
+                let start = call.method.span().start();
+                Ok((
+                    format!(
+                        "(function() local __s = {receiver}; for __i = 1, #__s do if string.byte(__s, __i) >= 128 then error(\"{}:{}:{}: to_uppercase() has no Luau equivalent for non-ASCII text\") end end; return string.upper(__s) end)()",
+                        self.module,
+                        start.line,
+                        start.column + 1,
+                    ),
+                    Ty::STR,
+                ))
             }
             "contains" => {
                 let (needle, _) = self.expr(arg(args, 0, call)?)?;

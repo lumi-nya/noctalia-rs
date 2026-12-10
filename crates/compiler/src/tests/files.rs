@@ -120,7 +120,7 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 "#,
     );
     assert!(
-        source.contains("(string.sub(text, 1, #\"/a/b\") == \"/a/b\")"),
+        source.contains("(string.sub(__t") && source.contains("== __t"),
         "{source}"
     );
 }

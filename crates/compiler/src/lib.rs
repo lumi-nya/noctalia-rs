@@ -557,9 +557,16 @@ fn compile_once(
     if uses_irem {
         out.push_str(concat!(
             "local function irem(a, b)\n",
+            "  if b == 0 then error(\"attempt to calculate the remainder with a divisor of zero\") end\n",
             "  local r = a % b\n",
-            "  if r ~= 0 and (a < 0) ~= (b < 0) then r = r + b end\n",
+            "  if r ~= 0 and (a < 0) ~= (b < 0) then r = r - b end\n",
             "  return r\n",
+            "end\n",
+        ));
+        out.push_str(concat!(
+            "local function idiv(a, b)\n",
+            "  if b == 0 then error(\"attempt to divide by zero\") end\n",
+            "  return (math.modf(a / b))\n",
             "end\n",
         ));
     }
@@ -1177,8 +1184,10 @@ fn descriptor(
 pub(crate) fn sanitize(value: &str) -> String {
     let mut out = String::new();
     for character in value.chars() {
-        if character.is_ascii_alphanumeric() || character == '_' {
+        if character.is_ascii_alphanumeric() {
             out.push(character);
+        } else if character == '_' {
+            out.push_str("__");
         } else {
             out.push('_');
         }
@@ -1312,9 +1321,9 @@ pub(crate) fn quote(value: &str) -> String {
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
             other if other.is_control() => {
-                let mut buffer = [0u8; 4];
-                for byte in other.encode_utf8(&mut buffer).as_bytes() {
-                    let _ = write!(out, "\\{:03}", byte);
+                let mut bytes = [0_u8; 4];
+                for byte in other.encode_utf8(&mut bytes).as_bytes() {
+                    let _ = write!(out, "\\{byte:03}");
                 }
             }
             other => out.push(other),

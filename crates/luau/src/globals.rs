@@ -406,9 +406,11 @@ fn integer_arg(lua: &Lua, args: &[LuaValue], index: usize) -> mlua::Integer {
 }
 
 fn integer_value(value: i64) -> LuaValue {
-    LuaValue::Integer(
-        mlua::Integer::try_from(value).unwrap_or(mlua::Integer::MAX),
-    )
+    // The mlua integer in this build is i32, and epoch milliseconds do
+    // not fit. Fall back to a number, which holds them exactly below 2^53,
+    // instead of saturating to the i32 maximum.
+    mlua::Integer::try_from(value)
+        .map_or_else(|_| LuaValue::Number(value as f64), LuaValue::Integer)
 }
 
 fn bool_arg(args: &[LuaValue], index: usize, default: bool) -> bool {
