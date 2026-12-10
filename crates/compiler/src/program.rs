@@ -43,11 +43,14 @@ pub(crate) struct StateDef {
     pub fields: Vec<StateFieldDef>,
     pub error: Option<(Span, String)>,
 }
+/// Enum variants as `(name, tuple field count)`. Zero means a unit or
+/// struct variant, which never appears in call position.
+type EnumVariants = Vec<(String, usize)>;
 
 struct Unit {
     functions: HashMap<String, ItemFn>,
     statics: HashMap<String, ItemStatic>,
-    enums: HashMap<String, Vec<String>>,
+    enums: HashMap<String, EnumVariants>,
     newtypes: BTreeSet<String>,
     unit_structs: BTreeSet<String>,
     tuple_structs: HashMap<String, usize>,
@@ -639,7 +642,15 @@ fn collect(
                 let variants = item_enum
                     .variants
                     .iter()
-                    .map(|variant| variant.ident.to_string())
+                    .map(|variant| {
+                        let arity = match &variant.fields {
+                            syn::Fields::Unnamed(fields) => {
+                                fields.unnamed.len()
+                            }
+                            _ => 0,
+                        };
+                        (variant.ident.to_string(), arity)
+                    })
                     .collect();
                 unit.enums.insert(item_enum.ident.to_string(), variants);
             }
@@ -1253,7 +1264,7 @@ impl Program {
         for (name, variants) in &unit.enums {
             if segments.iter().any(|part| part == name)
                 && let Some(variant) = segments.last()
-                && variants.contains(variant)
+                && variants.iter().any(|(name, _)| name == variant)
             {
                 return Some(variant.clone());
             }
@@ -1262,12 +1273,55 @@ impl Program {
             for (name, variants) in &unit.enums {
                 if segments.iter().any(|part| part == name)
                     && let Some(variant) = segments.last()
-                    && variants.contains(variant)
+                    && variants.iter().any(|(name, _)| name == variant)
                 {
                     return Some(variant.clone());
                 }
             }
         }
         None
+    }
+
+    /// The tuple variant a qualified constructor path names, with its field
+    /// count. The enum segment (`Target` in `Target::Path`) must match. A hit
+    /// in the caller's own unit wins. Across units the hit must be unique, so
+    /// an ambiguous path stays rejected.
+    pub(crate) fn tuple_variant(
+        &self,
+        module: &str,
+        segments: &[String],
+    ) -> Option<(String, usize)> {
+        if segments.len() < 2 {
+            return None;
+        }
+        let enum_name = &segments[segments.len() - 2];
+        let variant = segments.last()?;
+        let lookup = |unit: &Unit| {
+            unit.enums.get(enum_name).and_then(|variants| {
+                variants
+                    .iter()
+                    .find(|(name, arity)| name == variant && *arity > 0)
+                    .map(|(name, arity)| (name.clone(), *arity))
+            })
+        };
+        if let Some(unit) = self.units.get(module)
+            && let Some(hit) = lookup(unit)
+        {
+            return Some(hit);
+        }
+        let mut hits = Vec::new();
+        for unit in self.units.values() {
+            if let Some(hit) = lookup(unit) {
+                hits.push(hit);
+            }
+        }
+        match hits.as_slice() {
+            [] => None,
+            [hit] => Some(hit.clone()),
+            _ if hits.iter().all(|hit| hit == &hits[0]) => {
+                Some(hits[0].clone())
+            }
+            _ => None,
+        }
     }
 }

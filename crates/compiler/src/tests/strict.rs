@@ -2926,3 +2926,71 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     assert!(!parsed.opaque, "generated script did not parse:\n{output}");
     assert!(output.contains("noctalia.log"), "{output}");
 }
+
+#[test]
+fn strict_qualified_tuple_variant_constructors_lower() {
+    let handler = r#"
+use std::path::PathBuf;
+
+enum Target {
+    None,
+    Path(PathBuf),
+    NotAbsolute(String),
+}
+
+fn resolve(raw: &str) -> Target {
+    if raw.is_empty() {
+        Target::None
+    } else if raw.starts_with('/') {
+        Target::Path(PathBuf::from(raw))
+    } else {
+        Target::NotAbsolute(raw.to_owned())
+    }
+}
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let label = match resolve("/tmp/note.md") {
+        Target::Path(path) => format!("path:{path}"),
+        Target::NotAbsolute(value) => format!("relative:{value}"),
+        Target::None => "none".to_owned(),
+    };
+    Ok(vec![Op::log(label)])
+}
+"#;
+    let output = compile_strict_assets(handler, &[])
+        .expect("tuple variant constructors");
+    let parsed = crate::luau_ast::parse_script(&output, "generated.luau");
+    assert!(!parsed.opaque, "generated script did not parse:\n{output}");
+    assert!(output.contains("{ \"Path\","), "{output}");
+    assert!(output.contains("\"Path\""), "{output}");
+}
+
+#[test]
+fn strict_unknown_enum_variant_constructor_stays_rejected() {
+    let handler = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let value = Nope::Path("x".to_owned());
+    Ok(vec![Op::log(format!("{value}"))])
+}
+"#;
+    let error = compile_strict_assets(handler, &[])
+        .expect_err("unknown enum constructor");
+    assert!(error.contains("Path"), "{error}");
+}
+
+#[test]
+fn strict_tuple_variant_constructor_arity_mismatch_stays_rejected() {
+    let handler = r#"
+enum Target {
+    Path(String, String),
+}
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let value = Target::Path("x".to_owned());
+    Ok(vec![Op::log(format!("{value}"))])
+}
+"#;
+    let error =
+        compile_strict_assets(handler, &[]).expect_err("arity mismatch");
+    assert!(error.contains("Path"), "{error}");
+}

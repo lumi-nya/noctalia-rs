@@ -381,6 +381,43 @@ mod tests {
         }
     }
     #[test]
+    fn typed_frontend_lowers_var_os_to_getenv() {
+        let cases = [
+            ("use std::env::var_os;\n", "var_os(\"HOME\")"),
+            ("use std::env::var_os as get_env;\n", "get_env(\"HOME\")"),
+            ("use std::env;\n", "env::var_os(\"HOME\")"),
+            ("", "std::env::var_os(\"HOME\")"),
+        ];
+        for (import, call) in cases {
+            let text = source(&format!(
+                "{import}fn handler(_ctx: &Context) -> Result<Vec<Op>> {{ let present = {call}.is_some(); let home = {call}.unwrap_or_default(); Ok(vec![Op::log(format!(\"{{present}}:{{home}}\"))]) }}"
+            ));
+            let strict = StrictOptions {
+                config: "local CONFIG = {}\n",
+                translations: "local LANGUAGES = {}\nlocal TRANSLATIONS = {}\n",
+                assets: &[],
+            };
+            let mut opts = options("handler");
+            opts.strict = Some(strict);
+            let compiled = compile_typed(&text, &opts).expect("strict compile");
+            assert!(
+                compiled.source.contains("noctalia.getenv(\"HOME\")"),
+                "{call}: {}",
+                compiled.source
+            );
+        }
+    }
+
+    #[test]
+    fn typed_frontend_rejects_unimported_var_os() {
+        let text = source(
+            "fn handler(_ctx: &Context) -> Result<Vec<Op>> { let present = var_os(\"HOME\").is_some(); Ok(vec![Op::log(format!(\"{present}\"))]) }",
+        );
+        let error = compile_typed(&text, &options("handler"))
+            .expect_err("unimported var_os");
+        assert!(error.message.contains("var_os"), "{error:?}");
+    }
+    #[test]
     fn typed_frontend_resolves_io_error_other_paths() {
         for (imports, call, ret) in [
             (

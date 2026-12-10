@@ -358,6 +358,16 @@ impl<'a> Emitter<'a> {
                     "`std::env::args_os` yields OsString values with no Luau equivalent; use `std::env::args`",
                 ));
             }
+            if name == "var_os" && !self.resolves_crate_function(call) {
+                if args.len() != 1 {
+                    return Err(Error::at(
+                        call.span(),
+                        "`std::env::var_os` takes one argument",
+                    ));
+                }
+                let key = self.expr(arg(&args, 0, call)?)?.0;
+                return Ok((format!("noctalia.getenv({key})"), Ty::OPT_PATH));
+            }
             if name.ends_with("Number::from_f64") && args.len() == 1 {
                 let value = self.expr(arg(&args, 0, call)?)?.0;
                 return Ok((
@@ -485,6 +495,21 @@ impl<'a> Emitter<'a> {
                 }
                 let value = self.expr(argument)?.0;
                 return Ok((format!("{{ {builder} = {value} }}"), Ty::VALUE));
+            }
+            let variant_segments = match &*call.func {
+                Expr::Path(path) => path_segments(&path.path),
+                _ => None,
+            };
+            if let Some(segments) = variant_segments
+                && let Some((variant, arity)) =
+                    self.program.tuple_variant(&self.module, &segments)
+                && arity == args.len()
+            {
+                let mut values = vec![quote(&variant)];
+                for argument in &args {
+                    values.push(self.expr(argument)?.0);
+                }
+                return Ok((format!("{{ {} }}", values.join(", ")), Ty::VALUE));
             }
             if let Some(value) = self.std_constructor(call, &args)? {
                 return Ok(value);

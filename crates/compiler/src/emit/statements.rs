@@ -1741,18 +1741,28 @@ impl<'a> Emitter<'a> {
                     .last()
                     .map(|segment| segment.ident.to_string())
                     .unwrap_or_default();
+                let segments = path
+                    .path
+                    .segments
+                    .iter()
+                    .map(|segment| segment.ident.to_string())
+                    .collect::<Vec<_>>();
+                if segments.len() >= 2
+                    && matches!(name.as_str(), "None" | "Some")
+                    && let Some(variant) =
+                        self.program.enum_variant(&self.module, &segments)
+                {
+                    return Ok((
+                        format!("({value} == {})", quote(&variant)),
+                        Vec::new(),
+                    ));
+                }
                 match name.as_str() {
                     "None" | "Null" => {
                         Ok((format!("({value} == nil)"), Vec::new()))
                     }
                     "Some" => Ok((format!("({value} ~= nil)"), Vec::new())),
                     _ => {
-                        let segments = path
-                            .path
-                            .segments
-                            .iter()
-                            .map(|segment| segment.ident.to_string())
-                            .collect::<Vec<_>>();
                         if let Some(variant) =
                             self.program.enum_variant(&self.module, &segments)
                         {
@@ -1822,50 +1832,80 @@ impl<'a> Emitter<'a> {
                     .unwrap_or_default();
                 let mut conditions = Vec::new();
                 let mut bindings = Vec::new();
-                match name.as_str() {
-                    "Some" => conditions.push(format!("({value} ~= nil)")),
-                    "Null" | "None" => {
-                        conditions.push(format!("({value} == nil)"))
-                    }
-                    "Bool" | "String" | "Number" | "Object" | "Array" => {
-                        let lua_type = match name.as_str() {
-                            "Bool" => "boolean",
-                            "String" => "string",
-                            "Number" => "number",
-                            _ => "table",
-                        };
-                        conditions
-                            .push(format!("(type({value}) == \"{lua_type}\")"));
-                    }
-                    "Ok" => conditions.push(format!("({value} ~= nil)")),
-                    "Err" => conditions.push(format!("({value} == nil)")),
-                    _ => {
-                        let segments = item
-                            .path
-                            .segments
-                            .iter()
-                            .map(|segment| segment.ident.to_string())
-                            .collect::<Vec<_>>();
-                        if let Some(variant) =
-                            self.program.enum_variant(&self.module, &segments)
-                        {
+                let mut tagged = false;
+                let local_tuple =
+                    matches!(name.as_str(), "None" | "Some" | "Ok" | "Err")
+                        .then(|| {
+                            let segments = item
+                                .path
+                                .segments
+                                .iter()
+                                .map(|segment| segment.ident.to_string())
+                                .collect::<Vec<_>>();
+                            self.program.tuple_variant(&self.module, &segments)
+                        })
+                        .flatten();
+                if let Some((variant, _arity)) = &local_tuple {
+                    tagged = true;
+                    conditions.push(format!(
+                        "(type({value}) == \"table\" and ({value})[1] == {})",
+                        quote(variant)
+                    ));
+                }
+                if local_tuple.is_none() {
+                    match name.as_str() {
+                        "Some" => conditions.push(format!("({value} ~= nil)")),
+                        "Null" | "None" => {
+                            conditions.push(format!("({value} == nil)"))
+                        }
+                        "Bool" | "String" | "Number" | "Object" | "Array" => {
+                            let lua_type = match name.as_str() {
+                                "Bool" => "boolean",
+                                "String" => "string",
+                                "Number" => "number",
+                                _ => "table",
+                            };
                             conditions.push(format!(
-                                "({value} == {})",
+                                "(type({value}) == \"{lua_type}\")"
+                            ));
+                        }
+                        "Ok" => conditions.push(format!("({value} ~= nil)")),
+                        "Err" => conditions.push(format!("({value} == nil)")),
+                        _ => {
+                            let segments = item
+                                .path
+                                .segments
+                                .iter()
+                                .map(|segment| segment.ident.to_string())
+                                .collect::<Vec<_>>();
+                            if let Some(variant) = self
+                                .program
+                                .enum_variant(&self.module, &segments)
+                            {
+                                tagged = true;
+                                conditions.push(format!(
+                                "(type({value}) == \"table\" and ({value})[1] == {})",
                                 quote(&variant)
                             ));
-                        } else {
-                            return Err(Error::at(
-                                item.span(),
-                                format!(
-                                    "match pattern `{name}` is not supported by the Luau compiler"
-                                ),
-                            ));
+                            } else {
+                                return Err(Error::at(
+                                    item.span(),
+                                    format!(
+                                        "match pattern `{name}` is not supported by the Luau compiler"
+                                    ),
+                                ));
+                            }
                         }
                     }
                 }
-                for element in &item.elems {
+                for (index, element) in item.elems.iter().enumerate() {
+                    let text = if tagged {
+                        format!("({value})[{}]", index + 2)
+                    } else {
+                        value.to_owned()
+                    };
                     self.nested_pattern(
-                        value,
+                        &text,
                         element,
                         &mut conditions,
                         &mut bindings,
@@ -2157,32 +2197,43 @@ impl<'a> Emitter<'a> {
                     .last()
                     .map(|segment| segment.ident.to_string())
                     .unwrap_or_default();
-                match name.as_str() {
-                    "None" | "Null" => {
-                        conditions.push(format!("({value} == nil)"))
-                    }
-                    "Some" => conditions.push(format!("({value} ~= nil)")),
-                    _ => {
-                        let segments = path
-                            .path
-                            .segments
-                            .iter()
-                            .map(|segment| segment.ident.to_string())
-                            .collect::<Vec<_>>();
-                        if let Some(variant) =
-                            self.program.enum_variant(&self.module, &segments)
-                        {
-                            conditions.push(format!(
-                                "({value} == {})",
-                                quote(&variant)
-                            ));
-                        } else {
-                            return Err(Error::at(
-                                path.span(),
-                                format!(
-                                    "match pattern `{name}` is not supported by the Luau compiler"
-                                ),
-                            ));
+                let segments = path
+                    .path
+                    .segments
+                    .iter()
+                    .map(|segment| segment.ident.to_string())
+                    .collect::<Vec<_>>();
+                let local_variant = segments.len() >= 2
+                    && matches!(name.as_str(), "None" | "Some");
+                if local_variant
+                    && let Some(variant) =
+                        self.program.enum_variant(&self.module, &segments)
+                {
+                    conditions
+                        .push(format!("({value} == {})", quote(&variant)));
+                } else {
+                    match name.as_str() {
+                        "None" | "Null" => {
+                            conditions.push(format!("({value} == nil)"))
+                        }
+                        "Some" => conditions.push(format!("({value} ~= nil)")),
+                        _ => {
+                            if let Some(variant) = self
+                                .program
+                                .enum_variant(&self.module, &segments)
+                            {
+                                conditions.push(format!(
+                                    "({value} == {})",
+                                    quote(&variant)
+                                ));
+                            } else {
+                                return Err(Error::at(
+                                    path.span(),
+                                    format!(
+                                        "match pattern `{name}` is not supported by the Luau compiler"
+                                    ),
+                                ));
+                            }
                         }
                     }
                 }
@@ -2194,49 +2245,79 @@ impl<'a> Emitter<'a> {
                     .last()
                     .map(|segment| segment.ident.to_string())
                     .unwrap_or_default();
-                match name.as_str() {
-                    "Some" => conditions.push(format!("({value} ~= nil)")),
-                    "None" | "Null" => {
-                        conditions.push(format!("({value} == nil)"))
-                    }
-                    "Bool" | "String" | "Number" | "Object" | "Array" => {
-                        let lua_type = match name.as_str() {
-                            "Bool" => "boolean",
-                            "String" => "string",
-                            "Number" => "number",
-                            _ => "table",
-                        };
-                        conditions
-                            .push(format!("(type({value}) == \"{lua_type}\")"));
-                    }
-                    "Ok" => conditions.push(format!("({value} ~= nil)")),
-                    "Err" => conditions.push(format!("({value} == nil)")),
-                    _ => {
-                        let segments = item
-                            .path
-                            .segments
-                            .iter()
-                            .map(|segment| segment.ident.to_string())
-                            .collect::<Vec<_>>();
-                        if let Some(variant) =
-                            self.program.enum_variant(&self.module, &segments)
-                        {
+                let mut tagged = false;
+                let local_tuple =
+                    matches!(name.as_str(), "None" | "Some" | "Ok" | "Err")
+                        .then(|| {
+                            let segments = item
+                                .path
+                                .segments
+                                .iter()
+                                .map(|segment| segment.ident.to_string())
+                                .collect::<Vec<_>>();
+                            self.program.tuple_variant(&self.module, &segments)
+                        })
+                        .flatten();
+                if let Some((variant, _arity)) = &local_tuple {
+                    tagged = true;
+                    conditions.push(format!(
+                        "(type({value}) == \"table\" and ({value})[1] == {})",
+                        quote(variant)
+                    ));
+                }
+                if local_tuple.is_none() {
+                    match name.as_str() {
+                        "Some" => conditions.push(format!("({value} ~= nil)")),
+                        "None" | "Null" => {
+                            conditions.push(format!("({value} == nil)"))
+                        }
+                        "Bool" | "String" | "Number" | "Object" | "Array" => {
+                            let lua_type = match name.as_str() {
+                                "Bool" => "boolean",
+                                "String" => "string",
+                                "Number" => "number",
+                                _ => "table",
+                            };
                             conditions.push(format!(
-                                "({value} == {})",
+                                "(type({value}) == \"{lua_type}\")"
+                            ));
+                        }
+                        "Ok" => conditions.push(format!("({value} ~= nil)")),
+                        "Err" => conditions.push(format!("({value} == nil)")),
+                        _ => {
+                            let segments = item
+                                .path
+                                .segments
+                                .iter()
+                                .map(|segment| segment.ident.to_string())
+                                .collect::<Vec<_>>();
+                            if let Some(variant) = self
+                                .program
+                                .enum_variant(&self.module, &segments)
+                            {
+                                tagged = true;
+                                conditions.push(format!(
+                                "(type({value}) == \"table\" and ({value})[1] == {})",
                                 quote(&variant)
                             ));
-                        } else {
-                            return Err(Error::at(
-                                item.span(),
-                                format!(
-                                    "match pattern `{name}` is not supported by the Luau compiler"
-                                ),
-                            ));
+                            } else {
+                                return Err(Error::at(
+                                    item.span(),
+                                    format!(
+                                        "match pattern `{name}` is not supported by the Luau compiler"
+                                    ),
+                                ));
+                            }
                         }
                     }
                 }
-                for element in &item.elems {
-                    self.nested_pattern(value, element, conditions, bindings)?;
+                for (index, element) in item.elems.iter().enumerate() {
+                    let text = if tagged {
+                        format!("({value})[{}]", index + 2)
+                    } else {
+                        value.to_owned()
+                    };
+                    self.nested_pattern(&text, element, conditions, bindings)?;
                 }
             }
             Pat::Tuple(tuple) => {
