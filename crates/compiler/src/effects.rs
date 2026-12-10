@@ -78,6 +78,7 @@ pub(crate) fn classify_call(segments: &[String]) -> Effect {
         "env::var" | "env::var_os" => {
             return Effect::Api57("noctalia", "getenv");
         }
+        "env::args" => return Effect::Pure,
         "time::SystemTime::now" => return Effect::Api57("noctalia", "nowMs"),
         "env::temp_dir" => {
             return Effect::Native(
@@ -704,6 +705,7 @@ mod tests {
             classify_call(&path("serde_json::to_string")),
             Effect::Api57("noctalia.json", "encode")
         );
+        assert_eq!(classify_call(&path("std::env::args")), Effect::Pure);
     }
 
     #[test]
