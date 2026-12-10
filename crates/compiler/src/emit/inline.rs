@@ -982,12 +982,17 @@ impl<'a> Emitter<'a> {
         block: &syn::Block,
         tail: bool,
     ) -> Result<(), Error> {
+        self.push_literal_json_scope();
         if tail {
-            return self.block_inner(block, true);
+            let result = self.block_inner(block, true);
+            self.pop_literal_json_scope();
+            return result;
         }
         self.line("do");
         self.indent = self.indent.saturating_add(1);
-        self.block_inner(block, false)?;
+        let result = self.block_inner(block, false);
+        self.pop_literal_json_scope();
+        result?;
         self.indent = self.indent.saturating_sub(1);
         self.line("end");
         Ok(())
@@ -998,12 +1003,17 @@ impl<'a> Emitter<'a> {
         body: &Expr,
         tail: bool,
     ) -> Result<(), Error> {
+        self.push_literal_json_scope();
         if tail {
-            return self.arm_body(body, true);
+            let result = self.arm_body(body, true);
+            self.pop_literal_json_scope();
+            return result;
         }
         self.line("do");
         self.indent = self.indent.saturating_add(1);
-        self.arm_body(body, false)?;
+        let result = self.arm_body(body, false);
+        self.pop_literal_json_scope();
+        result?;
         self.indent = self.indent.saturating_sub(1);
         self.line("end");
         Ok(())

@@ -226,6 +226,59 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
+fn strict_keeps_branch_local_literal_props_inside_the_branch() {
+    let handler = r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let mut props = json!({ "text": "outer" });
+    if ctx.bar_vertical() {
+        let props = json!({ "text": "inner" });
+    }
+    let tree = ui::label(props);
+    Ok(vec![Op::BarRender { tree }])
+}
+"#;
+    let error = compile_strict(handler).expect_err("branch mark must not leak");
+    assert!(
+        error.contains("strict UI props must come from Props::new()"),
+        "{error}"
+    );
+}
+
+#[test]
+fn strict_keeps_ordinary_json_data_bindings_generic() {
+    let handler = r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let data = json!({ "meta": { "__call": { "name": "keep" } } });
+    Ok(vec![Op::state("k", data)])
+}
+"#;
+    let output = compile_strict(handler).expect("ordinary data must compile");
+    assert!(output.contains("\"keep\""), "{output}");
+}
+
+#[test]
+fn strict_clears_an_action_identity_shadowed_by_a_literal_map() {
+    let handler = r#"
+use noctalia_rs::{Action, Props};
+struct Save;
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    if ctx.event == "action" {
+        return Ok(vec![Op::log("action")]);
+    }
+    let action = Action::<Save>::new();
+    let action = json!({ "text": "x" });
+    let tree = ui::button(Props::new().action("onClick", &action));
+    Ok(vec![Op::BarRender { tree }])
+}
+"#;
+    let error = compile_strict(handler).expect_err("shadowed action must fail");
+    assert!(
+        error.contains("must resolve to one name at compile time"),
+        "{error}"
+    );
+}
+
+#[test]
 fn strict_json_prop_map_converts_ui_call_and_callback_markers() {
     let handler = r#"
 fn handler(ctx: &Context) -> Result<Vec<Op>> {

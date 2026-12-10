@@ -196,6 +196,7 @@ impl<'a> Emitter<'a> {
     pub(super) fn validated_literal_json_props(
         &self,
         expr: &Expr,
+        lenient: bool,
     ) -> Result<Option<JsonNode>, Error> {
         let Expr::Macro(mac) = strip_reference(expr) else {
             return Ok(None);
@@ -212,7 +213,21 @@ impl<'a> Emitter<'a> {
         {
             return Ok(None);
         }
-        let node = convert_json_markers(node)?;
+        // At a `let` the binding may turn out to be ordinary data. A bad
+        // marker object or an inexact integer then only forfeits
+        // provenance, and the generic lowering runs instead. At the node
+        // call the same shapes are errors.
+        let node = if lenient {
+            let Some(node) = convert_json_markers_inner(node, false)? else {
+                return Ok(None);
+            };
+            node
+        } else {
+            convert_json_markers(node)?
+        };
+        if lenient && self.validate_json_prop_ints(&node).is_err() {
+            return Ok(None);
+        }
         self.validate_json_prop_ints(&node)?;
         Ok(Some(node))
     }
@@ -223,6 +238,18 @@ impl<'a> Emitter<'a> {
         if let Some(scope) = self.literal_json_props.last_mut() {
             scope.insert(name.to_owned(), true);
         }
+    }
+
+    /// Opens a provenance-only scope for a branch that lowering emits
+    /// without a full scope. Branch-local bindings then cannot mark the
+    /// enclosing binding live, while writes to an outer binding still
+    /// invalidate it in its owning scope.
+    pub(super) fn push_literal_json_scope(&mut self) {
+        self.literal_json_props.push(HashMap::new());
+    }
+
+    pub(super) fn pop_literal_json_scope(&mut self) {
+        self.literal_json_props.pop();
     }
 
     /// Whether the innermost binding for a name is a live validated literal
@@ -317,7 +344,7 @@ impl<'a> Emitter<'a> {
             }
             return self.expr(expr);
         }
-        let Some(node) = self.validated_literal_json_props(expr)? else {
+        let Some(node) = self.validated_literal_json_props(expr, false)? else {
             return self.expr(expr);
         };
         let (text, _) = self.json_node(&node)?;
@@ -616,6 +643,17 @@ fn ui_children(kind: &str) -> bool {
 /// of a marker table. Marker calls already written as expressions pass
 /// through unchanged and take the same path in `json_node`.
 fn convert_json_markers(node: JsonNode) -> Result<JsonNode, Error> {
+    Ok(convert_json_markers_inner(node, true)?
+        .expect("strict conversion reports bad markers as errors"))
+}
+
+/// With `fail` set, a marker object without a name value is an error. With
+/// it clear, the result is `None`, so a `let` binding holding ordinary data
+/// keeps the generic lowering instead.
+fn convert_json_markers_inner(
+    node: JsonNode,
+    fail: bool,
+) -> Result<Option<JsonNode>, Error> {
     match node {
         JsonNode::Object(entries) => {
             if entries.len() == 1
@@ -625,32 +663,43 @@ fn convert_json_markers(node: JsonNode) -> Result<JsonNode, Error> {
                     entries.into_iter().next().expect("one entry");
                 let span = value.span();
                 let JsonNode::Expr(inner) = value else {
-                    return Err(Error::at(
-                        span,
-                        "a __call or __host_callback marker object needs a name value",
-                    ));
+                    if fail {
+                        return Err(Error::at(
+                            span,
+                            "a __call or __host_callback marker object needs a name value",
+                        ));
+                    }
+                    return Ok(None);
                 };
                 let expr: Expr = if key == "__call" {
                     syn::parse_quote!(ui::call(#inner))
                 } else {
                     syn::parse_quote!(ui::callback(#inner))
                 };
-                return Ok(JsonNode::Expr(Box::new(expr)));
+                return Ok(Some(JsonNode::Expr(Box::new(expr))));
             }
             let mut converted = Vec::with_capacity(entries.len());
             for (key, value) in entries {
-                converted.push((key, convert_json_markers(value)?));
+                let Some(value) = convert_json_markers_inner(value, fail)?
+                else {
+                    return Ok(None);
+                };
+                converted.push((key, value));
             }
-            Ok(JsonNode::Object(converted))
+            Ok(Some(JsonNode::Object(converted)))
         }
         JsonNode::Array(values) => {
             let mut converted = Vec::with_capacity(values.len());
             for value in values {
-                converted.push(convert_json_markers(value)?);
+                let Some(value) = convert_json_markers_inner(value, fail)?
+                else {
+                    return Ok(None);
+                };
+                converted.push(value);
             }
-            Ok(JsonNode::Array(converted))
+            Ok(Some(JsonNode::Array(converted)))
         }
-        JsonNode::Expr(expr) => Ok(JsonNode::Expr(expr)),
+        JsonNode::Expr(expr) => Ok(Some(JsonNode::Expr(expr))),
     }
 }
 
@@ -662,6 +711,17 @@ fn is_mut_reference(expr: &Expr) -> bool {
         Expr::Reference(reference) => reference.mutability.is_some(),
         Expr::Paren(paren) => is_mut_reference(&paren.expr),
         Expr::Group(group) => is_mut_reference(&group.expr),
+        _ => false,
+    }
+}
+
+/// Whether an expression is a shared reference at any nesting level through
+/// parentheses or groups.
+pub(super) fn is_shared_reference(expr: &Expr) -> bool {
+    match expr {
+        Expr::Reference(reference) => reference.mutability.is_none(),
+        Expr::Paren(paren) => is_shared_reference(&paren.expr),
+        Expr::Group(group) => is_shared_reference(&group.expr),
         _ => false,
     }
 }

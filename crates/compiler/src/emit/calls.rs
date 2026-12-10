@@ -206,22 +206,7 @@ impl<'a> Emitter<'a> {
                 for argument in &args {
                     // A by-value or `&mut` argument aliases the caller's
                     // table inside the callee. A shared reference stays live.
-                    let shared = match argument {
-                        Expr::Reference(reference) => {
-                            reference.mutability.is_none()
-                        }
-                        Expr::Paren(paren) => matches!(
-                            &*paren.expr,
-                            Expr::Reference(reference)
-                                if reference.mutability.is_none()
-                        ),
-                        Expr::Group(group) => matches!(
-                            &*group.expr,
-                            Expr::Reference(reference)
-                                if reference.mutability.is_none()
-                        ),
-                        _ => false,
-                    };
+                    let shared = is_shared_reference(argument);
                     if !shared
                         && let Some(source) =
                             path_ident(strip_reference(argument))
