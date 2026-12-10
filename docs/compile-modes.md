@@ -71,6 +71,15 @@ and the compiler covers config, payload, state, settings, `tr`, host reads,
 common ops, and constants. Errors name the module when they sit in an inlined
 helper.
 
+A config read with a string literal key declared in `noctalia.toml` reads the
+generated `CONFIG` table in `strict`, refreshed on config change. An undeclared
+literal key, and any dynamic key such as a let-bound string or a call result,
+falls back to a direct `noctalia.getConfig` host read in `strict`, `config.get`,
+`config_str`, `config_bool`, and config indexing alike. That is the same
+fallback `auto` uses, so a dynamic key no longer fails a strict build.
+`#[derive(Config)]` fields keep literal manifest keys and keep the `CONFIG`
+table path.
+
 Each entry kind has a typed event enum in `noctalia_rs::events`: `ServiceEvent`,
 `WidgetEvent`, `ShortcutEvent`, `LauncherEvent`, `PanelEvent`, `LayerEvent`, and
 `DesktopWidgetEvent`. Read it with the matching `Context` method, such as
@@ -167,7 +176,7 @@ unknown member fails the build with `file:line:column`. `auto` rejects a compile
 skips the compiler.
 
 Strict adoption of the unmodified 1,067-entry community corpus is lower than
-0.4.0. The strict-first API stack requires typed props, literal config keys, the
+0.4.0. The strict-first API stack requires typed props, the
 option-based JSON model, and the other typed APIs, so source that still uses the
 0.4.0 forms fails with `file:line:column`. At `62621fd`, the last main before
 0.5.0, the corpus has 129 working strict entries: 129 scripts generate and all

@@ -112,19 +112,54 @@ fn config_derive_rejects_an_unsupported_integer_width() {
 }
 
 #[test]
-fn strict_config_reads_reject_dynamic_keys() {
+fn dynamic_strict_keys_route_to_the_host_read() {
     let handler = r#"
+fn pick_key() -> String {
+    "external".to_owned()
+}
 fn handler(ctx: &Context) -> Result<Vec<Op>> {
-    let key = "message";
-    let value = ctx.config.get(key);
-    let _ = value;
-    Ok(Vec::new())
+    let message = "external";
+    let via_let = ctx.config_str(message).unwrap_or_default();
+    let via_call = ctx.config_str(pick_key()).unwrap_or_default();
+    let fetched = ctx.config.get(message);
+    let _ = fetched;
+    let declared = ctx.config_str("message").unwrap_or_default();
+    Ok(vec![Op::log(format!("{via_let}{via_call}{declared}"))])
 }
 "#;
-    let error = compile_config(handler, true).expect_err("dynamic key");
-    let rendered = error.render("main.rs");
-    assert!(rendered.starts_with("main.rs:"), "{rendered}");
-    assert!(rendered.contains("strict config keys"), "{rendered}");
+    let output = compile_config(handler, true).expect("strict compile");
+    assert!(output.contains("noctalia.getConfig(message)"), "{output}");
+    assert!(!output.contains("CONFIG[message]"), "{output}");
+    assert!(
+        output.contains("noctalia.getConfig(__noctalia_helper"),
+        "{output}"
+    );
+    assert!(!output.contains("CONFIG[__noctalia_helper"), "{output}");
+    assert!(output.contains("CONFIG[\"message\"]"), "{output}");
+}
+
+#[test]
+fn dynamic_strict_bool_and_index_keys_route_to_the_host_read() {
+    let handler = r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let key = "external_flag";
+    let flag = ctx.config_bool(key, true);
+    let other_key = "external_value";
+    let value = ctx.config[other_key];
+    let declared = ctx.config["message"];
+    let _ = (value, declared);
+    Ok(vec![Op::log(format!("{flag}"))])
+}
+"#;
+    let output = compile_config(handler, true).expect("strict compile");
+    assert!(
+        output.contains("bool_or(noctalia.getConfig(key), true)"),
+        "{output}"
+    );
+    assert!(!output.contains("CONFIG[key]"), "{output}");
+    assert!(output.contains("noctalia.getConfig(other_key)"), "{output}");
+    assert!(!output.contains("CONFIG[other_key]"), "{output}");
+    assert!(output.contains("CONFIG[\"message\"]"), "{output}");
 }
 
 #[test]
