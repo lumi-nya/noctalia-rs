@@ -1272,76 +1272,28 @@ fn pattern_ident(pattern: &Pat) -> Option<&syn::Ident> {
     }
 }
 
-fn shadowed_local(block: &syn::Block, name: &str) -> Option<proc_macro2::Span> {
-    fn statements(block: &syn::Block, name: &str) -> Option<proc_macro2::Span> {
+fn find_local_span(
+    block: &syn::Block,
+    name: &str,
+    local: fn(&syn::Local, &str) -> Option<proc_macro2::Span>,
+) -> Option<proc_macro2::Span> {
+    fn statements(
+        block: &syn::Block,
+        name: &str,
+        local: fn(&syn::Local, &str) -> Option<proc_macro2::Span>,
+    ) -> Option<proc_macro2::Span> {
         for stmt in &block.stmts {
-            if let Stmt::Local(local) = stmt
-                && pattern_ident(&local.pat).is_some_and(|id| id == name)
+            if let Stmt::Local(item) = stmt
+                && let Some(span) = local(item, name)
             {
-                return Some(local.pat.span());
-            }
-            if let Some(span) = expressions(stmt, name) {
                 return Some(span);
             }
-        }
-        None
-    }
-
-    fn expressions(stmt: &Stmt, name: &str) -> Option<proc_macro2::Span> {
-        match stmt {
-            Stmt::Expr(expr, _) => exprs(expr, name),
-            Stmt::Local(local) => {
-                local.init.as_ref().and_then(|init| exprs(&init.expr, name))
-            }
-            _ => None,
-        }
-    }
-
-    fn exprs(expr: &Expr, name: &str) -> Option<proc_macro2::Span> {
-        match expr {
-            Expr::Block(item) => statements(&item.block, name),
-            Expr::If(item) => {
-                statements(&item.then_branch, name).or_else(|| {
-                    item.else_branch.as_ref().and_then(|(_, branch)| {
-                        match &**branch {
-                            Expr::Block(block) => {
-                                statements(&block.block, name)
-                            }
-                            other => exprs(other, name),
-                        }
-                    })
-                })
-            }
-            Expr::Match(item) => {
-                item.arms.iter().find_map(|arm| match &*arm.body {
-                    Expr::Block(block) => statements(&block.block, name),
-                    other => exprs(other, name),
-                })
-            }
-            Expr::ForLoop(item) => statements(&item.body, name),
-            Expr::While(item) => statements(&item.body, name),
-            Expr::Loop(item) => statements(&item.body, name),
-            _ => None,
-        }
-    }
-
-    statements(block, name)
-}
-
-fn mut_reborrow(block: &syn::Block, name: &str) -> Option<proc_macro2::Span> {
-    fn statements(block: &syn::Block, name: &str) -> Option<proc_macro2::Span> {
-        for stmt in &block.stmts {
-            if let Stmt::Local(local) = stmt
-                && let Some(init) = &local.init
-                && reborrow(&init.expr, name)
-            {
-                return Some(init.expr.span());
-            }
             if let Some(span) = match stmt {
-                Stmt::Expr(expr, _) => exprs(expr, name),
-                Stmt::Local(local) => {
-                    local.init.as_ref().and_then(|init| exprs(&init.expr, name))
-                }
+                Stmt::Expr(expr, _) => exprs(expr, name, local),
+                Stmt::Local(item) => item
+                    .init
+                    .as_ref()
+                    .and_then(|init| exprs(&init.expr, name, local)),
                 _ => None,
             } {
                 return Some(span);
@@ -1350,6 +1302,48 @@ fn mut_reborrow(block: &syn::Block, name: &str) -> Option<proc_macro2::Span> {
         None
     }
 
+    fn exprs(
+        expr: &Expr,
+        name: &str,
+        local: fn(&syn::Local, &str) -> Option<proc_macro2::Span>,
+    ) -> Option<proc_macro2::Span> {
+        match expr {
+            Expr::Block(item) => statements(&item.block, name, local),
+            Expr::If(item) => statements(&item.then_branch, name, local)
+                .or_else(|| {
+                    item.else_branch.as_ref().and_then(|(_, branch)| {
+                        match &**branch {
+                            Expr::Block(block) => {
+                                statements(&block.block, name, local)
+                            }
+                            other => exprs(other, name, local),
+                        }
+                    })
+                }),
+            Expr::Match(item) => {
+                item.arms.iter().find_map(|arm| match &*arm.body {
+                    Expr::Block(block) => statements(&block.block, name, local),
+                    other => exprs(other, name, local),
+                })
+            }
+            Expr::ForLoop(item) => statements(&item.body, name, local),
+            Expr::While(item) => statements(&item.body, name, local),
+            Expr::Loop(item) => statements(&item.body, name, local),
+            _ => None,
+        }
+    }
+
+    statements(block, name, local)
+}
+
+fn shadowed_local(block: &syn::Block, name: &str) -> Option<proc_macro2::Span> {
+    find_local_span(block, name, |local, name| {
+        (pattern_ident(&local.pat).is_some_and(|id| id == name))
+            .then(|| local.pat.span())
+    })
+}
+
+fn mut_reborrow(block: &syn::Block, name: &str) -> Option<proc_macro2::Span> {
     fn reborrow(expr: &Expr, name: &str) -> bool {
         let Expr::Reference(reference) = expr else {
             return false;
@@ -1371,35 +1365,10 @@ fn mut_reborrow(block: &syn::Block, name: &str) -> Option<proc_macro2::Span> {
         }
     }
 
-    fn exprs(expr: &Expr, name: &str) -> Option<proc_macro2::Span> {
-        match expr {
-            Expr::Block(item) => statements(&item.block, name),
-            Expr::If(item) => {
-                statements(&item.then_branch, name).or_else(|| {
-                    item.else_branch.as_ref().and_then(|(_, branch)| {
-                        match &**branch {
-                            Expr::Block(block) => {
-                                statements(&block.block, name)
-                            }
-                            other => exprs(other, name),
-                        }
-                    })
-                })
-            }
-            Expr::Match(item) => {
-                item.arms.iter().find_map(|arm| match &*arm.body {
-                    Expr::Block(block) => statements(&block.block, name),
-                    other => exprs(other, name),
-                })
-            }
-            Expr::ForLoop(item) => statements(&item.body, name),
-            Expr::While(item) => statements(&item.body, name),
-            Expr::Loop(item) => statements(&item.body, name),
-            _ => None,
-        }
-    }
-
-    statements(block, name)
+    find_local_span(block, name, |local, name| {
+        let init = local.init.as_ref()?;
+        reborrow(&init.expr, name).then(|| init.expr.span())
+    })
 }
 
 fn implicit_macro_capture(
