@@ -39,16 +39,16 @@
       "updatedAt": "2026-12-10T10:07:12.696Z"
     },
     "luau_vm_cache_reuse": {
-      "sha": "4dd806a0e77246874b57f9c4a7bddb3230779e94",
+      "sha": "e195d750c4f117a11e0c8d7abf47a2225d81bf7d",
       "method": 1,
-      "medianMs": 0.0015674999999999999,
-      "worstMedianMs": 0.0018645,
-      "p95Ms": 0.001641,
-      "worstP95Ms": 0.00193,
-      "p99Ms": 0.001677,
-      "worstP99Ms": 0.001963,
+      "medianMs": 0.0015545,
+      "worstMedianMs": 0.001575,
+      "p95Ms": 0.001618,
+      "worstP95Ms": 0.001641,
+      "p99Ms": 0.001656,
+      "worstP99Ms": 0.001666,
       "budgetMs": 1,
-      "updatedAt": "2026-12-10T06:53:25.494Z"
+      "updatedAt": "2026-12-10T10:33:26.118Z"
     },
     "luau_runtime_dispatch": {
       "sha": "2285619d9d2f6da40d228c65753f4d6768718c04",
@@ -75,16 +75,16 @@
       "updatedAt": "2026-12-10T06:53:25.494Z"
     },
     "bridge_snapshot_reads": {
-      "sha": "62621fd79f5d4c4dcf3c1a5df26f513b438ab06e",
+      "sha": "e195d750c4f117a11e0c8d7abf47a2225d81bf7d",
       "method": 1,
-      "medianMs": 0.001782,
-      "worstMedianMs": 0.001818,
-      "p95Ms": 0.002975,
-      "worstP95Ms": 0.0038569999999999998,
-      "p99Ms": 0.006533000000000001,
-      "worstP99Ms": 0.016472999999999998,
+      "medianMs": 0.0017529999999999998,
+      "worstMedianMs": 0.001813,
+      "p95Ms": 0.002904,
+      "worstP95Ms": 0.004237,
+      "p99Ms": 0.004076,
+      "worstP99Ms": 0.005128,
       "budgetMs": 5,
-      "updatedAt": "2026-12-10T08:59:38.376Z"
+      "updatedAt": "2026-12-10T10:33:26.118Z"
     },
     "json_encode_rust": {
       "sha": "2285619d9d2f6da40d228c65753f4d6768718c04",
@@ -399,16 +399,16 @@
       "updatedAt": "2026-12-10T06:53:25.494Z"
     },
     "plugin_file_search_rust": {
-      "sha": "4dd806a0e77246874b57f9c4a7bddb3230779e94",
+      "sha": "e195d750c4f117a11e0c8d7abf47a2225d81bf7d",
       "method": 1,
-      "medianMs": 0.008912,
-      "worstMedianMs": 0.009007,
-      "p95Ms": 0.009207,
-      "worstP95Ms": 0.009307000000000001,
-      "p99Ms": 0.009638,
-      "worstP99Ms": 0.021381,
+      "medianMs": 0.0073065,
+      "worstMedianMs": 0.0075485,
+      "p95Ms": 0.008016,
+      "worstP95Ms": 0.008218,
+      "p99Ms": 0.008559,
+      "worstP99Ms": 0.017581,
       "budgetMs": 0.1,
-      "updatedAt": "2026-12-10T06:53:25.494Z"
+      "updatedAt": "2026-12-10T10:33:26.118Z"
     },
     "generated_hello_bar_handwritten": {
       "sha": "2285619d9d2f6da40d228c65753f4d6768718c04",
