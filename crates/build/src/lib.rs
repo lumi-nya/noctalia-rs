@@ -635,7 +635,8 @@ pub(crate) fn safe_relative_path(
 /// Inlines literal `include_str!` files into the source handed to the compiler.
 ///
 /// The compiler only sees source strings, so it cannot resolve those paths itself.
-fn resolve_includes(source: &str, file: &Path) -> Result<String, BoxError> {
+#[doc(hidden)]
+pub fn resolve_includes(source: &str, file: &Path) -> Result<String, BoxError> {
     const NEEDLE: &str = "include_str!";
     let bytes = source.as_bytes();
     let mut out = String::with_capacity(source.len());
@@ -1484,10 +1485,11 @@ fn state_key(root: &toml::Table) -> Result<String, BoxError> {
     Ok(format!("{last}.state"))
 }
 
-pub(crate) struct ModuleFile {
-    module: String,
-    file: PathBuf,
-    source: String,
+#[doc(hidden)]
+pub struct ModuleFile {
+    pub module: String,
+    pub file: PathBuf,
+    pub source: String,
 }
 
 /// Module path from a file path, used when the file is not reachable from
@@ -1646,11 +1648,12 @@ fn module_tree(
     Ok(())
 }
 
-struct HandlerSite {
-    file: PathBuf,
-    source: String,
-    module: String,
-    modules: Vec<ModuleFile>,
+#[doc(hidden)]
+pub struct HandlerSite {
+    pub file: PathBuf,
+    pub source: String,
+    pub module: String,
+    pub modules: Vec<ModuleFile>,
 }
 
 impl HandlerSite {
@@ -1835,15 +1838,16 @@ fn handler_module(
     find_handler(&parsed.items, &file.module, is_root, handler)
 }
 
-fn handler_site(
-    context: &CompileContext<'_>,
+#[doc(hidden)]
+pub fn handler_site(
+    source_root: &Path,
     row: &toml::Table,
     handler: &str,
 ) -> Result<Option<HandlerSite>, BoxError> {
-    let mut files = crate_modules(context.source)?;
+    let mut files = crate_modules(source_root)?;
     if let Some(value) = row.get("luau") {
         let relative = safe_relative_path(text(value, "luau")?, "luau")?;
-        let target = context.source.join(&relative);
+        let target = source_root.join(&relative);
         let source = fs::read_to_string(&target)
             .map_err(|error| format!("read {}: {error}", relative.display()))?;
         let module = if let Some(found) =
@@ -1851,7 +1855,7 @@ fn handler_site(
         {
             found.module.clone()
         } else {
-            files = walk_all(context.source)?;
+            files = walk_all(source_root)?;
             module_path(&relative).ok_or_else(|| {
                 format!("luau file must live in src/: {}", relative.display())
             })?
@@ -1867,8 +1871,8 @@ fn handler_site(
         }
     }
     if found.is_none() {
-        let main = context.source.join("src/main.rs");
-        let lib = context.source.join("src/lib.rs");
+        let main = source_root.join("src/main.rs");
+        let lib = source_root.join("src/lib.rs");
         if main.is_file() && lib.is_file() {
             let mut lib_files = Vec::new();
             module_files(&lib, "main", true, false, &mut lib_files)?;
@@ -1889,7 +1893,7 @@ fn handler_site(
         return Ok(None);
     };
     let file = files.remove(index);
-    let relative = source_relative(&file.file, context.source);
+    let relative = source_relative(&file.file, source_root);
     Ok(Some(HandlerSite::new(relative, file.source, module, files)))
 }
 
@@ -1950,7 +1954,7 @@ fn compile_entry(
     if context.mode == CompileMode::Off || !row.contains_key("handler") {
         return Ok(None);
     }
-    let Some(site) = handler_site(context, row, handler)? else {
+    let Some(site) = handler_site(context.source, row, handler)? else {
         let file = if context.source.join("src/main.rs").is_file() {
             "src/main.rs"
         } else if context.source.join("src/lib.rs").is_file() {
