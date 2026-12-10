@@ -27,16 +27,16 @@
       "updatedAt": "2026-12-10T06:53:25.494Z"
     },
     "luau_vm_creation": {
-      "sha": "2285619d9d2f6da40d228c65753f4d6768718c04",
+      "sha": "d45e80961cb3c8aefb613e1b0aa615719b9a95e3",
       "method": 1,
-      "medianMs": 0.1151145,
-      "worstMedianMs": 0.11926049999999999,
-      "p95Ms": 0.13588499999999998,
-      "worstP95Ms": 0.144649,
-      "p99Ms": 0.147632,
-      "worstP99Ms": 0.17576599999999998,
+      "medianMs": 0.1085345,
+      "worstMedianMs": 0.11389400000000001,
+      "p95Ms": 0.133994,
+      "worstP95Ms": 0.14179399999999998,
+      "p99Ms": 0.14213299999999998,
+      "worstP99Ms": 0.148758,
       "budgetMs": 5,
-      "updatedAt": "2026-12-10T10:07:12.696Z"
+      "updatedAt": "2026-12-10T13:34:47.690Z"
     },
     "luau_vm_cache_reuse": {
       "sha": "e195d750c4f117a11e0c8d7abf47a2225d81bf7d",
