@@ -315,16 +315,16 @@
       "updatedAt": "2026-12-10T15:00:08.171Z"
     },
     "plugin_vietnamese_lunar_calendar_luau": {
-      "sha": "b9023bd72fa3c714f8412ab4d878ffdbf6a6062e",
+      "sha": "ffc6f235a7c335c22f73e52fa75752d4c13d0f5a",
       "method": 1,
-      "medianMs": 6.622442,
-      "worstMedianMs": 6.679685999999999,
-      "p95Ms": 6.692656,
-      "worstP95Ms": 6.976335,
-      "p99Ms": 6.825264,
-      "worstP99Ms": 7.480745,
+      "medianMs": 6.687959000000001,
+      "worstMedianMs": 6.719076,
+      "p95Ms": 6.794131999999999,
+      "worstP95Ms": 6.859941,
+      "p99Ms": 6.84311,
+      "worstP99Ms": 6.998582,
       "budgetMs": 60,
-      "updatedAt": "2026-12-10T15:00:08.171Z"
+      "updatedAt": "2026-12-10T17:22:28.707Z"
     },
     "plugin_vietnamese_lunar_calendar_rust": {
       "sha": "236dcc2cba04006d786fe2fd70686a10933bed02",
