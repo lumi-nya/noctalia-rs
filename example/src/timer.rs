@@ -5,12 +5,9 @@ use std::path::PathBuf;
 use noctalia_rs::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-const MAX_INTERVAL_MS: i64 = 86_400_000;
+use crate::duration::quotient;
 
-#[inline]
-fn quotient(value: u64, divisor: u64) -> u64 {
-    value.checked_div(divisor).unwrap_or(0)
-}
+const MAX_INTERVAL_MS: i64 = 86_400_000;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Timer {

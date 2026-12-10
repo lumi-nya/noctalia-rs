@@ -5,6 +5,28 @@ pub(super) const UNRESOLVED_CALLBACK_ID: &str = "__unresolved_callback_id";
 
 /// Marks an action binding whose id a reassignment or a branch left unknown.
 pub(super) const UNRESOLVED_ACTION_ID: &str = "__unresolved_action_id";
+
+/// The value inside a `Some(...)` argument, or `None` for a `None` argument.
+fn option_inner(argument: &Expr) -> Result<Option<&Expr>, Error> {
+    let argument = strip_reference(argument);
+    if let Expr::Path(path) = argument
+        && path
+            .path
+            .segments
+            .last()
+            .is_some_and(|segment| segment.ident == "None")
+    {
+        return Ok(None);
+    }
+    match argument {
+        Expr::Call(inner)
+            if path_last_name(&inner.func).as_deref() == Some("Some") =>
+        {
+            Ok(Some(arg(&inner.args.iter().collect::<Vec<_>>(), 0, inner)?))
+        }
+        other => Ok(Some(other)),
+    }
+}
 impl<'a> Emitter<'a> {
     pub(super) fn record_pattern_events(&mut self, expr: &Expr, pattern: &Pat) {
         if let Some(method) = self.typed_event_method(expr) {
@@ -359,23 +381,8 @@ impl<'a> Emitter<'a> {
         let Some(argument) = args.get(index) else {
             return Ok(None);
         };
-        let argument = strip_reference(argument);
-        if let Expr::Path(path) = argument
-            && path
-                .path
-                .segments
-                .last()
-                .is_some_and(|segment| segment.ident == "None")
-        {
+        let Some(inner) = option_inner(argument)? else {
             return Ok(None);
-        }
-        let inner = match argument {
-            Expr::Call(inner)
-                if path_last_name(&inner.func).as_deref() == Some("Some") =>
-            {
-                arg(&inner.args.iter().collect::<Vec<_>>(), 0, inner)?
-            }
-            other => other,
         };
         if self.strict() {
             return Ok(Some(self.strict_callback(inner, inner.span())?));
@@ -401,23 +408,8 @@ impl<'a> Emitter<'a> {
         let Some(argument) = args.get(index) else {
             return Ok(None);
         };
-        let argument = strip_reference(argument);
-        if let Expr::Path(path) = argument
-            && path
-                .path
-                .segments
-                .last()
-                .is_some_and(|segment| segment.ident == "None")
-        {
+        let Some(inner) = option_inner(argument)? else {
             return Ok(None);
-        }
-        let inner = match argument {
-            Expr::Call(inner)
-                if path_last_name(&inner.func).as_deref() == Some("Some") =>
-            {
-                arg(&inner.args.iter().collect::<Vec<_>>(), 0, inner)?
-            }
-            other => other,
         };
         if !self.has_host_callback {
             return Err(Error::at(
@@ -763,23 +755,8 @@ impl<'a> Emitter<'a> {
         &mut self,
         argument: &Expr,
     ) -> Result<String, Error> {
-        let argument = strip_reference(argument);
-        if let Expr::Path(path) = argument
-            && path
-                .path
-                .segments
-                .last()
-                .is_some_and(|segment| segment.ident == "None")
-        {
+        let Some(inner) = option_inner(argument)? else {
             return Ok("nil".to_owned());
-        }
-        let inner = match argument {
-            Expr::Call(inner)
-                if path_last_name(&inner.func).as_deref() == Some("Some") =>
-            {
-                arg(&inner.args.iter().collect::<Vec<_>>(), 0, inner)?
-            }
-            other => other,
         };
         Ok(self.expr(inner)?.0)
     }

@@ -2,12 +2,12 @@ const YEAR: u64 = 31_536_000;
 const MAX: u64 = YEAR.saturating_mul(100);
 
 #[inline]
-fn quotient(value: u64, divisor: u64) -> u64 {
+pub fn quotient(value: u64, divisor: u64) -> u64 {
     value.checked_div(divisor).unwrap_or(0)
 }
 
 #[inline]
-fn remainder(value: u64, divisor: u64) -> u64 {
+pub fn remainder(value: u64, divisor: u64) -> u64 {
     value.checked_rem(divisor).unwrap_or(0)
 }
 

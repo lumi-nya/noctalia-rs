@@ -15,16 +15,6 @@ type RoleSpec<'a> = (&'a str, &'a str, &'a str, &'a str, bool);
 type RingSpec<'a> = (&'a Timer, usize, &'a str, bool);
 
 #[inline]
-fn quotient(value: u64, divisor: u64) -> u64 {
-    value.checked_div(divisor).unwrap_or(0)
-}
-
-#[inline]
-fn remainder(value: u64, divisor: u64) -> u64 {
-    value.checked_rem(divisor).unwrap_or(0)
-}
-
-#[inline]
 fn color_hex(role: &str) -> &'static str {
     match role {
         "primary" => "#CBA6F7",
@@ -159,7 +149,7 @@ fn tooltip_rows(ctx: &Context, timers: &[Timer], now: i64) -> Vec<Value> {
 fn write_ring(ctx: &Context, spec: RingSpec<'_>) -> Result<()> {
     let (timer, count, role, show_count) = spec;
     let percent = timer.percent_remaining(ctx.now_ms).min(100);
-    let offset_x100 = quotient(
+    let offset_x100 = duration::quotient(
         CIRCUMFERENCE_X100.saturating_mul(100_u64.saturating_sub(percent)),
         100,
     );
@@ -179,8 +169,8 @@ fn write_ring(ctx: &Context, spec: RingSpec<'_>) -> Result<()> {
          {}</svg>",
         color_hex("outline_variant"),
         arc,
-        quotient(offset_x100, 100),
-        remainder(offset_x100, 100),
+        duration::quotient(offset_x100, 100),
+        duration::remainder(offset_x100, 100),
         count_text
     );
 

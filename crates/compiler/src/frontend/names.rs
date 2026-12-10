@@ -411,17 +411,9 @@ impl VisitMut for Resolver<'_> {
         let name = mac.path.get_ident().map(ToString::to_string);
         match name.as_deref() {
             Some("vec") => {
-                if let Ok(mut elements) = syn::parse::Parser::parse2(
-                    syn::punctuated::Punctuated::<Expr, syn::Token![,]>::parse_terminated,
-                    mac.tokens.clone(),
-                ) {
-                    for element in &mut elements {
-                        self.visit_expr_mut(element);
-                    }
-                    mac.tokens = quote::ToTokens::to_token_stream(&elements);
-                    return;
+                if !super::visit_vec_elements(self, mac) {
+                    visit_mut::visit_macro_mut(self, mac);
                 }
-                visit_mut::visit_macro_mut(self, mac);
             }
             Some("format" | "write" | "writeln") => {
                 rewrite_macro_arguments(self, mac);

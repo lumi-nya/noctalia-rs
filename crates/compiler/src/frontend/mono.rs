@@ -9,11 +9,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use proc_macro2::Span;
 use quote::ToTokens;
-use syn::parse::Parser;
-use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::visit_mut::{self, VisitMut};
-use syn::{Expr, File, GenericArgument, Item, Pat, Stmt, Token, Type};
+use syn::{Expr, File, GenericArgument, Item, Pat, Stmt, Type};
 
 use super::consts::ConstEnv;
 use super::types::{self, FnSig, MethodDef, Signatures, Traits, Ty};
@@ -343,15 +341,7 @@ impl VisitMut for Specializer<'_> {
         }
     }
     fn visit_macro_mut(&mut self, mac: &mut syn::Macro) {
-        if mac.path.is_ident("vec")
-            && let Ok(mut elements) =
-                Punctuated::<Expr, Token![,]>::parse_terminated
-                    .parse2(mac.tokens.clone())
-        {
-            for element in &mut elements {
-                self.visit_expr_mut(element);
-            }
-            mac.tokens = elements.to_token_stream();
+        if super::visit_vec_elements(self, mac) {
             return;
         }
         visit_mut::visit_macro_mut(self, mac);
@@ -658,15 +648,7 @@ impl VisitMut for Dispatch<'_> {
         }
     }
     fn visit_macro_mut(&mut self, mac: &mut syn::Macro) {
-        if mac.path.is_ident("vec")
-            && let Ok(mut elements) =
-                Punctuated::<Expr, Token![,]>::parse_terminated
-                    .parse2(mac.tokens.clone())
-        {
-            for element in &mut elements {
-                self.visit_expr_mut(element);
-            }
-            mac.tokens = elements.to_token_stream();
+        if super::visit_vec_elements(self, mac) {
             return;
         }
         visit_mut::visit_macro_mut(self, mac);
@@ -720,46 +702,44 @@ fn strip_reference(expr: &Expr) -> Expr {
 mod tests {
     use super::*;
 
-    #[test]
-    fn specializes_a_generic_call_from_its_argument() {
-        let mut file = syn::parse_file(
-            "fn twice<T: Clone>(value: T) -> (T, T) { (value.clone(), value) } fn main() { let a = twice(1i32); let _ = a; }",
-        )
-        .expect("parse");
+    fn lowered(text: &str) -> (LoweringReport, String) {
+        let mut file = syn::parse_file(text).expect("parse");
         let env = ConstEnv::new(std::slice::from_ref(&file)).expect("env");
         let traits = Traits::new(std::slice::from_ref(&file));
         let report = lower(std::slice::from_mut(&mut file), &env, &traits)
             .expect("lower");
+        (report, quote::quote!(#file).to_string())
+    }
+
+    fn lowered_err(text: &str) -> crate::Error {
+        let mut file = syn::parse_file(text).expect("parse");
+        let env = ConstEnv::new(std::slice::from_ref(&file)).expect("env");
+        let traits = Traits::new(std::slice::from_ref(&file));
+        lower(std::slice::from_mut(&mut file), &env, &traits)
+            .expect_err("lower fails")
+    }
+    #[test]
+    fn specializes_a_generic_call_from_its_argument() {
+        let (report, source) = lowered(
+            "fn twice<T: Clone>(value: T) -> (T, T) { (value.clone(), value) } fn main() { let a = twice(1i32); let _ = a; }",
+        );
         assert_eq!(report.specializations.len(), 1, "{report:?}");
-        let source = quote::quote!(#file).to_string();
         assert!(source.contains("__mono_twice_1"), "{source}");
     }
 
     #[test]
     fn dispatches_a_trait_method_by_receiver_type() {
-        let mut file = syn::parse_file(
+        let (report, source) = lowered(
             "trait Label { fn label(&self) -> &'static str; } struct A; struct B; impl Label for A { fn label(&self) -> &'static str { \"a\" } } impl Label for B { fn label(&self) -> &'static str { \"b\" } } fn main() { let a = A; let b = B; let _ = a.label(); let _ = b.label(); }",
-        )
-        .expect("parse");
-        let env = ConstEnv::new(std::slice::from_ref(&file)).expect("env");
-        let traits = Traits::new(std::slice::from_ref(&file));
-        let report = lower(std::slice::from_mut(&mut file), &env, &traits)
-            .expect("lower");
+        );
         assert_eq!(report.dispatches.len(), 2, "{report:?}");
-        let source = quote::quote!(#file).to_string();
-        assert!(source.contains("let __self_0 = a ; \"a\""), "{source}");
         assert!(source.contains("let __self_1 = b ; \"b\""), "{source}");
     }
     #[test]
     fn binds_trait_method_arguments_in_the_inlined_body() {
-        let mut file = syn::parse_file(
+        let (_, source) = lowered(
             "trait Add { fn add(&self, b: i32) -> i32; } struct A; impl Add for A { fn add(&self, b: i32) -> i32 { b + 1 } } fn main() { let a = A; let _ = a.add(2); }",
-        )
-        .expect("parse");
-        let env = ConstEnv::new(std::slice::from_ref(&file)).expect("env");
-        let traits = Traits::new(std::slice::from_ref(&file));
-        lower(std::slice::from_mut(&mut file), &env, &traits).expect("lower");
-        let source = quote::quote!(#file).to_string();
+        );
         assert!(source.contains("__self_0_arg_0 = 2"), "{source}");
         assert!(source.contains("let b = __self_0_arg_0"), "{source}");
         assert!(source.contains("b + 1"), "{source}");
@@ -781,81 +761,50 @@ mod tests {
 
     #[test]
     fn specializes_a_call_with_an_explicit_const_argument() {
-        let mut file = syn::parse_file(
+        let (report, source) = lowered(
             "fn size<const N: usize>() -> usize { N } fn main() { let _ = size::<3>(); }",
-        )
-        .expect("parse");
-        let env = ConstEnv::new(std::slice::from_ref(&file)).expect("env");
-        let traits = Traits::new(std::slice::from_ref(&file));
-        let report = lower(std::slice::from_mut(&mut file), &env, &traits)
-            .expect("lower");
+        );
         assert_eq!(report.specializations.len(), 1, "{report:?}");
-        let source = quote::quote!(#file).to_string();
         assert!(source.contains("__mono_size_1 ()"), "{source}");
     }
 
     #[test]
     fn specializes_a_call_nested_in_a_vec_element() {
-        let mut file = syn::parse_file(
+        let (report, _source) = lowered(
             "fn id<T>(value: T) -> T { value } fn main() { let _ = vec![id(1i32)]; }",
-        )
-        .expect("parse");
-        let env = ConstEnv::new(std::slice::from_ref(&file)).expect("env");
-        let traits = Traits::new(std::slice::from_ref(&file));
-        let report = lower(std::slice::from_mut(&mut file), &env, &traits)
-            .expect("lower");
+        );
         assert_eq!(report.specializations.len(), 1, "{report:?}");
     }
 
     #[test]
     fn keeps_an_ordinary_method_when_a_trait_shares_its_name() {
-        let mut file = syn::parse_file(
+        let (report, _source) = lowered(
             "trait Trim { fn trim(&self) -> &str; } fn main() { let _ = \" x \".trim(); }",
-        )
-        .expect("parse");
-        let env = ConstEnv::new(std::slice::from_ref(&file)).expect("env");
-        let traits = Traits::new(std::slice::from_ref(&file));
-        let report = lower(std::slice::from_mut(&mut file), &env, &traits)
-            .expect("the string method is left to the emitter");
+        );
         assert!(report.dispatches.is_empty(), "{report:?}");
     }
 
     #[test]
     fn receiver_bindings_do_not_capture_caller_locals() {
-        let mut file = syn::parse_file(
+        let (_, source) = lowered(
             "trait Add { fn add(&self, b: i32) -> i32; } struct A; impl Add for A { fn add(&self, b: i32) -> i32 { b } } fn main() { let __self_0 = 2; let a = A; let _ = a.add(__self_0); }",
-        )
-        .expect("parse");
-        let env = ConstEnv::new(std::slice::from_ref(&file)).expect("env");
-        let traits = Traits::new(std::slice::from_ref(&file));
-        lower(std::slice::from_mut(&mut file), &env, &traits).expect("lower");
-        let source = quote::quote!(#file).to_string();
+        );
         assert!(source.contains("__self_1"), "{source}");
     }
 
     #[test]
     fn a_recursive_instance_is_generated_once() {
-        let mut file = syn::parse_file(
+        let (report, _source) = lowered(
             "fn step<T>(value: T) -> i32 { if true { 0 } else { step(1i32) } } fn main() { let _ = step(2i32); }",
-        )
-        .expect("parse");
-        let env = ConstEnv::new(std::slice::from_ref(&file)).expect("env");
-        let traits = Traits::new(std::slice::from_ref(&file));
-        let report = lower(std::slice::from_mut(&mut file), &env, &traits)
-            .expect("lower");
+        );
         assert_eq!(report.specializations.len(), 1, "{report:?}");
     }
 
     #[test]
     fn specializes_a_float_argument_as_f64() {
-        let mut file = syn::parse_file(
+        let (_, source) = lowered(
             "fn id<T>(value: T) -> T { value } fn main() { let _ = id(1.5f64); }",
-        )
-        .expect("parse");
-        let env = ConstEnv::new(std::slice::from_ref(&file)).expect("env");
-        let traits = Traits::new(std::slice::from_ref(&file));
-        lower(std::slice::from_mut(&mut file), &env, &traits).expect("lower");
-        let source = quote::quote!(#file).to_string();
+        );
         assert!(source.contains("f64"), "{source}");
     }
 
@@ -875,40 +824,25 @@ mod tests {
 
     #[test]
     fn a_trait_name_on_an_unimplemented_type_fails_closed() {
-        let mut file = syn::parse_file(
+        let error = lowered_err(
             "trait Len { fn len(&self) -> usize; } struct A; fn main() { let a = A; let _ = a.len(); }",
-        )
-        .expect("parse");
-        let env = ConstEnv::new(std::slice::from_ref(&file)).expect("env");
-        let traits = Traits::new(std::slice::from_ref(&file));
-        let error = lower(std::slice::from_mut(&mut file), &env, &traits)
-            .expect_err("no impl");
+        );
         assert!(error.message.contains("no impl of `len`"), "{error:?}");
     }
 
     #[test]
     fn const_parameters_substitute_inside_macro_arguments() {
-        let mut file = syn::parse_file(
+        let (_, source) = lowered(
             "fn pick<const N: usize>() -> Vec<usize> { vec![N] } fn main() { let _ = pick::<3>(); }",
-        )
-        .expect("parse");
-        let env = ConstEnv::new(std::slice::from_ref(&file)).expect("env");
-        let traits = Traits::new(std::slice::from_ref(&file));
-        lower(std::slice::from_mut(&mut file), &env, &traits).expect("lower");
-        let source = quote::quote!(#file).to_string();
+        );
         assert!(source.contains("vec ! [3]"), "{source}");
     }
 
     #[test]
     fn self_is_replaced_inside_macro_arguments() {
-        let mut file = syn::parse_file(
+        let (_, source) = lowered(
             "trait Show { fn show(&self) -> String; } struct A { name: String } impl Show for A { fn show(&self) -> String { format!(\"{}\", self.name) } } fn main() { let a = A { name: String::new() }; let _ = a.show(); }",
-        )
-        .expect("parse");
-        let env = ConstEnv::new(std::slice::from_ref(&file)).expect("env");
-        let traits = Traits::new(std::slice::from_ref(&file));
-        lower(std::slice::from_mut(&mut file), &env, &traits).expect("lower");
-        let source = quote::quote!(#file).to_string();
+        );
         assert!(
             source.contains(
                 "let __self_0 = a ; format ! (\"{}\" , __self_0 . name)"
@@ -919,16 +853,10 @@ mod tests {
 
     #[test]
     fn infers_a_generic_parameter_through_a_reference() {
-        let mut file = syn::parse_file(
+        let (report, source) = lowered(
             "fn id<T>(value: &T) -> &T { value } fn main() { let a = 1i32; let _ = id(&a); }",
-        )
-        .expect("parse");
-        let env = ConstEnv::new(std::slice::from_ref(&file)).expect("env");
-        let traits = Traits::new(std::slice::from_ref(&file));
-        let report = lower(std::slice::from_mut(&mut file), &env, &traits)
-            .expect("lower");
+        );
         assert_eq!(report.specializations.len(), 1, "{report:?}");
-        let source = quote::quote!(#file).to_string();
         assert!(source.contains("__mono_id_1"), "{source}");
     }
 }

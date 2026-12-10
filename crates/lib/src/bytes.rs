@@ -23,58 +23,64 @@ pub const BYTES_KEY: &str = "__noctalia_rs_bytes";
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ByteBuf(Vec<u8>);
 
-impl ByteBuf {
-    /// Wraps an existing byte vector.
-    #[inline]
-    #[must_use]
-    pub const fn new(bytes: Vec<u8>) -> Self {
-        Self(bytes)
-    }
+macro_rules! byte_vec {
+    ($ty:ident) => {
+        impl $ty {
+            /// Wraps an existing byte vector.
+            #[inline]
+            #[must_use]
+            pub const fn new(bytes: Vec<u8>) -> Self {
+                Self(bytes)
+            }
 
-    /// Returns the raw bytes.
-    #[inline]
-    #[must_use]
-    pub fn as_bytes(&self) -> &[u8] {
-        &self.0
-    }
+            /// Returns the raw bytes.
+            #[inline]
+            #[must_use]
+            pub fn as_bytes(&self) -> &[u8] {
+                &self.0
+            }
 
-    /// Consumes the buffer and returns the raw bytes.
-    #[inline]
-    #[must_use]
-    pub fn into_vec(self) -> Vec<u8> {
-        self.0
-    }
+            /// Consumes the value and returns the raw bytes.
+            #[inline]
+            #[must_use]
+            pub fn into_vec(self) -> Vec<u8> {
+                self.0
+            }
+        }
+
+        impl From<Vec<u8>> for $ty {
+            #[inline]
+            fn from(value: Vec<u8>) -> Self {
+                Self(value)
+            }
+        }
+
+        impl From<&[u8]> for $ty {
+            #[inline]
+            fn from(value: &[u8]) -> Self {
+                Self(value.to_vec())
+            }
+        }
+
+        impl AsRef<[u8]> for $ty {
+            #[inline]
+            fn as_ref(&self) -> &[u8] {
+                &self.0
+            }
+        }
+
+        impl Deref for $ty {
+            type Target = [u8];
+
+            #[inline]
+            fn deref(&self) -> &Self::Target {
+                &self.0
+            }
+        }
+    };
 }
 
-impl From<Vec<u8>> for ByteBuf {
-    #[inline]
-    fn from(value: Vec<u8>) -> Self {
-        Self(value)
-    }
-}
-
-impl From<&[u8]> for ByteBuf {
-    #[inline]
-    fn from(value: &[u8]) -> Self {
-        Self(value.to_vec())
-    }
-}
-
-impl AsRef<[u8]> for ByteBuf {
-    #[inline]
-    fn as_ref(&self) -> &[u8] {
-        &self.0
-    }
-}
-impl Deref for ByteBuf {
-    type Target = [u8];
-
-    #[inline]
-    fn deref(&self) -> &Self::Target {
-        &self.0
-    }
-}
-
+byte_vec!(ByteBuf);
 /// Arbitrary bytes that map to a Luau byte string.
 ///
 /// Unlike [`ByteBuf`], this type never emits a bridge marker. A JSON boundary
@@ -82,28 +88,9 @@ impl Deref for ByteBuf {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Bytes(Vec<u8>);
 
+byte_vec!(Bytes);
+
 impl Bytes {
-    /// Wraps an existing byte vector.
-    #[inline]
-    #[must_use]
-    pub const fn new(bytes: Vec<u8>) -> Self {
-        Self(bytes)
-    }
-
-    /// Returns the raw bytes.
-    #[inline]
-    #[must_use]
-    pub fn as_bytes(&self) -> &[u8] {
-        &self.0
-    }
-
-    /// Consumes the value and returns the raw bytes.
-    #[inline]
-    #[must_use]
-    pub fn into_vec(self) -> Vec<u8> {
-        self.0
-    }
-
     /// Returns the bytes as text when they are valid UTF-8.
     #[inline]
     #[must_use]
@@ -112,40 +99,10 @@ impl Bytes {
     }
 }
 
-impl From<Vec<u8>> for Bytes {
-    #[inline]
-    fn from(value: Vec<u8>) -> Self {
-        Self(value)
-    }
-}
-
-impl From<&[u8]> for Bytes {
-    #[inline]
-    fn from(value: &[u8]) -> Self {
-        Self(value.to_vec())
-    }
-}
-
 impl From<Utf8Text> for Bytes {
     #[inline]
     fn from(value: Utf8Text) -> Self {
         Self(value.0.into_bytes())
-    }
-}
-
-impl AsRef<[u8]> for Bytes {
-    #[inline]
-    fn as_ref(&self) -> &[u8] {
-        &self.0
-    }
-}
-
-impl Deref for Bytes {
-    type Target = [u8];
-
-    #[inline]
-    fn deref(&self) -> &Self::Target {
-        &self.0
     }
 }
 
