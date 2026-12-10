@@ -151,3 +151,136 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
         rust_ops(vec![Op::log("0".to_owned()), Op::log("0".to_owned())])
     );
 }
+
+#[test]
+fn strict_inkbit_shaped_note_resolve_runs_at_runtime() {
+    let script = compile_handler(
+        r#"
+use std::env::var_os;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+enum Target {
+    None,
+    Path(PathBuf),
+    NotAbsolute(String),
+}
+
+enum TargetRef<'a> {
+    None,
+    Path(&'a Path),
+    Owned(PathBuf),
+    NotAbsolute(&'a str),
+}
+
+fn usable_home(home: Option<OsString>) -> Option<OsString> {
+    home.filter(|value| Path::new(value).is_absolute())
+}
+
+fn resolve_ref(raw: &str) -> TargetRef<'_> {
+    let trimmed = raw;
+    if trimmed.is_empty() {
+        return TargetRef::None;
+    }
+    if trimmed == "~" || trimmed.starts_with("~/") {
+        let rest = trimmed.strip_prefix("~/").unwrap_or("");
+        return usable_home(var_os("HOME")).map_or(
+            TargetRef::NotAbsolute(trimmed),
+            |home| {
+                TargetRef::Owned(if trimmed == "~" {
+                    PathBuf::from(home)
+                } else {
+                    Path::new(&home).join(rest)
+                })
+            },
+        );
+    }
+    let path = Path::new(trimmed);
+    if path.is_absolute() {
+        TargetRef::Path(path)
+    } else {
+        TargetRef::NotAbsolute(trimmed)
+    }
+}
+
+fn resolve(raw: &str) -> Target {
+    match resolve_ref(raw) {
+        TargetRef::None => Target::None,
+        TargetRef::Path(path) => Target::Path(path.to_path_buf()),
+        TargetRef::Owned(path) => Target::Path(path),
+        TargetRef::NotAbsolute(value) => Target::NotAbsolute(value.to_owned()),
+    }
+}
+
+fn label(raw: &str) -> String {
+    match resolve(raw) {
+        Target::None => "none".to_owned(),
+        Target::Path(path) => format!("path:{}", path.to_string_lossy()),
+        Target::NotAbsolute(value) => format!("relative:{}", value.as_str()),
+    }
+}
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    Ok(vec![
+        Op::log(label("/tmp/note.md")),
+        Op::log(label("notes.md")),
+        Op::log(label("")),
+        Op::log(label("~/note.md")),
+    ])
+}
+"#,
+        true,
+    );
+    // The strict test host answers getenv with nil, so HOME is unset here
+    // and the `~` input takes the NotAbsolute arm.
+    let home = "relative:~/note.md".to_owned();
+    let expected = vec![
+        Op::log("path:/tmp/note.md".to_owned()),
+        Op::log("relative:notes.md".to_owned()),
+        Op::log("none".to_owned()),
+        Op::log(home),
+    ];
+    let mut doubled = expected.clone();
+    doubled.extend(expected);
+    let ctx = context("typed", "render", json!({ "source": "update" }));
+    let actual = noctalia_rs_luau::dispatch_strict(&ctx, &[("typed", &script)])
+        .expect("dispatch strict");
+    assert_eq!(rust_ops(actual), rust_ops(doubled));
+}
+
+#[test]
+fn strict_local_some_tuple_variant_binds_its_payload() {
+    let script = compile_handler(
+        r#"
+enum Choice {
+    Some(String),
+    None,
+}
+
+fn label(choice: Choice) -> String {
+    match choice {
+        Choice::Some(value) => value,
+        Choice::None => "no".to_owned(),
+    }
+}
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    Ok(vec![
+        Op::log(label(Choice::Some("yes".to_owned()))),
+        Op::log(label(Choice::None)),
+    ])
+}
+"#,
+        true,
+    );
+    let expected = vec![
+        Op::log("yes".to_owned()),
+        Op::log("no".to_owned()),
+        Op::log("yes".to_owned()),
+        Op::log("no".to_owned()),
+    ];
+    let ctx = context("typed", "render", json!({ "source": "update" }));
+    let actual = noctalia_rs_luau::dispatch_strict(&ctx, &[("typed", &script)])
+        .expect("dispatch strict");
+    assert_eq!(rust_ops(actual), rust_ops(expected));
+}

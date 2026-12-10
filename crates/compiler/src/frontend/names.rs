@@ -480,6 +480,9 @@ impl ItemIndex {
     fn imports_std_env(&self, unit: usize, name: &str) -> bool {
         self.imports_std_path(unit, name, &["std", "env"])
     }
+    fn imports_std_env_var_os(&self, unit: usize, name: &str) -> bool {
+        self.imports_std_path(unit, name, &["std", "env", "var_os"])
+    }
     fn imports_std_path(
         &self,
         unit: usize,
@@ -1563,8 +1566,14 @@ impl VisitMut for Resolver<'_> {
                     }
                 }
                 Ok(None) => {
-                    let known = self.known_external(&name)
-                        && (name != "drop" || self.drop_allowed);
+                    let known = (self.known_external(&name)
+                        && (name != "drop" || self.drop_allowed))
+                        || self.index.imports_std_env_var_os(self.unit, &name);
+                    if name != "var_os"
+                        && self.index.imports_std_env_var_os(self.unit, &name)
+                    {
+                        Self::rename_segment(&mut node.path, 0, "var_os");
+                    }
                     if name == "drop" && !self.drop_allowed {
                         self.fail(
                             ident.span(),
