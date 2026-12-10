@@ -668,7 +668,7 @@ corpus md5 snapshot (4,590 files) is identical before and after every run.
 | off | 1,067 | 1,067 | 0 | 0 | 1,067 |
 
 Auto work OK counts its 254 compiled entries plus 813 bridged entries
-(805 compile failures kept on the bridge, including 8 handlers not found in
+(805 compile failures kept on the bridge plus 8 handlers not found in
 crate source, and no fatal errors). Off runs no compiler.
 
 Strict lost 10 entries against `8f80efd` (139 to 129) and gained none. All
@@ -684,10 +684,13 @@ the wrong target or could not express the control flow:
 The 10 entries are `dnf-updater/widget[0]`, `dropkitty/widget[0]`,
 `hypr-layout-switcher/service[0]`, `hyprland-visual-editor/service[0]`,
 `misr-quran-radio/widget[0]`, `mxmouse/widget[0]`, `spotify-lyrics/service[0]`,
-`upbeat/widget[0]`, `voxtype/widget[0]`, and `wayvibes/widget[0]`. Each now
-fails with `file:line:column` in strict and keeps its bridge in auto. Auto
-lost 16 compiled scripts against `8f80efd` (270 to 254) in the same classes
-plus one native `&mut` parameter rejection. No entry panicked.
+`upbeat/widget[0]`, `voxtype/widget[0]`, and `wayvibes/widget[0]`. Nine now
+fail with `file:line:column` in strict and keep their bridge in auto.
+`hyprland-visual-editor/service[0]` still generates a compiled script in
+auto. Auto lost 16 compiled scripts against `8f80efd` (270 to 254): 12
+dereference assignments, 3 match-as-value entries, and 1 native `&mut`
+parameter rejection, and none from the loop-condition class. No entry
+panicked.
 
 Baselines for this measure live in `.tmp/corpus-scan/`, labelled with
 `62621fd`: `md5/62621fd.json`, `results/62621fd-{strict,auto,off}-entry.json`,
