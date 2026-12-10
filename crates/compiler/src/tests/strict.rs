@@ -2459,7 +2459,8 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 /// Proven std storage keeps working through a qualified path, a std glob,
-/// a grouped std import, and a qualified wrapper around an imported lock.
+/// and a grouped std import. Writes through a lazy wrapper fail closed
+/// regardless of provenance, covered by the lazy static rejection test.
 #[test]
 fn strict_writes_through_proven_std_guard_storage_forms() {
     let qualified = r#"
@@ -2495,16 +2496,4 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     let output =
         compile_strict_assets(grouped_rwlock, &[]).expect("grouped std RwLock");
     assert!(output.contains("__static_main__LOCK = 5"), "{output}");
-
-    let qualified_lazy = r#"
-use std::sync::Mutex;
-static STATE: std::sync::LazyLock<Mutex<i64>> = std::sync::LazyLock::new(|| Mutex::new(0));
-fn handler(_ctx: &Context) -> Result<Vec<Op>> {
-    *STATE.lock().unwrap() = 5;
-    Ok(vec![Op::log("done")])
-}
-"#;
-    let output = compile_strict_assets(qualified_lazy, &[])
-        .expect("qualified std LazyLock");
-    assert!(output.contains("__static_main__STATE = 5"), "{output}");
 }
