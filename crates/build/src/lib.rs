@@ -1983,6 +1983,7 @@ fn write_luau_sources(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     #[test]
@@ -3014,5 +3015,39 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
         assert_eq!(bytes.as_slice(), b"asset");
         assert_eq!(changed.as_slice(), b"changed");
         Ok(())
+    }
+
+    // The staged script name always ends in one .luau suffix and staging
+    // the staged name again changes nothing.
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(128))]
+
+        #[test]
+        fn script_file_is_idempotent_with_one_suffix(
+            name in "[a-zA-Z0-9_.-]{0,20}",
+        ) {
+            let once = script_file(&name);
+            prop_assert!(once.to_ascii_lowercase().ends_with(".luau"));
+            prop_assert_eq!(script_file(&once), once);
+        }
+
+        #[test]
+        fn safe_relative_path_never_escapes(
+            path in "[a-zA-Z0-9_./\\\\-]{0,24}",
+        ) {
+            match safe_relative_path(&path, "test") {
+                Ok(found) => {
+                    prop_assert!(found.is_relative());
+                    prop_assert!(found.components().all(|part| matches!(
+                        part,
+                        std::path::Component::Normal(_)
+                    )));
+                }
+                Err(_) => {
+                    // Rejection is always safe. Acceptance above is the
+                    // containment half of the property.
+                }
+            }
+        }
     }
 }

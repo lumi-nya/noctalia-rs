@@ -17,3 +17,6 @@ toml.workspace = true
 [lints.clippy]
 excessive_nesting = "allow"
 too_many_arguments = "allow"
+
+[dev-dependencies]
+proptest = "1.12.0"

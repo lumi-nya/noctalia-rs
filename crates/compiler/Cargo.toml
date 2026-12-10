@@ -21,3 +21,6 @@ needless_return       = "allow"
 redundant_closure     = "allow"
 too_many_arguments    = "allow"
 while_let_loop        = "allow"
+
+[dev-dependencies]
+proptest = "1.12.0"

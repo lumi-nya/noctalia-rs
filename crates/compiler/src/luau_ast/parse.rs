@@ -28,12 +28,6 @@ struct Parser<'a> {
     opaque: bool,
 }
 
-const KEYWORDS: &[&str] = &[
-    "and", "break", "do", "else", "elseif", "end", "false", "for", "function",
-    "if", "in", "local", "nil", "not", "or", "repeat", "return", "then",
-    "true", "until", "while",
-];
-
 /// Returns the opener and closer lengths of a long comment at `rest`.
 fn long_comment_close(rest: Option<&str>) -> Option<(usize, String)> {
     let rest = rest?.strip_prefix("--")?;
@@ -324,7 +318,7 @@ impl<'a> Parser<'a> {
             }
         }
         let name = self.slice(start, self.pos);
-        if KEYWORDS.contains(&name.as_str()) {
+        if crate::is_luau_keyword(&name) {
             return Err(());
         }
         Ok(name)

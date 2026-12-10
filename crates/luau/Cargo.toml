@@ -18,3 +18,4 @@ excessive_nesting = "allow"
 
 [dev-dependencies]
 noctalia-rs-compiler.workspace = true
+proptest = "1.12.0"
