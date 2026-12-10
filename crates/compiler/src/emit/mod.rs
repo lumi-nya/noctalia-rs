@@ -96,6 +96,8 @@ impl<'a> Emitter<'a> {
             inline_budget: MAX_INLINE_CALLS,
             local_helpers: BTreeMap::new(),
             helper_null: BTreeSet::new(),
+            deref_places: vec![HashMap::new()],
+            let_scope_saves: Vec::new(),
             local_defs: String::new(),
             helper_result: false,
             helper_pair: false,
@@ -461,6 +463,7 @@ impl<'a> Emitter<'a> {
         self.kw_scopes.push(HashMap::new());
         self.constant_scopes.push(HashMap::new());
         self.char_scopes.push(HashMap::new());
+        self.deref_places.push(HashMap::new());
     }
 
     pub(super) fn pop_scope(&mut self) {
@@ -470,6 +473,7 @@ impl<'a> Emitter<'a> {
         self.kw_scopes.pop();
         self.constant_scopes.pop();
         self.char_scopes.pop();
+        self.deref_places.pop();
     }
 
     pub(super) fn unmark_chars(&mut self, name: &str) {
@@ -566,7 +570,17 @@ pub(crate) struct LocalStatic {
     pub(crate) guard: bool,
 }
 
+/// Proven storage behind a bound `&mut` local or lock guard. `kind` is the
+/// backing static kind for guards, so a lazy or once slot stays rejected.
+#[derive(Clone)]
+pub(crate) struct DerefPlace {
+    pub(crate) text: String,
+    pub(crate) kind: Option<StaticKind>,
+}
 pub(crate) type LocalStatics = Vec<HashMap<String, LocalStatic>>;
+
+pub(crate) type LetScopeSave = (String, Option<Ty>, Option<usize>);
+pub(crate) type LetScopeSaves = Vec<Vec<LetScopeSave>>;
 
 pub(crate) type PatternBindings = Vec<(String, String)>;
 
@@ -664,6 +678,8 @@ pub(crate) struct Emitter<'a> {
     inline_budget: usize,
     local_helpers: BTreeMap<String, String>,
     helper_null: BTreeSet<String>,
+    deref_places: Vec<HashMap<String, Option<DerefPlace>>>,
+    let_scope_saves: LetScopeSaves,
     local_defs: String,
     helper_result: bool,
     helper_pair: bool,

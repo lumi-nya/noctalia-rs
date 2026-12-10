@@ -129,6 +129,12 @@ impl<'a> Emitter<'a> {
                         "take() needs a variable, field or index to clear",
                     ));
                 }
+                if !self.statement_free_place(target) {
+                    return Err(Error::at(
+                        call.method.span(),
+                        "take() needs a variable, field or index to clear",
+                    ));
+                }
                 let value = self.temp();
                 self.line(&format!("local {value} = {receiver}"));
                 let mut is_local = false;

@@ -1,7 +1,9 @@
 use super::*;
+use syn::visit::Visit as _;
 
 impl<'a> Emitter<'a> {
     pub(super) fn stmt(&mut self, stmt: &Stmt) -> Result<(), Error> {
+        self.invalidate_escaped_places(stmt);
         match stmt {
             Stmt::Local(local) => self.local(local),
             Stmt::Item(syn::Item::Static(item)) => self.local_static(item),
@@ -220,6 +222,7 @@ impl<'a> Emitter<'a> {
                 match element {
                     Pat::Ident(pattern) => {
                         let name = self.binding_name(pattern)?;
+                        self.clear_place_alias(&name);
                         let index = names.len();
                         if let Some(TupleShape::Tuple(parts)) =
                             shapes.get(index)
@@ -290,6 +293,7 @@ impl<'a> Emitter<'a> {
                 self.containers.insert(name.clone(), kind);
             }
             self.push(&name, ty);
+            self.clear_place_alias(&name);
             let lua = self.bind_name(&name);
             self.line(&format!("local {lua} = nil"));
             return Ok(());
@@ -300,6 +304,7 @@ impl<'a> Emitter<'a> {
             let lua = self.bind_name(&name);
             self.line(&format!("local {lua} = {}", empty_array()));
             self.push(&name, Ty::OPS);
+            self.clear_place_alias(&name);
             return Ok(());
         }
         if let Expr::Macro(mac) = &*init.expr
@@ -313,12 +318,14 @@ impl<'a> Emitter<'a> {
                 let lua = self.bind_name(&name);
                 self.line(&format!("local {lua} = nil"));
                 self.push(&name, Ty::OPS);
+                self.clear_place_alias(&name);
                 return Ok(());
             }
             let (text, ty) = self.list(&items)?;
             let lua = self.bind_name(&name);
             self.line(&format!("local {lua} = {text}"));
             self.push(&name, ty);
+            self.clear_place_alias(&name);
             return Ok(());
         }
         if is_default_call(&init.expr) {
@@ -328,6 +335,7 @@ impl<'a> Emitter<'a> {
             let lua = self.bind_name(&name);
             self.line(&format!("local {lua} = {text}"));
             self.push(&name, type_hint(hint));
+            self.clear_place_alias(&name);
             return Ok(());
         }
         if let Expr::Match(item) = strip_reference(&init.expr)
@@ -528,6 +536,7 @@ impl<'a> Emitter<'a> {
             ty.null = true;
         }
         self.push(&name, ty);
+        self.record_place_alias(&name, &init.expr, &text);
         Ok(())
     }
 
@@ -559,6 +568,7 @@ impl<'a> Emitter<'a> {
             let lua = self.bind_name(&name);
             self.line(&format!("local {lua} = {text}"));
             self.push(&name, binding);
+            self.clear_place_alias(&name);
         }
         Ok(())
     }
@@ -590,23 +600,114 @@ impl<'a> Emitter<'a> {
             Expr::Match(item) => self.match_stmt(item, false),
             Expr::ForLoop(item) => self.for_stmt(item),
             Expr::While(item) => {
-                let staged = self.staged();
-                let before = self.out.len();
-                let condition = match strip_reference(&item.cond) {
-                    Expr::Let(condition) => self.let_condition(condition)?,
-                    other => self.expr(other)?.0,
-                };
-                if self.staged() != staged || self.out.len() != before {
+                if condition_has_break(&item.cond) {
                     return Err(Error::at(
                         item.cond.span(),
-                        "a helper call in a loop condition would be evaluated once for the whole loop; bind its arguments to locals before the loop",
+                        "break or continue inside a loop condition helper cannot be raised to the loop top",
                     ));
                 }
-                self.line(&format!("while {condition} do"));
+                let staged = self.staged();
+                let before = self.out.len();
+                let let_item = match strip_reference(&item.cond) {
+                    Expr::Let(condition) => Some(condition),
+                    _ => None,
+                };
+                let let_frame = condition_contains_let(&item.cond);
+                if let_frame {
+                    self.push_let_frame();
+                }
+                let condition_result = match let_item {
+                    Some(condition_item) => {
+                        self.let_condition_pair(condition_item).map(
+                            |(text, bindings, ty)| (text, Some((bindings, ty))),
+                        )
+                    }
+                    None => self.expr(&item.cond).map(|(text, _)| (text, None)),
+                };
+                let (condition, let_bindings) = match condition_result {
+                    Ok(pair) => pair,
+                    Err(error) => {
+                        if let_frame {
+                            self.pop_let_frame();
+                        }
+                        return Err(error);
+                    }
+                };
+                let chunk = self.out[before..].to_owned();
+                self.out.truncate(before);
+                let rewrite = let_bindings.is_some()
+                    || let_frame
+                    || self.staged() != staged;
+                if !rewrite && !chunk.trim().is_empty() {
+                    return Err(Error::at(
+                        item.cond.span(),
+                        "a loop condition that emits statements is not supported",
+                    ));
+                }
+                if !rewrite {
+                    self.line(&format!("while {condition} do"));
+                    self.indent = self.indent.saturating_add(1);
+                    self.statement_block(&item.body)?;
+                    self.indent = self.indent.saturating_sub(1);
+                    self.line("end");
+                    return Ok(());
+                }
+                if chunk_has_top_level_break(&chunk) {
+                    if let_frame {
+                        self.pop_let_frame();
+                    }
+                    return Err(Error::at(
+                        item.cond.span(),
+                        "break or continue inside a loop condition helper cannot be raised to the loop top",
+                    ));
+                }
+                let class = if let_bindings.is_some() {
+                    self.pending_class.take()
+                } else {
+                    None
+                };
+                self.line("while true do");
                 self.indent = self.indent.saturating_add(1);
-                self.statement_block(&item.body)?;
+                self.push_scope();
+                for chunk_line in chunk.lines() {
+                    if chunk_line.trim().is_empty() {
+                        self.out.push('\n');
+                    } else {
+                        self.out.push_str("  ");
+                        self.out.push_str(chunk_line);
+                        self.out.push('\n');
+                    }
+                }
+                if let Some((bindings, ty)) = let_bindings {
+                    let pattern = &let_item.expect("while let").pat;
+                    for (name, text) in bindings {
+                        let binding = self.binding_ty(pattern, &name, ty);
+                        let lua = self.bind_name(&name);
+                        if is_identifier(&text) {
+                            self.line(&format!("local {lua} = {text}"));
+                            if let Some(class) = &class {
+                                self.classes.insert(lua.clone(), class.clone());
+                            }
+                        } else {
+                            self.line(&format!("local {lua} = nil"));
+                            self.line(&format!(
+                                "if {condition} then {lua} = {text} end"
+                            ));
+                        }
+                        self.record_let_save(&name);
+                        self.push(&name, binding);
+                        self.clear_place_alias(&name);
+                    }
+                }
+                self.line(&format!("if not ({condition}) then break end"));
+                let result = self.statement_block(&item.body);
+                self.pop_scope();
+                if let_frame {
+                    self.pop_let_frame();
+                }
                 self.indent = self.indent.saturating_sub(1);
                 self.line("end");
+                result?;
                 Ok(())
             }
             Expr::Loop(item) => {
@@ -906,6 +1007,62 @@ impl<'a> Emitter<'a> {
         Ok((condition, bindings, ty))
     }
 
+    pub(super) fn push_let_frame(&mut self) {
+        self.kw_scopes.push(HashMap::new());
+        self.deref_places.push(HashMap::new());
+        self.let_scope_saves.push(Vec::new());
+    }
+
+    pub(super) fn record_let_save(&mut self, name: &str) {
+        let mut saved: LetScopeSave = (name.to_owned(), None, None);
+        for (index, scope) in self.scopes.iter().enumerate().rev() {
+            if let Some(ty) = scope.get(name) {
+                saved = (name.to_owned(), Some(*ty), Some(index));
+                break;
+            }
+        }
+        if let Some(saves) = self.let_scope_saves.last_mut()
+            && !saves.iter().any(|(saved_name, _, _)| saved_name == name)
+        {
+            saves.push(saved);
+        }
+    }
+    pub(super) fn pop_let_frame(&mut self) {
+        self.kw_scopes.pop();
+        self.deref_places.pop();
+        let Some(saves) = self.let_scope_saves.pop() else {
+            return;
+        };
+        for (name, saved_ty, saved_at) in saves {
+            for scope in self.scopes.iter_mut().rev() {
+                if scope.remove(&name).is_some() {
+                    break;
+                }
+            }
+            if let (Some(ty), Some(at)) = (saved_ty, saved_at) {
+                if at < self.scopes.len() {
+                    self.scopes[at].insert(name, ty);
+                } else if let Some(scope) = self.scopes.last_mut() {
+                    scope.insert(name, ty);
+                }
+            }
+        }
+    }
+    fn shadow_bind_name(&mut self, name: &str) -> String {
+        if self.lookup(name).is_none() {
+            return self.bind_name(name);
+        }
+        let mut candidate = format!("{name}__let");
+        let mut suffix = 1;
+        while self.declared(&candidate) {
+            suffix += 1;
+            candidate = format!("{name}__let{suffix}");
+        }
+        if let Some(scope) = self.kw_scopes.last_mut() {
+            scope.insert(name.to_owned(), candidate.clone());
+        }
+        candidate
+    }
     pub(super) fn let_condition(
         &mut self,
         item: &syn::ExprLet,
@@ -914,19 +1071,19 @@ impl<'a> Emitter<'a> {
         let class = self.pending_class.take();
         for (name, text) in bindings {
             let binding = self.binding_ty(&item.pat, &name, ty);
-            let lua = self.bind_name(&name);
+            let lua = self.shadow_bind_name(&name);
             if is_identifier(&text) {
                 self.line(&format!("local {lua} = {text}"));
                 if let Some(class) = &class {
                     self.classes.insert(lua.clone(), class.clone());
                 }
             } else {
-                if self.lookup(&name).is_none() {
-                    self.line(&format!("local {lua} = nil"));
-                }
+                self.line(&format!("local {lua} = nil"));
                 self.line(&format!("if {condition} then {lua} = {text} end"));
             }
+            self.record_let_save(&name);
             self.push(&name, binding);
+            self.clear_place_alias(&name);
         }
         Ok(condition)
     }
@@ -941,14 +1098,33 @@ impl<'a> Emitter<'a> {
         let Some((condition, block)) = chain.first().copied() else {
             return self.emit_else(else_branch, tail);
         };
-        let (condition, _) = match condition {
-            Expr::Let(item) => (self.let_condition(item)?, Ty::BOOL),
-            other => self.expr(other)?,
+        let let_condition_frame = condition_contains_let(condition);
+        if let_condition_frame {
+            self.push_let_frame();
+        }
+        let condition_result = match condition {
+            Expr::Let(item) => {
+                self.let_condition(item).map(|text| (text, Ty::BOOL))
+            }
+            other => self.expr(other),
+        };
+        let (condition, _) = match condition_result {
+            Ok(pair) => pair,
+            Err(error) => {
+                if let_condition_frame {
+                    self.pop_let_frame();
+                }
+                return Err(error);
+            }
         };
         let keyword = if elseif { "elseif" } else { "if" };
         self.line(&format!("{keyword} {condition} then"));
         self.indent = self.indent.saturating_add(1);
-        self.block_inner(block, tail)?;
+        let block_result = self.block_inner(block, tail);
+        if let_condition_frame {
+            self.pop_let_frame();
+        }
+        block_result?;
         self.indent = self.indent.saturating_sub(1);
         if chain.len() > 1 {
             if !simple_condition(chain[1].0) {
@@ -1083,6 +1259,7 @@ impl<'a> Emitter<'a> {
                 let lua = self.bind_name(&name);
                 self.line(&format!("local {lua} = {text}"));
                 self.push(&name, self.binding_ty(pattern, &name, scrutinee_ty));
+                self.clear_place_alias(&name);
             }
             let body = self.arm_body(&arm.body, tail);
             self.pop_scope();
@@ -1109,6 +1286,7 @@ impl<'a> Emitter<'a> {
             let lua = self.bind_name(&name);
             self.line(&format!("local {lua} = {text}"));
             self.push(&name, self.binding_ty(pattern, &name, scrutinee_ty));
+            self.clear_place_alias(&name);
         }
         let Some(guard) = guard else { unreachable!() };
         let saved_out = std::mem::take(&mut self.out);
@@ -1415,6 +1593,7 @@ impl<'a> Emitter<'a> {
             let lua = self.bind_name(name);
             self.line(&format!("local {lua} = {}", quote(event)));
             self.push(name, Ty::STR);
+            self.clear_place_alias(name);
         }
         let class = label.and_then(events::payload_struct);
         for name in bindings {
@@ -1432,6 +1611,7 @@ impl<'a> Emitter<'a> {
                 self.classes.insert(lua.clone(), class.to_owned());
             }
             self.push(&name, Ty::VALUE);
+            self.clear_place_alias(&name);
         }
         let result = self.inline_arm(&arm.body, tail);
         self.pop_scope();
@@ -2090,6 +2270,44 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
+    fn loop_producer(
+        &mut self,
+        iterable: &Expr,
+    ) -> Result<Option<LoopProducer>, Error> {
+        let Expr::MethodCall(call) = strip_reference(iterable) else {
+            return Ok(None);
+        };
+        let method = call.method.to_string();
+        match method.as_str() {
+            "as_bytes" | "into_bytes" | "bytes" | "chars" => {
+                let (receiver_text, receiver_ty) = self.expr(&call.receiver)?;
+                if matches!(method.as_str(), "as_bytes" | "into_bytes")
+                    && !receiver_ty.is_string()
+                {
+                    return Err(Error::at(
+                        call.method.span(),
+                        format!(
+                            "`{method}()` in a loop needs a proven string receiver"
+                        ),
+                    ));
+                }
+                let (text, elem) = if method == "chars" {
+                    (
+                        super::methods::string::char_table(&receiver_text),
+                        Ty::STR,
+                    )
+                } else {
+                    (
+                        super::methods::string::byte_table(&receiver_text),
+                        Ty::INT,
+                    )
+                };
+                Ok(Some((text, Ty::LIST, elem)))
+            }
+            "iter" | "into_iter" => self.loop_producer(&call.receiver),
+            _ => Ok(None),
+        }
+    }
     fn for_stmt(&mut self, item: &syn::ExprForLoop) -> Result<(), Error> {
         let mut bindings: Vec<Option<String>> = Vec::new();
         match &*item.pat {
@@ -2129,8 +2347,7 @@ impl<'a> Emitter<'a> {
             false
         };
         if let Expr::Range(range) = iterable
-            && let Some(name) = bindings.first().and_then(Option::as_deref)
-            && bindings.len() == 1
+            && (bindings.len() == 1 || (enumerate && bindings.len() == 2))
         {
             let start = match range.start.as_deref() {
                 Some(start) => self.expr(start)?.0,
@@ -2149,10 +2366,25 @@ impl<'a> Emitter<'a> {
             } else {
                 format!("({end}) - 1")
             };
-            self.push(name, Ty::INT);
-            let lua_name = self.bind_name(name);
+            let first_name = bindings.first().cloned().flatten();
+            let lua_name = match &first_name {
+                Some(name) => {
+                    self.push(name, Ty::INT);
+                    self.clear_place_alias(name);
+                    self.bind_name(name)
+                }
+                None => self.temp(),
+            };
             self.line(&format!("for {lua_name} = {start}, {end} do"));
             self.indent = self.indent.saturating_add(1);
+            if enumerate && bindings.len() == 2 {
+                if let Some(second) = bindings[1].as_deref() {
+                    self.push(second, Ty::INT);
+                    self.clear_place_alias(second);
+                    let second_lua = self.bind_name(second);
+                    self.line(&format!("local {second_lua} = {lua_name}"));
+                }
+            }
             self.statement_block(&item.body)?;
             self.indent = self.indent.saturating_sub(1);
             self.line("end");
@@ -2165,7 +2397,14 @@ impl<'a> Emitter<'a> {
             ));
         }
         let is_iterator = false;
-        let (text, ty) = self.expr(iterable)?;
+        let mut producer_elem: Option<Ty> = None;
+        let (text, ty) = match self.loop_producer(iterable)? {
+            Some((text, ty, elem)) => {
+                producer_elem = Some(elem);
+                (text, ty)
+            }
+            None => self.expr(iterable)?,
+        };
         let lua_bindings = bindings
             .iter()
             .map(|binding| match binding.as_deref() {
@@ -2182,6 +2421,7 @@ impl<'a> Emitter<'a> {
             self.line(&format!("local {source} = {values}"));
             let name = bindings[0].clone().unwrap_or_default();
             self.push(&name, Ty::STR);
+            self.clear_place_alias(&name);
             self.line(&format!("for _, {name} in ipairs({source}) do"));
             self.indent = self.indent.saturating_add(1);
             self.statement_block(&item.body)?;
@@ -2234,6 +2474,7 @@ impl<'a> Emitter<'a> {
                             raw,
                             if sorted { Ty::VALUE } else { Ty::STR },
                         );
+                        self.clear_place_alias(raw);
                     }
                     if sorted {
                         self.line(&format!(
@@ -2249,6 +2490,7 @@ impl<'a> Emitter<'a> {
                     for (position, raw) in bindings.iter().flatten().enumerate()
                     {
                         self.push(raw, self.key_ty(position));
+                        self.clear_place_alias(raw);
                     }
                     self.line(&format!("local {first} = {keys}[{position}]"));
                     self.line(&format!("local {second} = {source}[{first}]"));
@@ -2283,6 +2525,7 @@ impl<'a> Emitter<'a> {
             for (position, name) in bindings.iter().enumerate() {
                 let Some(name) = name else { continue };
                 self.push(name, Ty::VALUE);
+                self.clear_place_alias(name);
                 self.line(&format!(
                     "local {} = {source}[{index}][{}]",
                     lua_bindings[position],
@@ -2302,6 +2545,7 @@ impl<'a> Emitter<'a> {
             let second = lua_bindings[1].clone();
             for (position, name) in bindings.iter().flatten().enumerate() {
                 self.push(name, self.key_ty(position));
+                self.clear_place_alias(name);
             }
             self.line(&format!(
                 "for {first}, {second} in pairs(type({source}) == \"table\" and {source} or {{}}) do"
@@ -2335,9 +2579,10 @@ impl<'a> Emitter<'a> {
             let binding_ty = if enumerate && position == 0 {
                 Ty::INT
             } else {
-                Ty::VALUE
+                producer_elem.unwrap_or(Ty::VALUE)
             };
             self.push(name, binding_ty);
+            self.clear_place_alias(name);
             self.line(&format!("local {} = {value}", lua_bindings[position]));
         }
         self.line(&format!(
@@ -2666,38 +2911,302 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    fn guard_place<'e>(&mut self, expr: &'e Expr) -> Option<&'e Expr> {
+    fn place_alias(&self, name: &str) -> Option<DerefPlace> {
+        for scope in self.deref_places.iter().rev() {
+            if let Some(place) = scope.get(name) {
+                return place.clone();
+            }
+        }
+        None
+    }
+
+    pub(super) fn clear_place_alias(&mut self, name: &str) {
+        if let Some(scope) = self.deref_places.last_mut() {
+            scope.insert(name.to_owned(), None);
+        }
+    }
+
+    fn clear_place_alias_everywhere(&mut self, name: &str) {
+        for scope in &mut self.deref_places {
+            scope.insert(name.to_owned(), None);
+        }
+    }
+
+    fn set_place_alias(&mut self, name: &str, place: DerefPlace) {
+        if let Some(scope) = self.deref_places.last_mut() {
+            scope.insert(name.to_owned(), Some(place));
+        }
+    }
+
+    fn is_stable_mut_place(&self, expr: &Expr) -> bool {
+        match strip_reference(expr) {
+            Expr::Path(_) => true,
+            Expr::Field(field) => self.is_stable_mut_place(&field.base),
+            Expr::Index(index) => {
+                matches!(strip_reference(&index.index), Expr::Lit(_))
+                    && self.is_stable_mut_place(&index.expr)
+            }
+            Expr::Unary(unary) if matches!(unary.op, UnOp::Deref(_)) => {
+                path_ident(strip_reference(&unary.expr))
+                    .is_some_and(|name| self.place_alias(&name).is_some())
+            }
+            _ => false,
+        }
+    }
+    fn record_place_alias(&mut self, name: &str, init: &Expr, text: &str) {
+        self.clear_place_alias(name);
+        let mut peeled = init;
+        loop {
+            match peeled {
+                Expr::Paren(paren) => peeled = &paren.expr,
+                Expr::Group(group) => peeled = &group.expr,
+                _ => break,
+            }
+        }
+        if let Expr::Reference(reference) = peeled
+            && reference.mutability.is_some()
+        {
+            let inner = strip_reference(&reference.expr);
+            if self.is_stable_mut_place(inner) {
+                let kind = self.place_root_static_kind(inner);
+                let recorded = match strip_reference(inner) {
+                    Expr::Unary(unary)
+                        if matches!(unary.op, UnOp::Deref(_)) =>
+                    {
+                        path_ident(strip_reference(&unary.expr))
+                            .and_then(|root| self.place_alias(&root))
+                            .map(|place| place.text)
+                            .unwrap_or_else(|| text.to_owned())
+                    }
+                    _ => text.to_owned(),
+                };
+                self.set_place_alias(
+                    name,
+                    DerefPlace {
+                        text: recorded,
+                        kind,
+                    },
+                );
+            }
+        }
+        if matches!(strip_reference(init), Expr::Reference(_)) {
+            return;
+        }
+        let Some(root) = self.guard_place_bound(init) else {
+            return;
+        };
+        let Some((place_text, kind)) = self.guard_root_place(root) else {
+            return;
+        };
+        self.set_place_alias(
+            name,
+            DerefPlace {
+                text: place_text,
+                kind: Some(kind),
+            },
+        );
+    }
+
+    fn guard_root_place(
+        &mut self,
+        root: &Expr,
+    ) -> Option<(String, StaticKind)> {
+        let Expr::Path(path) = root else {
+            return None;
+        };
+        if let Some(ident) = path.path.get_ident() {
+            let name = ident.to_string();
+            if let Some(local) = self
+                .local_statics
+                .iter()
+                .rev()
+                .find_map(|scope| scope.get(&name))
+            {
+                return Some((local.name.clone(), local.kind));
+            }
+            let (module, item) = self
+                .program
+                .resolve_static(&self.module, std::slice::from_ref(&name))?;
+            let def = self
+                .register_static(&module, &item.ident.to_string())
+                .ok()?;
+            return Some((def.name, def.kind));
+        }
+        let segments = path_segments(&path.path)?;
+        let (module, item) =
+            self.program.resolve_static(&self.module, &segments)?;
+        let def = self
+            .register_static(&module, &item.ident.to_string())
+            .ok()?;
+        Some((def.name, def.kind))
+    }
+
+    fn place_root_static_kind(&self, expr: &Expr) -> Option<StaticKind> {
         let mut current = strip_reference(expr);
-        if let Expr::MethodCall(call) = current {
-            match call.method.to_string().as_str() {
-                "unwrap" => {
-                    current = strip_reference(&call.receiver);
+        loop {
+            match current {
+                Expr::Field(field) => current = strip_reference(&field.base),
+                Expr::Index(index) => current = strip_reference(&index.expr),
+                Expr::Unary(unary) if matches!(unary.op, UnOp::Deref(_)) => {
+                    current = strip_reference(&unary.expr);
                 }
-                "expect" => {
-                    // A message with an effect would have to run before the
-                    // right side, which this lowering cannot order yet.
-                    let argument = call.args.first()?;
-                    if !matches!(
-                        strip_reference(argument),
-                        Expr::Lit(ExprLit {
-                            lit: Lit::Str(_),
-                            ..
-                        })
-                    ) {
-                        return None;
+                _ => break,
+            }
+        }
+        let Expr::Path(path) = current else {
+            return None;
+        };
+        if let Some(ident) = path.path.get_ident() {
+            let name = ident.to_string();
+            if let Some(local) = self
+                .local_statics
+                .iter()
+                .rev()
+                .find_map(|scope| scope.get(&name))
+            {
+                return Some(local.kind);
+            }
+            let (_, item) = self
+                .program
+                .resolve_static(&self.module, std::slice::from_ref(&name))?;
+            return Some(static_kind(&item.ty));
+        }
+        let segments = path_segments(&path.path)?;
+        let (_, item) = self.program.resolve_static(&self.module, &segments)?;
+        Some(static_kind(&item.ty))
+    }
+
+    fn alias_target_text(
+        &self,
+        expr: &Expr,
+        span: proc_macro2::Span,
+    ) -> Result<Option<String>, Error> {
+        let Some(name) = path_ident(expr) else {
+            return Ok(None);
+        };
+        let Some(place) = self.place_alias(&name) else {
+            return Ok(None);
+        };
+        if let Some(kind) = place.kind {
+            Self::reject_lazy_static_write(kind, span)?;
+        }
+        Ok(Some(place.text))
+    }
+
+    fn invalidate_escaped_places(&mut self, stmt: &Stmt) {
+        let mut keys = BTreeSet::new();
+        for scope in &self.deref_places {
+            keys.extend(scope.keys().cloned());
+        }
+        let names: Vec<String> = keys
+            .into_iter()
+            .filter(|key| self.place_alias(key).is_some())
+            .collect();
+        if names.is_empty() {
+            return;
+        }
+        let mut visitor = EscapeVisit {
+            names: names.iter().cloned().collect(),
+            escaped: BTreeSet::new(),
+            through: false,
+        };
+        visitor.visit_stmt(stmt);
+        for name in visitor.escaped {
+            self.clear_place_alias_everywhere(&name);
+        }
+    }
+    fn assign_base(
+        &mut self,
+        base_expr: &Expr,
+        is_local: &mut bool,
+        span: proc_macro2::Span,
+    ) -> Result<String, Error> {
+        if let Some(text) = self.alias_target_text(base_expr, span)? {
+            return Ok(text);
+        }
+        if let Some(place) = self.guard_place(base_expr) {
+            return self.assign_target(place, is_local);
+        }
+        if unproven_guard_chain(base_expr) {
+            return Err(Error::at(
+                span,
+                "an assignment target must be a local, a field, an index, or a dereferenced static; a read guard or unproven guard chain cannot be written through",
+            ));
+        }
+        match strip_reference(base_expr) {
+            Expr::Path(_) | Expr::Field(_) | Expr::Index(_) => {
+                self.assign_target(base_expr, is_local)
+            }
+            Expr::Unary(unary) if matches!(unary.op, UnOp::Deref(_)) => {
+                self.assign_target(base_expr, is_local)
+            }
+            _ => {
+                let (text, _) = self.expr(base_expr)?;
+                if text.is_empty() {
+                    return Err(Error::at(
+                        base_expr.span(),
+                        "an assignment target must be a local, a field, an index, or a dereferenced static; the base has no value to write through",
+                    ));
+                }
+                let temp = self.temp();
+                self.line(&format!("local {temp} = {text}"));
+                Ok(temp)
+            }
+        }
+    }
+    fn guard_place<'e>(&mut self, expr: &'e Expr) -> Option<&'e Expr> {
+        self.guard_place_inner(expr, false)
+    }
+
+    fn guard_place_bound<'e>(&mut self, expr: &'e Expr) -> Option<&'e Expr> {
+        self.guard_place_inner(expr, true)
+    }
+
+    fn guard_place_inner<'e>(
+        &mut self,
+        expr: &'e Expr,
+        bound: bool,
+    ) -> Option<&'e Expr> {
+        let mut current = strip_reference(expr);
+        loop {
+            match current {
+                Expr::Try(item) if bound => {
+                    current = strip_reference(&item.expr);
+                }
+                Expr::Try(_) => break,
+                Expr::MethodCall(call) => {
+                    match call.method.to_string().as_str() {
+                        "unwrap" => {
+                            current = strip_reference(&call.receiver);
+                        }
+                        "map_err" if bound => {
+                            current = strip_reference(&call.receiver);
+                        }
+                        "map_err" => break,
+                        "expect" => {
+                            let argument = call.args.first()?;
+                            if !matches!(
+                                strip_reference(argument),
+                                Expr::Lit(ExprLit {
+                                    lit: Lit::Str(_),
+                                    ..
+                                })
+                            ) {
+                                return None;
+                            }
+                            current = strip_reference(&call.receiver);
+                        }
+                        "unwrap_or_else" => {
+                            let argument = call.args.first()?;
+                            if !poison_recovery(argument) {
+                                return None;
+                            }
+                            current = strip_reference(&call.receiver);
+                        }
+                        _ => break,
                     }
-                    current = strip_reference(&call.receiver);
                 }
-                "unwrap_or_else" => {
-                    // Poison recovery runs only on the poisoned path, which
-                    // Luau does not have, so accept only a pure recovery.
-                    let argument = call.args.first()?;
-                    if !poison_recovery(argument) {
-                        return None;
-                    }
-                    current = strip_reference(&call.receiver);
-                }
-                _ => {}
+                _ => break,
             }
         }
         let mut locked = false;
@@ -2815,10 +3324,8 @@ impl<'a> Emitter<'a> {
             }
             Expr::Field(field) => {
                 let base_expr = strip_reference(&field.base);
-                let base = match self.guard_place(base_expr) {
-                    Some(place) => self.assign_target(place, is_local)?,
-                    None => self.assign_target(base_expr, is_local)?,
-                };
+                let base =
+                    self.assign_base(base_expr, is_local, expr.span())?;
                 match &field.member {
                     Member::Named(name) => {
                         Ok(lua_member(&base, &name.to_string()))
@@ -2830,10 +3337,8 @@ impl<'a> Emitter<'a> {
             }
             Expr::Index(index) => {
                 let base_expr = strip_reference(&index.expr);
-                let base = match self.guard_place(base_expr) {
-                    Some(place) => self.assign_target(place, is_local)?,
-                    None => self.assign_target(base_expr, is_local)?,
-                };
+                let base =
+                    self.assign_base(base_expr, is_local, expr.span())?;
                 let (key, key_ty) = self.expr(&index.index)?;
                 if key_ty.base == Base::Int {
                     Ok(format!("{base}[({key}) + 1]"))
@@ -2843,6 +3348,11 @@ impl<'a> Emitter<'a> {
             }
             Expr::Unary(unary) if matches!(unary.op, UnOp::Deref(_)) => {
                 let inner = strip_reference(&unary.expr);
+                if let Some(text) =
+                    self.alias_target_text(inner, expr.span())?
+                {
+                    return Ok(text);
+                }
                 match self.guard_place(inner) {
                     Some(place) => self.assign_target(place, is_local),
                     None => {
@@ -2875,6 +3385,150 @@ impl<'a> Emitter<'a> {
     }
 }
 
+struct EscapeVisit {
+    names: BTreeSet<String>,
+    escaped: BTreeSet<String>,
+    through: bool,
+}
+
+impl syn::visit::Visit<'_> for EscapeVisit {
+    fn visit_block(&mut self, _block: &syn::Block) {}
+
+    fn visit_expr(&mut self, expr: &Expr) {
+        match expr {
+            Expr::Path(path) => {
+                if let Some(ident) = path.path.get_ident() {
+                    let name = ident.to_string();
+                    if self.names.contains(&name) && !self.through {
+                        self.escaped.insert(name);
+                    }
+                }
+            }
+            Expr::Unary(unary) if matches!(unary.op, UnOp::Deref(_)) => {
+                let saved = self.through;
+                self.through = true;
+                self.visit_expr(&unary.expr);
+                self.through = saved;
+            }
+            Expr::Field(field) => {
+                let saved = self.through;
+                self.through = true;
+                self.visit_expr(&field.base);
+                self.through = saved;
+            }
+            Expr::Index(index) => {
+                let saved = self.through;
+                self.through = true;
+                self.visit_expr(&index.expr);
+                self.through = saved;
+                self.through = false;
+                self.visit_expr(&index.index);
+                self.through = saved;
+            }
+            Expr::MethodCall(call) => {
+                let saved = self.through;
+                self.through = true;
+                self.visit_expr(&call.receiver);
+                self.through = saved;
+                for argument in &call.args {
+                    self.through = false;
+                    self.visit_expr(argument);
+                }
+                self.through = saved;
+            }
+            Expr::Assign(assign) => {
+                let saved = self.through;
+                self.through = false;
+                self.visit_expr(&assign.left);
+                self.visit_expr(&assign.right);
+                self.through = saved;
+            }
+            Expr::Block(_) | Expr::Loop(_) => {}
+            Expr::ForLoop(item) => {
+                self.visit_expr(&item.expr);
+            }
+            Expr::While(item) => {
+                self.visit_expr(&item.cond);
+            }
+            _ => {
+                let saved = self.through;
+                self.through = false;
+                syn::visit::visit_expr(self, expr);
+                self.through = saved;
+            }
+        }
+    }
+}
+
+struct BreakVisit {
+    found: bool,
+}
+
+impl syn::visit::Visit<'_> for BreakVisit {
+    fn visit_expr_break(&mut self, _node: &syn::ExprBreak) {
+        self.found = true;
+    }
+
+    fn visit_expr_continue(&mut self, _node: &syn::ExprContinue) {
+        self.found = true;
+    }
+}
+
+pub(super) fn condition_contains_let(expr: &Expr) -> bool {
+    match strip_reference(expr) {
+        Expr::Let(_) => true,
+        Expr::Binary(binary) => {
+            condition_contains_let(&binary.left)
+                || condition_contains_let(&binary.right)
+        }
+        Expr::Unary(unary) => condition_contains_let(&unary.expr),
+        _ => false,
+    }
+}
+fn condition_has_break(expr: &Expr) -> bool {
+    let mut visitor = BreakVisit { found: false };
+    visitor.visit_expr(expr);
+    visitor.found
+}
+fn unproven_guard_chain(expr: &Expr) -> bool {
+    let mut current = strip_reference(expr);
+    while let Expr::MethodCall(call) = current {
+        if matches!(
+            call.method.to_string().as_str(),
+            "lock" | "read" | "write" | "borrow" | "borrow_mut"
+        ) {
+            return true;
+        }
+        current = strip_reference(&call.receiver);
+    }
+    false
+}
+
+fn chunk_has_top_level_break(chunk: &str) -> bool {
+    let mut depth: i64 = 0;
+    for line in chunk.lines() {
+        let trimmed = line.trim();
+        if depth == 0
+            && (trimmed == "break"
+                || trimmed == "continue"
+                || trimmed.starts_with("break ")
+                || trimmed.starts_with("continue "))
+        {
+            return true;
+        }
+        if trimmed == "end" {
+            depth = depth.saturating_sub(1);
+        } else if trimmed.ends_with(" do")
+            || trimmed.ends_with(" then")
+            || trimmed.starts_with("local function")
+            || trimmed.starts_with("function(")
+        {
+            depth += 1;
+        }
+    }
+    false
+}
+pub(crate) type LoopProducer = (String, Ty, Ty);
 pub(crate) type IfChain<'a> =
     (Vec<(&'a Expr, &'a syn::Block)>, Option<&'a Expr>);
 

@@ -173,7 +173,7 @@ proptest! {
 
     #[test]
     fn non_place_assignment_targets_fail_closed(
-        target in prop::sample::select(vec!["1", "helper()", "make().field", "(1 + 2)"]),
+        target in prop::sample::select(vec!["1", "helper()", "(1 + 2)"]),
         prefix in prop::bool::ANY,
     ) {
         let prelude = if prefix { "let _ = 1;\n    " } else { "" };

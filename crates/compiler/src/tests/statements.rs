@@ -374,3 +374,336 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
         compiled.source
     );
 }
+
+#[test]
+fn writes_a_field_and_index_through_a_call_result_temp() {
+    let handler = r#"
+fn make() -> Value {
+    json!({ "field": 0 })
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    make().field = json!(2);
+    Ok(vec![Op::log("done")])
+}
+"#;
+    let output = compile_strict(handler).expect("field through call");
+    let lines: Vec<&str> = output.lines().collect();
+    let staged = lines
+        .iter()
+        .position(|line| {
+            line.contains("local __t")
+                && line.contains("__noctalia_helper_main__make_")
+        })
+        .expect("base staged into a temp");
+    assert!(
+        lines[staged + 1].contains(".field = "),
+        "write must land on the temp: {}",
+        lines[staged + 1]
+    );
+    assert!(
+        !lines[staged + 1].contains("__noctalia_helper"),
+        "base call must run exactly once: {}",
+        lines[staged + 1]
+    );
+    let index_handler = r#"
+fn make() -> Value {
+    json!([0])
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    make()[0] = json!(2);
+    Ok(vec![Op::log("done")])
+}
+"#;
+    let output = compile_strict(index_handler).expect("index through call");
+    let lines: Vec<&str> = output.lines().collect();
+    let staged = lines
+        .iter()
+        .position(|line| {
+            line.contains("local __t")
+                && line.contains("__noctalia_helper_main__make_")
+        })
+        .expect("index base staged into a temp");
+    assert!(
+        lines[staged + 1].contains("[") && lines[staged + 1].contains("] = "),
+        "index write must land on the temp: {}",
+        lines[staged + 1]
+    );
+}
+
+#[test]
+fn writes_through_bound_guard_and_mut_locals() {
+    let handler = r#"
+use std::sync::Mutex;
+struct Status { ready: bool }
+static LOCK: Mutex<Status> = Mutex::new(Status { ready: false });
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut guard = LOCK.lock().unwrap();
+    *guard = Status { ready: true };
+    guard.ready = false;
+    Ok(vec![Op::log("done")])
+}
+"#;
+    let output = compile_strict(handler).expect("bound guard");
+    assert!(
+        output.contains("__static_main__LOCK = { ready = true }"),
+        "{output}"
+    );
+    assert!(
+        output.contains("__static_main__LOCK.ready = false"),
+        "{output}"
+    );
+    let handler = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut n = 0;
+    let r = &mut n;
+    *r = 5;
+    Ok(vec![Op::log(n.to_string())])
+}
+"#;
+    let output = compile_strict(handler).expect("mut local");
+    assert!(output.contains("n = 5"), "{output}");
+}
+
+#[test]
+fn rejects_deref_through_an_escaped_or_reassigned_ref() {
+    let escaped = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut n = 0;
+    let r = &mut n;
+    let copy = r;
+    *r = 5;
+    Ok(vec![Op::log(n.to_string())])
+}
+"#;
+    let error = compile_strict(escaped).expect_err("escaped ref");
+    assert!(error.contains("dereference"), "{error}");
+    let reassigned = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut n = 0;
+    let mut m = 1;
+    let mut r = &mut n;
+    r = &mut m;
+    *r = 5;
+    Ok(vec![Op::log(n.to_string())])
+}
+"#;
+    let error = compile_strict(reassigned).expect_err("reassigned ref");
+    assert!(error.contains("dereference"), "{error}");
+}
+
+#[test]
+fn statementises_a_helper_call_in_a_loop_condition() {
+    let handler = r#"
+fn below(n: i64) -> bool { n < 2 }
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut n = 0;
+    while below(n + 1) {
+        n += 1;
+    }
+    Ok(vec![Op::log(n.to_string())])
+}
+"#;
+    let output = compile_strict(handler).expect("loop condition helper");
+    let lines: Vec<&str> = output.lines().collect();
+    let while_at = lines
+        .iter()
+        .position(|line| line.trim() == "while true do")
+        .expect("while true");
+    let staged_at = (while_at + 1..)
+        .find(|&at| lines[at].contains("local __t"))
+        .expect("staged argument inside the loop");
+    let break_at = (staged_at + 1..)
+        .find(|&at| {
+            lines[at].contains("if not (")
+                && lines[at].contains("then break end")
+        })
+        .expect("break when false");
+    let body_at = (break_at + 1..)
+        .find(|&at| lines[at].contains("n += "))
+        .expect("body after the check");
+    assert!(
+        while_at < staged_at && staged_at < break_at && break_at < body_at,
+        "{output}"
+    );
+    assert!(
+        lines[break_at].contains("__noctalia_helper_main__below_"),
+        "{output}"
+    );
+}
+
+#[test]
+fn scopes_while_let_bindings_over_the_body() {
+    let handler = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut current = Some(3);
+    let mut total = 0;
+    while let Some(n) = current {
+        total += n;
+        if n <= 1 {
+            current = None;
+        } else {
+            current = Some(n - 1);
+        }
+    }
+    Ok(vec![Op::log(total.to_string())])
+}
+"#;
+    let output = compile_strict(handler).expect("while let");
+    let lines: Vec<&str> = output.lines().collect();
+    let while_at = lines
+        .iter()
+        .position(|line| line.trim() == "while true do")
+        .expect("while true");
+    let binding_at = (while_at + 1..)
+        .find(|&at| lines[at].contains("local n = "))
+        .expect("binding inside the loop");
+    let body_at = (binding_at + 1..)
+        .find(|&at| lines[at].contains("total +="))
+        .expect("body after the binding");
+    let break_at = (binding_at + 1..)
+        .find(|&at| lines[at].contains("then break end"))
+        .expect("break check after the binding");
+    assert!(binding_at < break_at && break_at < body_at, "{output}");
+}
+
+#[test]
+fn rejects_break_inside_a_loop_condition() {
+    let handler = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut n = 0;
+    while {
+        if n < 2 {
+            n += 1;
+            true
+        } else {
+            break
+        }
+    } {
+        n += 1;
+    }
+    Ok(vec![Op::log(n.to_string())])
+}
+"#;
+    let error = compile_strict(handler).expect_err("break in condition");
+    assert!(error.contains("break"), "{error}");
+}
+
+#[test]
+fn loops_over_byte_and_char_producers() {
+    for (producer, needle, tail) in [
+        ("text.as_bytes()", "string.byte(__s, __i)", "total += byte;"),
+        ("text.bytes()", "string.byte(__s, __i)", "total += byte;"),
+    ] {
+        let handler = format!(
+            r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {{
+    let text = ctx.config_str("message").unwrap_or_default();
+    let mut total = 0;
+    for byte in {producer} {{
+        {tail}
+    }}
+    Ok(vec![Op::log(total.to_string())])
+}}
+"#
+        );
+        let output = compile_strict(&handler).expect("byte loop");
+        assert!(output.contains(needle), "{output}");
+        assert!(output.contains("for __t"), "{output}");
+    }
+    let handler = r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let text = ctx.config_str("message").unwrap_or_default();
+    let mut seen = String::new();
+    for ch in text.chars() {
+        seen.push_str(&ch);
+    }
+    Ok(vec![Op::log(seen)])
+}
+"#;
+    let output = compile_strict(handler).expect("chars loop");
+    assert!(output.contains("utf8.codes(__s)"), "{output}");
+}
+
+#[test]
+fn loops_tuple_bindings_over_a_range() {
+    let handler = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut total = 0;
+    for (index, value) in (0..3).enumerate() {
+        total += index + value;
+    }
+    Ok(vec![Op::log(total.to_string())])
+}
+"#;
+    let output = compile_strict(handler).expect("tuple range loop");
+    assert!(output.contains("for index = 0, (3) - 1 do"), "{output}");
+    assert!(output.contains("local value = index"), "{output}");
+}
+
+#[test]
+fn rejects_deref_after_reassignment_inside_a_loop_body() {
+    let handler = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut n = 0;
+    let mut m = 1;
+    let mut r = &mut n;
+    while n < 1 {
+        r = &mut m;
+        n += 1;
+    }
+    *r = 5;
+    Ok(vec![Op::log(n.to_string())])
+}
+"#;
+    let error = compile_strict(handler).expect_err("loop reassignment");
+    assert!(error.contains("dereference"), "{error}");
+}
+
+#[test]
+fn writes_through_a_reborrow_stably() {
+    let handler = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut n = 0;
+    let r = &mut n;
+    let s = &mut *r;
+    *s = 5;
+    Ok(vec![Op::log(n.to_string())])
+}
+"#;
+    let output = compile_strict(handler).expect("reborrow");
+    assert!(output.contains("n = 5"), "{output}");
+}
+
+#[test]
+fn rejects_deref_through_an_unstable_index_place() {
+    let handler = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut values = vec![0, 0];
+    let mut index = 0;
+    let r = &mut values[index];
+    index += 1;
+    *r = 5;
+    Ok(vec![Op::log(values[0].to_string())])
+}
+"#;
+    let error = compile_strict(handler).expect_err("unstable index");
+    assert!(error.contains("dereference"), "{error}");
+}
+
+#[test]
+fn rejects_deref_through_a_map_loop_binding_shadowing_a_ref() {
+    let handler = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut n = 0;
+    let r = &mut n;
+    let rows = json!({ "a": 1 });
+    for (r, value) in rows {
+        *r = json!(5);
+        let _ = value;
+    }
+    Ok(vec![Op::log(n.to_string())])
+}
+"#;
+    let error = compile_strict(handler).expect_err("shadowed ref in map loop");
+    assert!(error.contains("dereference"), "{error}");
+}

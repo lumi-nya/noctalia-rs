@@ -210,13 +210,29 @@ impl<'a> Emitter<'a> {
 
     /// Emits an `if` whose branches build ops, such as an op chosen per value.
     fn op_if(&mut self, item: &syn::ExprIf) -> Result<(), Error> {
+        let let_frame = condition_contains_let(&item.cond);
+        if let_frame {
+            self.push_let_frame();
+        }
         let condition = match *item.cond.clone() {
-            Expr::Let(condition) => self.let_condition(&condition)?,
+            Expr::Let(condition) => match self.let_condition(&condition) {
+                Ok(text) => text,
+                Err(error) => {
+                    if let_frame {
+                        self.pop_let_frame();
+                    }
+                    return Err(error);
+                }
+            },
             other => self.expr(&other)?.0,
         };
         self.line(&format!("if {condition} then"));
         self.indent = self.indent.saturating_add(1);
-        self.statement_block(&item.then_branch)?;
+        let block_result = self.statement_block(&item.then_branch);
+        if let_frame {
+            self.pop_let_frame();
+        }
+        block_result?;
         self.indent = self.indent.saturating_sub(1);
         if let Some((_, branch)) = &item.else_branch {
             self.line("else");
