@@ -14,12 +14,12 @@ use syn::{Expr, File, Item, Stmt};
 
 use crate::Error;
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct MacroDef {
     rules: Vec<Rule>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Rule {
     pattern: Vec<PatternToken>,
     template: Vec<PatternToken>,
@@ -43,7 +43,58 @@ enum PatternToken {
     },
 }
 
-#[derive(Clone, Copy, Debug)]
+impl PartialEq for PatternToken {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Token(left), Self::Token(right)) => same_token(left, right),
+            (
+                Self::Nested {
+                    delimiter: left_delimiter,
+                    tokens: left_tokens,
+                },
+                Self::Nested {
+                    delimiter: right_delimiter,
+                    tokens: right_tokens,
+                },
+            ) => {
+                left_delimiter == right_delimiter && left_tokens == right_tokens
+            }
+            (
+                Self::Meta {
+                    name: left_name,
+                    kind: left_kind,
+                },
+                Self::Meta {
+                    name: right_name,
+                    kind: right_kind,
+                },
+            ) => left_name == right_name && left_kind == right_kind,
+            (
+                Self::Repeat {
+                    pattern: left_pattern,
+                    separator: left_separator,
+                    once: left_once,
+                },
+                Self::Repeat {
+                    pattern: right_pattern,
+                    separator: right_separator,
+                    once: right_once,
+                },
+            ) => {
+                left_pattern == right_pattern
+                    && left_once == right_once
+                    && match (left_separator, right_separator) {
+                        (None, None) => true,
+                        (Some(left), Some(right)) => same_token(left, right),
+                        _ => false,
+                    }
+            }
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum MetaKind {
     Ident,
     Literal,
@@ -57,23 +108,37 @@ enum MetaKind {
 struct Capture {
     kind: MetaKind,
     tokens: TokenStream,
+    /// Repetition indices enclosing this binding, outermost first.
+    path: Vec<usize>,
 }
 
-type Captures = BTreeMap<String, Vec<Capture>>;
+#[derive(Default)]
+struct Captures {
+    map: BTreeMap<String, Vec<Capture>>,
+    /// Iteration count per (metavariable, enclosing indices). Recorded even
+    /// when an inner repetition captures nothing, so empty rows keep their
+    /// outer count.
+    counts: BTreeMap<(String, Vec<usize>), usize>,
+}
+
+type Defs = BTreeMap<(Vec<String>, String), MacroDef>;
+
+type DirectDefs = Vec<(String, MacroDef)>;
 
 /// Upper bound on the text one file may expand to, so a runaway macro stops.
 const EXPANSION_TOKEN_BUDGET: usize = 4 * 1024 * 1024;
 
 /// Removes `macro_rules!` definitions and expands their uses in one file.
 pub(super) fn expand_file(file: &mut File) -> Result<(), Error> {
-    let mut defs = BTreeMap::new();
-    collect(&mut file.items, &mut defs)?;
+    let mut defs = Defs::new();
+    collect(&mut file.items, &mut defs, &[])?;
     for _ in 0..16 {
         let mut expander = Expander {
             defs: &defs,
             error: None,
             changed: false,
             produced: 0,
+            module_stack: Vec::new(),
         };
         expander.visit_file_mut(file);
         if let Some(error) = expander.error {
@@ -97,37 +162,96 @@ pub(super) fn expand_file(file: &mut File) -> Result<(), Error> {
     ))
 }
 
+fn register(
+    defs: &mut Defs,
+    prefix: &[String],
+    name: String,
+    def: MacroDef,
+    span: Span,
+    direct: &mut DirectDefs,
+    alias: bool,
+) -> Result<(), Error> {
+    let key = (prefix.to_vec(), name.clone());
+    if let Some(existing) = defs.get(&key) {
+        if alias && *existing == def {
+            direct.push((name, def));
+            return Ok(());
+        }
+        return Err(Error::at(
+            span,
+            format!(
+                "`macro_rules! {name}` is defined more than once in this module; the typed frontend needs one definition per name per module"
+            ),
+        ));
+    }
+    defs.insert(key, def.clone());
+    direct.push((name, def));
+    Ok(())
+}
+
+/// Removes `macro_rules!` definitions at this level and inside inline
+/// modules, keying each by its module path. Returns the definitions made
+/// directly at this level so a caller can alias them for `macro_use` modules.
 fn collect(
     items: &mut Vec<Item>,
-    defs: &mut BTreeMap<String, MacroDef>,
-) -> Result<(), Error> {
+    defs: &mut Defs,
+    prefix: &[String],
+) -> Result<DirectDefs, Error> {
     let mut kept = Vec::with_capacity(items.len());
+    let mut direct = Vec::new();
     for item in std::mem::take(items) {
         match item {
             Item::Macro(item) if item.mac.path.is_ident("macro_rules") => {
                 let (name, def) = parse_def(&item)?;
-                if defs.insert(name.clone(), def).is_some() {
-                    return Err(Error::at(
-                        item.span(),
-                        format!(
-                            "`macro_rules! {name}` is defined more than once; the typed frontend needs one definition per name"
-                        ),
-                    ));
+                let exported = item
+                    .attrs
+                    .iter()
+                    .any(|attr| attr.path().is_ident("macro_export"));
+                let span = item.span();
+                register(
+                    defs,
+                    prefix,
+                    name.clone(),
+                    def.clone(),
+                    span,
+                    &mut direct,
+                    false,
+                )?;
+                if exported && !prefix.is_empty() {
+                    register(
+                        defs,
+                        &[],
+                        name,
+                        def,
+                        span,
+                        &mut Vec::new(),
+                        true,
+                    )?;
                 }
             }
-            Item::Mod(module) => {
-                if let Some((_, inner)) = &module.content
-                    && inner.iter().any(|item| {
-                        matches!(item, Item::Macro(item) if item.mac.path.is_ident("macro_rules"))
-                    })
-                {
-                    return Err(Error::at(
-                        module.ident.span(),
-                        format!(
-                            "`macro_rules!` inside the module `{}` is not supported by the typed frontend",
-                            module.ident
-                        ),
-                    ));
+            Item::Mod(mut module) => {
+                let macro_use = module
+                    .attrs
+                    .iter()
+                    .any(|attr| attr.path().is_ident("macro_use"));
+                if let Some((_, inner)) = &mut module.content {
+                    let mut child = prefix.to_vec();
+                    child.push(module.ident.to_string());
+                    let inner_direct = collect(inner, defs, &child)?;
+                    if macro_use {
+                        let span = module.ident.span();
+                        for (name, def) in inner_direct {
+                            register(
+                                defs,
+                                prefix,
+                                name,
+                                def,
+                                span,
+                                &mut direct,
+                                true,
+                            )?;
+                        }
+                    }
                 }
                 kept.push(Item::Mod(module));
             }
@@ -135,7 +259,7 @@ fn collect(
         }
     }
     *items = kept;
-    Ok(())
+    Ok(direct)
 }
 
 fn parse_def(item: &syn::ItemMacro) -> Result<(String, MacroDef), Error> {
@@ -247,12 +371,6 @@ fn parse_tokens(
                 if group.delimiter() == Delimiter::Parenthesis =>
             {
                 let inner = parse_tokens(&group.stream(), span, require_kind)?;
-                if contains_repeat(&inner) {
-                    return Err(Error::at(
-                        span,
-                        "nested repetitions are not supported by the typed frontend",
-                    ));
-                }
                 at = at.saturating_add(1);
                 let separator = trees.get(at).filter(|token| {
                     !is_punct(token, '*') && !is_punct(token, '+')
@@ -337,7 +455,16 @@ fn same_token(left: &TokenTree, right: &TokenTree) -> bool {
             left.to_string() == right.to_string()
         }
         (TokenTree::Group(left), TokenTree::Group(right)) => {
-            left.delimiter() == right.delimiter()
+            left.delimiter() == right.delimiter() && {
+                let left_tokens = left.stream().into_iter().collect::<Vec<_>>();
+                let right_tokens =
+                    right.stream().into_iter().collect::<Vec<_>>();
+                left_tokens.len() == right_tokens.len()
+                    && left_tokens
+                        .iter()
+                        .zip(&right_tokens)
+                        .all(|(left, right)| same_token(left, right))
+            }
         }
         _ => false,
     }
@@ -363,14 +490,6 @@ fn separator_end(tokens: &[TokenTree], separator: &TokenTree) -> usize {
     tokens.len()
 }
 
-fn contains_repeat(pattern: &[PatternToken]) -> bool {
-    pattern.iter().any(|token| match token {
-        PatternToken::Repeat { .. } => true,
-        PatternToken::Nested { tokens, .. } => contains_repeat(tokens),
-        _ => false,
-    })
-}
-
 /// Matches one arm against the call tokens. `None` means this arm does not
 /// match; `Some(n)` means it matched and consumed `n` tokens.
 #[expect(
@@ -381,6 +500,7 @@ fn match_tokens(
     pattern: &[PatternToken],
     input: &[TokenTree],
     captures: &mut Captures,
+    stack: &mut Vec<usize>,
     span: Span,
 ) -> Result<Option<usize>, Error> {
     let mut at = 0;
@@ -408,7 +528,7 @@ fn match_tokens(
                 let inner = group.stream().into_iter().collect::<Vec<_>>();
                 let lengths = lengths(captures, inner_tokens);
                 let consumed =
-                    match_tokens(inner_tokens, &inner, captures, span)?;
+                    match_tokens(inner_tokens, &inner, captures, stack, span)?;
                 if consumed != Some(inner.len()) {
                     restore(captures, &lengths);
                     return Ok(None);
@@ -476,9 +596,10 @@ fn match_tokens(
                 if !fragment_parses(&matched, *kind) {
                     return Ok(None);
                 }
-                captures.entry(name.clone()).or_default().push(Capture {
+                captures.map.entry(name.clone()).or_default().push(Capture {
                     kind: *kind,
                     tokens: matched,
+                    path: stack.clone(),
                 });
                 at = at.saturating_add(width);
             }
@@ -487,9 +608,12 @@ fn match_tokens(
                 separator,
                 once,
             } => {
+                let prefix = stack.clone();
+                stack.push(0);
                 let mut start = at;
                 let mut count: usize = 0;
                 loop {
+                    stack[prefix.len()] = count;
                     let snapshot = lengths(captures, inner);
                     let remaining = &input[start..];
                     let limited =
@@ -497,7 +621,7 @@ fn match_tokens(
                             &remaining[..separator_end(remaining, separator)]
                         });
                     let Some(consumed) =
-                        match_tokens(inner, limited, captures, span)?
+                        match_tokens(inner, limited, captures, stack, span)?
                             .filter(|value| *value > 0)
                     else {
                         restore(captures, &snapshot);
@@ -512,12 +636,14 @@ fn match_tokens(
                         {
                             let after = start.saturating_add(1);
                             let probe = lengths(captures, inner);
+                            stack[prefix.len()] = count;
                             let rest = &input[after..];
                             let next = separator_end(rest, separator);
                             let trailing = match_tokens(
                                 inner,
                                 &rest[..next],
                                 captures,
+                                stack,
                                 span,
                             )?
                             .is_some_and(|value| value > 0);
@@ -531,6 +657,10 @@ fn match_tokens(
                             break;
                         }
                     }
+                }
+                stack.pop();
+                for name in names(inner) {
+                    captures.counts.insert((name, prefix.clone()), count);
                 }
                 if *once && count == 0 {
                     return Ok(None);
@@ -546,19 +676,17 @@ fn match_tokens(
 fn forwards_expression_capture(
     template: &[PatternToken],
     captures: &Captures,
-    defs: &BTreeMap<String, MacroDef>,
+    defs: &Defs,
 ) -> bool {
     let has_expr = captures
+        .map
         .values()
         .flatten()
         .any(|value| matches!(value.kind, MetaKind::Expr));
     has_expr && calls_local_macro(template, defs)
 }
 
-fn calls_local_macro(
-    template: &[PatternToken],
-    defs: &BTreeMap<String, MacroDef>,
-) -> bool {
+fn calls_local_macro(template: &[PatternToken], defs: &Defs) -> bool {
     let mut previous: Option<String> = None;
     for token in template {
         match token {
@@ -568,10 +696,9 @@ fn calls_local_macro(
             PatternToken::Token(proc_macro2::TokenTree::Punct(punct))
                 if punct.as_char() == '!' =>
             {
-                if previous
-                    .as_ref()
-                    .is_some_and(|name| defs.contains_key(name))
-                {
+                if previous.as_ref().is_some_and(|name| {
+                    defs.keys().any(|(_, defined)| defined == name)
+                }) {
                     return true;
                 }
                 previous = None;
@@ -602,7 +729,7 @@ fn template_binding_collision(
     let mut bound = Vec::new();
     collect_bindings(template, &mut bound, captures, false);
     for (ident, source_meta) in bound {
-        for (meta_name, values) in captures {
+        for (meta_name, values) in &captures.map {
             if source_meta.as_deref() == Some(meta_name.as_str()) {
                 continue;
             }
@@ -653,7 +780,8 @@ fn collect_bindings(
             }
             PatternToken::Token(_) => {}
             PatternToken::Meta { name, .. } => {
-                if previous_was_let && let Some(values) = captures.get(name) {
+                if previous_was_let && let Some(values) = captures.map.get(name)
+                {
                     for value in values {
                         collect_stream_idents(&value.tokens, bound, Some(name));
                     }
@@ -734,31 +862,37 @@ fn names(pattern: &[PatternToken]) -> Vec<String> {
     result
 }
 
-fn lengths(
-    captures: &Captures,
-    pattern: &[PatternToken],
-) -> Vec<(String, usize)> {
-    names(pattern)
-        .into_iter()
-        .map(|name| {
-            let length = captures.get(&name).map_or(0, Vec::len);
-            (name, length)
-        })
-        .collect()
+struct Snapshot {
+    lengths: Vec<(String, usize)>,
+    counts: BTreeMap<(String, Vec<usize>), usize>,
 }
 
-fn restore(captures: &mut Captures, lengths: &[(String, usize)]) {
-    for (name, length) in lengths {
-        if let Some(values) = captures.get_mut(name) {
+fn lengths(captures: &Captures, pattern: &[PatternToken]) -> Snapshot {
+    Snapshot {
+        lengths: names(pattern)
+            .into_iter()
+            .map(|name| {
+                let length = captures.map.get(&name).map_or(0, Vec::len);
+                (name, length)
+            })
+            .collect(),
+        counts: captures.counts.clone(),
+    }
+}
+
+fn restore(captures: &mut Captures, snapshot: &Snapshot) {
+    for (name, length) in &snapshot.lengths {
+        if let Some(values) = captures.map.get_mut(name) {
             values.truncate(*length);
         }
     }
+    captures.counts.clone_from(&snapshot.counts);
 }
 
 fn expand_stream(
     template: &[PatternToken],
     captures: &Captures,
-    index: usize,
+    indices: &[usize],
     span: Span,
 ) -> Result<TokenStream, Error> {
     let mut out = TokenStream::new();
@@ -773,20 +907,38 @@ fn expand_stream(
                 delimiter,
                 tokens: inner_tokens,
             } => {
-                let inner = expand_stream(inner_tokens, captures, index, span)?;
+                let inner =
+                    expand_stream(inner_tokens, captures, indices, span)?;
                 let mut group = Group::new(*delimiter, inner);
                 group.set_span(span);
                 out.extend(std::iter::once(TokenTree::Group(group)));
             }
             PatternToken::Meta { name, .. } => {
-                let Some(value) =
-                    captures.get(name).and_then(|values| values.get(index))
-                else {
+                let mut found = captures
+                    .map
+                    .get(name)
+                    .map_or(Vec::new(), |values| {
+                        values
+                            .iter()
+                            .filter(|value| value.path.as_slice() == indices)
+                            .collect::<Vec<_>>()
+                    })
+                    .into_iter();
+                let value = found.next();
+                let Some(value) = value else {
                     return Err(Error::at(
                         span,
                         format!("macro capture `{name}` is missing"),
                     ));
                 };
+                if found.next().is_some() {
+                    return Err(Error::at(
+                        span,
+                        format!(
+                            "macro capture `{name}` is bound more than once at this repetition depth"
+                        ),
+                    ));
+                }
                 let inner = respan_stream(value.tokens.clone(), span);
                 if matches!(value.kind, MetaKind::Expr) {
                     let mut group = Group::new(Delimiter::Parenthesis, inner);
@@ -799,22 +951,29 @@ fn expand_stream(
             PatternToken::Repeat {
                 pattern, separator, ..
             } => {
-                let mut counts = names(pattern)
-                    .into_iter()
-                    .filter_map(|name| {
-                        captures.get(&name).map(|values| (name, values.len()))
-                    })
-                    .collect::<Vec<_>>();
-                counts.dedup_by(|left, right| left.1 == right.1);
-                if counts.len() > 1 {
+                let mut count: Option<usize> = None;
+                for name in names(pattern) {
+                    if let Some(value) =
+                        captures.counts.get(&(name.clone(), indices.to_vec()))
+                    {
+                        match count {
+                            None => count = Some(*value),
+                            Some(previous) if previous != *value => {
+                                return Err(Error::at(
+                                    span,
+                                    "macro repetition captures disagree in length at this depth",
+                                ));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                let Some(count) = count else {
                     return Err(Error::at(
                         span,
-                        format!(
-                            "macro repetition captures disagree in length: {counts:?}"
-                        ),
+                        "macro repetition contains no metavariable bound at this depth",
                     ));
-                }
-                let count = counts.first().map_or(0, |(_, value)| *value);
+                };
                 for round in 0..count {
                     if round > 0
                         && let Some(separator) = separator
@@ -823,7 +982,9 @@ fn expand_stream(
                         respan(&mut separator, span);
                         out.extend(std::iter::once(separator));
                     }
-                    out.extend(expand_stream(pattern, captures, round, span)?);
+                    let mut next = indices.to_vec();
+                    next.push(round);
+                    out.extend(expand_stream(pattern, captures, &next, span)?);
                 }
             }
         }
@@ -856,25 +1017,30 @@ fn respan(token: &mut TokenTree, span: Span) {
 }
 
 struct Expander<'a> {
-    defs: &'a BTreeMap<String, MacroDef>,
+    defs: &'a Defs,
     error: Option<Error>,
     changed: bool,
     produced: usize,
+    module_stack: Vec<String>,
 }
 
 impl Expander<'_> {
     fn expand(&mut self, mac: &syn::Macro) -> Option<TokenStream> {
         let name = mac.path.get_ident().map(ToString::to_string)?;
-        let def = self.defs.get(&name)?;
+        let def = (0..=self.module_stack.len()).rev().find_map(|depth| {
+            self.defs
+                .get(&(self.module_stack[..depth].to_vec(), name.clone()))
+        })?;
         let span = mac.path.span();
         let arguments = mac.tokens.clone().into_iter().collect::<Vec<_>>();
         let mut first_error = None;
         for rule in &def.rules {
-            let mut captures = Captures::new();
+            let mut captures = Captures::default();
             let consumed = match match_tokens(
                 &rule.pattern,
                 &arguments,
                 &mut captures,
+                &mut Vec::new(),
                 span,
             ) {
                 Ok(consumed) => consumed,
@@ -907,7 +1073,7 @@ impl Expander<'_> {
                 ));
                 return None;
             }
-            match expand_stream(&rule.template, &captures, 0, span) {
+            match expand_stream(&rule.template, &captures, &[], span) {
                 Ok(tokens) => {
                     self.changed = true;
                     self.produced =
@@ -932,6 +1098,11 @@ impl Expander<'_> {
 }
 
 impl VisitMut for Expander<'_> {
+    fn visit_item_mod_mut(&mut self, node: &mut syn::ItemMod) {
+        self.module_stack.push(node.ident.to_string());
+        visit_mut::visit_item_mod_mut(self, node);
+        self.module_stack.pop();
+    }
     fn visit_expr_mut(&mut self, node: &mut Expr) {
         visit_mut::visit_expr_mut(self, node);
         let Expr::Macro(mac) = node else {
@@ -1051,13 +1222,21 @@ mod tests {
     }
 
     #[test]
-    fn nested_repetitions_fail_closed() {
-        let mut file = syn::parse_file(
-            "macro_rules! grid { ($( [$($x:literal),*] );*) => { $($($x),*),* }; } fn main() { let _ = grid!([1,2];[3]); }",
-        )
-        .expect("parse");
-        let error = expand_file(&mut file).expect_err("nested repetition");
-        assert!(error.message.contains("nested repetitions"), "{error:?}");
+    fn expands_nested_repetitions() {
+        let output = expand(
+            "macro_rules! grid { ($( [$($x:literal),*] );*) => { vec![$([$($x),*]),*] }; } fn main() { let _ = grid!([1,2];[3]); }",
+        );
+        assert!(output.contains("[[1 , 2] , [3]]"), "{output}");
+        assert!(!output.contains("macro_rules"), "{output}");
+    }
+
+    #[test]
+    fn nested_repetitions_keep_empty_rows() {
+        let output = expand(
+            "macro_rules! grid { ($( [$($x:literal),*] );*) => { vec![$([$($x),*]),*] }; } fn main() { let _ = grid!([1];[];[3]); let _ = grid!([];[]); }",
+        );
+        assert!(output.contains("[[1] , [] , [3]]"), "{output}");
+        assert!(output.contains("[[] , []]"), "{output}");
     }
 
     #[test]
@@ -1095,5 +1274,77 @@ mod tests {
         .expect("parse");
         let error = expand_file(&mut file).expect_err("fragment identity");
         assert!(error.message.contains("fragment identity"), "{error:?}");
+    }
+
+    #[test]
+    fn expands_a_macro_defined_in_a_module() {
+        let output = expand(
+            "mod m { macro_rules! answer { () => { 42 }; } pub fn f() -> i32 { answer!() } }",
+        );
+        assert!(output.contains("42"), "{output}");
+        assert!(!output.contains("macro_rules"), "{output}");
+        assert!(!output.contains("answer !"), "{output}");
+    }
+
+    #[test]
+    fn module_macros_are_scoped_to_their_module() {
+        let output = expand(
+            "mod a { macro_rules! pick { () => { 1 }; } pub fn f() -> i32 { pick!() } } mod b { macro_rules! pick { () => { 2 }; } pub fn g() -> i32 { pick!() } }",
+        );
+        assert!(output.contains("-> i32 { 1 }"), "{output}");
+        assert!(output.contains("-> i32 { 2 }"), "{output}");
+        assert!(!output.contains("pick !"), "{output}");
+    }
+
+    #[test]
+    fn a_module_macro_is_not_expanded_outside_its_module() {
+        let output = expand(
+            "mod m { macro_rules! answer { () => { 42 }; } } fn main() { let _ = answer!(); }",
+        );
+        assert!(output.contains("answer !"), "{output}");
+        assert!(!output.contains("42"), "{output}");
+    }
+
+    #[test]
+    fn a_macro_use_module_exports_its_macro_to_the_parent() {
+        let output = expand(
+            "#[macro_use] mod m { macro_rules! answer { () => { 42 }; } } fn main() { let _ = answer!(); }",
+        );
+        assert!(output.contains("let _ = 42"), "{output}");
+        assert!(!output.contains("answer !"), "{output}");
+    }
+
+    #[test]
+    fn a_macro_export_macro_is_visible_at_the_crate_root() {
+        let output = expand(
+            "mod m { #[macro_export] macro_rules! answer { () => { 42 }; } } fn main() { let _ = answer!(); }",
+        );
+        assert!(output.contains("let _ = 42"), "{output}");
+        assert!(!output.contains("answer !"), "{output}");
+    }
+
+    #[test]
+    fn a_macro_both_exported_and_macro_use_at_the_root_registers_once() {
+        let output = expand(
+            "#[macro_use] mod m { #[macro_export] macro_rules! answer { () => { 42 }; } } fn main() { let _ = answer!(); }",
+        );
+        assert!(output.contains("let _ = 42"), "{output}");
+        assert!(!output.contains("answer !"), "{output}");
+    }
+
+    #[test]
+    fn a_template_repetition_without_a_metavariable_fails_closed() {
+        let mut file = syn::parse_file(
+            "macro_rules! m { ($($x:literal),*) => { stringify!($($x),* $(0),*) }; } fn main() { let _ = m!(1, 2); }",
+        )
+        .expect("parse");
+        let error =
+            expand_file(&mut file).expect_err("no-metavariable repetition");
+        assert!(
+            error
+                .message
+                .contains("no metavariable bound at this depth"),
+            "{error:?}"
+        );
     }
 }
