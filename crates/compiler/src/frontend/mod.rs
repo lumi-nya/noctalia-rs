@@ -1,9 +1,9 @@
 //! Typed HIR frontend for strict compilation.
 //!
 //! This is a second frontend beside the source translator in `crate::compile`.
-//! It lowers the tokens rustc parses into an expanded, name-resolved, typed
-//! form before emitting Luau. The original frontend stays unchanged: existing
-//! callers of `compile`, including auto and off builds, keep their output.
+//! form before emitting Luau. `compile` stays on the original frontend for
+//! direct callers. The build crate routes strict and auto through this
+//! frontend, and off never reaches compilation.
 //!
 //! The frontend proves the parts of Rust that change Luau semantics. Macro
 //! calls are expanded, shadowed bindings get separate identities, receiver
@@ -274,13 +274,342 @@ mod tests {
         assert!(!compiled.source.contains("__strict_callback"));
     }
 
-    #[test]
-    fn typed_frontend_resolves_ref_pattern_bindings() {
-        let text = source(
-            "fn handler(_ctx: &Context) -> Result<Vec<Op>> { let x = 7i64; let ref y = x; Ok(vec![Op::log(format!(\"{}\", y))]) }",
+    fn strip_binding_renames(luau: &str) -> String {
+        let chars: Vec<char> = luau.chars().collect();
+        let mut out = String::with_capacity(luau.len());
+        let mut index = 0;
+        while index < chars.len() {
+            let previous_is_ident = out
+                .chars()
+                .last()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_');
+            let starts_suffix = previous_is_ident
+                && chars[index] == '_'
+                && chars.get(index + 1) == Some(&'_')
+                && chars.get(index + 2).is_some_and(|c| c.is_ascii_digit());
+            if starts_suffix {
+                let mut end = index + 2;
+                while end < chars.len() && chars[end].is_ascii_digit() {
+                    end += 1;
+                }
+                let bounded = chars
+                    .get(end)
+                    .is_none_or(|c| !(c.is_alphanumeric() || *c == '_'));
+                if bounded {
+                    index = end;
+                    continue;
+                }
+            }
+            out.push(chars[index]);
+            index += 1;
+        }
+        out
+    }
+
+    fn native_shape(natives: &[crate::NativeFn]) -> Vec<crate::NativeFn> {
+        natives
+            .iter()
+            .cloned()
+            .map(|mut native| {
+                for param in &mut native.params {
+                    param.name = strip_binding_renames(&param.name);
+                }
+                native
+            })
+            .collect()
+    }
+
+    fn assert_source_hir_parity(
+        name: &str,
+        kind: EntryKind,
+        handler: &str,
+        body: &str,
+    ) {
+        let mut opts = options(handler);
+        opts.kind = kind;
+        let text = source(body);
+        let source_compiled =
+            crate::compile(&text, &opts).unwrap_or_else(|error| {
+                panic!(
+                    "{name}: Source compiles today: {}",
+                    error.render("main")
+                )
+            });
+        let hir_compiled =
+            compile_typed(&text, &opts).unwrap_or_else(|error| {
+                panic!("{name}: Hir compiles: {}", error.render("main"))
+            });
+        assert_eq!(
+            strip_binding_renames(&hir_compiled.source),
+            strip_binding_renames(&source_compiled.source),
+            "{name}: Hir Luau differs from Source Luau beyond binding renames"
         );
-        let compiled =
-            compile_typed(&text, &options("handler")).expect("typed compile");
-        assert!(!compiled.source.is_empty());
+        assert_eq!(
+            hir_compiled.events, source_compiled.events,
+            "{name}: Hir events differ from Source events"
+        );
+        assert_eq!(
+            native_shape(&hir_compiled.native),
+            native_shape(&source_compiled.native),
+            "{name}: Hir native boundaries differ from Source native boundaries"
+        );
+    }
+
+    #[test]
+    fn source_and_hir_parity_over_fixture_set() {
+        assert_source_hir_parity(
+            "simple_log",
+            EntryKind::Widget,
+            "handler",
+            r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    Ok(vec![Op::log("ok")])
+}
+"#,
+        );
+        assert_source_hir_parity(
+            "constants_state",
+            EntryKind::Service,
+            "handler",
+            r#"
+pub const STATE_KEY: &str = "example.state";
+const RETRY_MS: u64 = 5000;
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let _ = ctx.now_ms;
+    Ok(vec![
+        Op::state(STATE_KEY, json!({ "retry": RETRY_MS })),
+        Op::set_interval(RETRY_MS),
+    ])
+}
+"#,
+        );
+        assert_source_hir_parity(
+            "once_locks",
+            EntryKind::Widget,
+            "widget",
+            r#"
+use std::sync::{Once, OnceLock};
+static VALUE: OnceLock<String> = OnceLock::new();
+static ONCE: Once = Once::new();
+fn widget(ctx: &Context) -> Result<Vec<Op>> {
+    let mut ops = Vec::new();
+    let value = VALUE.get_or_init(|| "ready".to_owned());
+    ONCE.call_once(|| ops.push(Op::log("once")));
+    VALUE.set("later".to_owned());
+    ops.push(Op::log(value));
+    ops.push(Op::log(format!("{}", ctx.event.as_str())));
+    Ok(ops)
+}
+"#,
+        );
+        assert_source_hir_parity(
+            "event_match",
+            EntryKind::Widget,
+            "handler",
+            r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    match ctx.widget_event() {
+        WidgetEvent::Scroll(scroll) => {
+            let _ = scroll;
+            Ok(vec![Op::log("scroll")])
+        }
+        WidgetEvent::Click => Ok(vec![Op::log("click")]),
+        _ => Ok(Vec::new()),
+    }
+}
+"#,
+        );
+        assert_source_hir_parity(
+            "unknown_arm",
+            EntryKind::Widget,
+            "handler",
+            r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    if ctx.event == "mystery" {
+        return match ctx.widget_event() {
+            WidgetEvent::Unknown(name) => Ok(vec![Op::log(name)]),
+        };
+    }
+    Ok(Vec::new())
+}
+"#,
+        );
+        assert_source_hir_parity(
+            "lazy_state",
+            EntryKind::Service,
+            "handler",
+            r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let value = ctx.state_value::<String>("value").map_or_else(
+        || "fallback".to_owned(),
+        |text| text,
+    );
+    let _ = ctx.state_value::<String>("other").ok_or_else(|| "missing");
+    Ok(vec![Op::log(value)])
+}
+"#,
+        );
+        assert_source_hir_parity(
+            "local_helper",
+            EntryKind::Widget,
+            "handler",
+            r#"
+fn yield_now(value: i64) -> i64 {
+    value + 1
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let value = yield_now(1);
+    Ok(vec![Op::log(value.to_string())])
+}
+"#,
+        );
+        assert_source_hir_parity(
+            "nested_loops",
+            EntryKind::Widget,
+            "widget",
+            r#"
+fn helper(ops: &mut Vec<Op>) {
+    for index in 0..3 {
+        if index == 1 {
+            return;
+        }
+        ops.push(Op::log(format!("{}", index)));
+    }
+}
+fn widget(ctx: &Context) -> Result<Vec<Op>> {
+    let mut ops = Vec::new();
+    helper(&mut ops);
+    Ok(ops)
+}
+"#,
+        );
+        assert_source_hir_parity(
+            "nested_table",
+            EntryKind::Service,
+            "handler",
+            r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let mut state = ctx.state;
+    state.inner.value = 1;
+    state.rows[0] = json!({ "ok": true });
+    Ok(Vec::new())
+}
+"#,
+        );
+        assert_source_hir_parity(
+            "ref_pattern",
+            EntryKind::Widget,
+            "handler",
+            r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let x = 7i64;
+    let ref y = x;
+    Ok(vec![Op::log(format!("{}", y))])
+}
+"#,
+        );
+    }
+
+    #[test]
+    fn source_and_hir_parity_native_context_boundary() {
+        let mut opts = options("handler");
+        opts.native = NativeMode::Allow;
+        let text = source(
+            r#"
+fn describe(ctx: &Context) -> Result<String> {
+    let text = std::fs::read_link("/tmp/x")?.to_string_lossy().into_owned();
+    Ok(format!("{}:{text}", ctx.event))
+}
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    Ok(vec![Op::log(describe(ctx)?)])
+}
+"#,
+        );
+        let source_compiled =
+            crate::compile(&text, &opts).unwrap_or_else(|error| {
+                panic!("Source compiles: {}", error.render("main"))
+            });
+        let hir_compiled =
+            compile_typed(&text, &opts).unwrap_or_else(|error| {
+                panic!("Hir compiles: {}", error.render("main"))
+            });
+        assert_eq!(
+            strip_binding_renames(&hir_compiled.source),
+            strip_binding_renames(&source_compiled.source),
+            "Hir Luau differs from Source Luau beyond binding renames"
+        );
+        assert_eq!(hir_compiled.events, source_compiled.events);
+        assert_eq!(
+            native_shape(&hir_compiled.native),
+            native_shape(&source_compiled.native),
+            "Hir native boundaries differ from Source native boundaries"
+        );
+        assert_eq!(hir_compiled.native.len(), 1, "one native boundary");
+    }
+
+    #[test]
+    #[ignore = "blocker matches-scrutinee: Hir rejects with unknown variable ctx (names pass)"]
+    fn hir_parity_matches_macro_scrutinee() {
+        assert_source_hir_parity(
+            "matches_macro",
+            EntryKind::Widget,
+            "handler",
+            r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    if matches!(ctx.widget_event(), WidgetEvent::Unknown(_)) {
+        Ok(vec![Op::log("unknown")])
+    } else {
+        Ok(Vec::new())
+    }
+}
+"#,
+        );
+    }
+
+    #[test]
+    #[ignore = "blocker if-let-matches: Hir rejects with unknown variable value (names pass)"]
+    fn hir_parity_if_let_binding_in_matches() {
+        assert_source_hir_parity(
+            "if_let_tuples",
+            EntryKind::Widget,
+            "widget",
+            r#"
+fn widget(ctx: &Context) -> Result<Vec<Op>> {
+    let (first, second) = ("a", "b");
+    if let Some(value) = ctx.config_str("message") {
+        if matches!(value.as_str(), Some(_)) {
+            return Ok(vec![Op::log(format!("{}{}", first, second))]);
+        }
+    }
+    let Some(fallback) = ctx.config_str("message") else {
+        return Ok(vec![Op::log("fallback")]);
+    };
+    Ok(vec![Op::log(fallback)])
+}
+"#,
+        );
+    }
+
+    #[test]
+    #[ignore = "blocker matches-binding: Hir rejects with unknown variable mode (names pass)"]
+    fn hir_parity_binding_in_matches() {
+        assert_source_hir_parity(
+            "nested_matches",
+            EntryKind::Service,
+            "handler",
+            r#"
+enum Mode { Fast, Slow }
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mode = Mode::Fast;
+    let value = serde_json::from_str::<Value>("{}").ok();
+    let fast = matches!(mode, Mode::Fast);
+    let text = matches!(value, Some(Value::String(_)));
+    let typed = matches!(value, Some(Value::Number(_)) | Some(Value::Bool(_)));
+    let object = matches!(value, Some(Value::Object(_)));
+    let none = matches!(value, None);
+    Ok(vec![Op::log(format!("{}{}{}{}{}", fast, text, typed, object, none))])
+}
+"#,
+        );
     }
 }

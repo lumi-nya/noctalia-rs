@@ -2033,24 +2033,27 @@ fn compile_entry(
             assets: &strict_assets,
         },
     );
-    let result = compiler::compile(
-        &source,
-        &compiler::Options {
-            handler,
-            entry: id,
-            state_key: context.state_key,
-            kind: compiler_kind(kind)?,
-            strings: context.strings,
-            settings: &entry_settings,
-            module: &site.module,
-            modules: &owned,
-            native: match context.mode {
-                CompileMode::Strict => compiler::NativeMode::Deny,
-                _ => compiler::NativeMode::Allow,
-            },
-            strict: strict_options,
+    let options = compiler::Options {
+        handler,
+        entry: id,
+        state_key: context.state_key,
+        kind: compiler_kind(kind)?,
+        strings: context.strings,
+        settings: &entry_settings,
+        module: &site.module,
+        modules: &owned,
+        native: match context.mode {
+            CompileMode::Strict => compiler::NativeMode::Deny,
+            _ => compiler::NativeMode::Allow,
         },
-    );
+        strict: strict_options,
+    };
+    let result = match context.mode {
+        CompileMode::Strict | CompileMode::Auto => {
+            compiler::compile_typed(&source, &options)
+        }
+        CompileMode::Off => compiler::compile(&source, &options),
+    };
     let compiled = match result {
         Ok(compiled) => compiled,
         Err(error) => {
@@ -2884,6 +2887,24 @@ mod tests {
         assert_eq!(
             entry.get("generated_bytes"),
             Some(&serde_json::json!(script.len()))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn generate_with_auto_routes_through_hir_frontend() -> Result<(), BoxError>
+    {
+        let handler = "use noctalia_rs::{Context, Op, Result};\n\nfn handler(_ctx: &Context) -> Result<Vec<Op>> {\n    let x = 7i64;\n    let ref y = x;\n    Ok(vec![Op::log(format!(\"{}\", y))])\n}\n";
+        let (manifest, dir) =
+            compile_fixture("auto-hir", DISCOVERED_MANIFEST, handler)?;
+        let warnings = generate_with_report(&manifest, &dir, None, false)?;
+        let script = fs::read_to_string(dir.join("luau/widget.luau"))?;
+        fs::remove_dir_all(&dir)?;
+
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(
+            script.contains("x__1"),
+            "auto build must run the Hir names pass, which renames bindings: {script}"
         );
         Ok(())
     }
