@@ -5,10 +5,12 @@
 //! compiler rejects it at the source position instead of emitting code that
 //! only works with the bridge.
 
+use std::collections::BTreeSet;
+
 use proc_macro2::Span;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
-use syn::{ItemExternCrate, ItemUse, UseTree};
+use syn::{Expr, ItemExternCrate, ItemUse, UseTree};
 
 use crate::Error;
 
@@ -58,10 +60,29 @@ pub(crate) fn reject_all(
     };
     let mut collector = AliasCollector::default();
     collector.visit_file(&file);
+    let aliases = collector.aliases;
+    let mut carve = CarveCollector::new(&aliases);
+    carve.visit_file(&file);
+    carve.reset_proven();
+    carve.visit_file(&file);
+    let parts_ok = carve.parts_literals > 0
+        && !carve.parts_disallowed
+        && !carve.parts_mutated;
+    let budget_ok = carve.budget_calls > 0 && !carve.budget_disallowed;
+    let mut allowed = BTreeSet::new();
+    if parts_ok {
+        allowed.extend(carve.allowed_parts);
+    }
+    if budget_ok {
+        allowed.extend(carve.allowed_budget);
+    }
     let mut checker = Checker {
         module,
         primary,
-        aliases: collector.aliases,
+        aliases,
+        allowed,
+        parts_ok,
+        budget_ok,
         errors: Vec::new(),
     };
     checker.visit_file(&file);
@@ -151,38 +172,360 @@ impl<'ast> Visit<'ast> for AliasCollector {
     }
 }
 
+/// Span key of one path occurrence that a carve-out has proven.
+type SpanKey = (usize, usize, usize, usize);
+
+fn span_key(span: Span) -> SpanKey {
+    let start = span.start();
+    let end = span.end();
+    (start.line, start.column, end.line, end.column)
+}
+
+fn normalize_segments(aliases: &Aliases, segments: &[String]) -> Vec<String> {
+    let Some(first) = segments.first() else {
+        return Vec::new();
+    };
+    if aliases.compat.iter().any(|alias| alias == first) {
+        let mut out = vec!["noctalia_rs".to_owned(), "compat".to_owned()];
+        out.extend(segments.iter().skip(1).cloned());
+        return out;
+    }
+    if aliases.threads.iter().any(|alias| alias == first) {
+        let mut out = vec!["std".to_owned(), "thread".to_owned()];
+        out.extend(segments.iter().skip(1).cloned());
+        return out;
+    }
+    segments
+        .iter()
+        .map(|segment| {
+            if aliases.crates.iter().any(|alias| alias == segment) {
+                "noctalia_rs".to_owned()
+            } else {
+                segment.clone()
+            }
+        })
+        .collect()
+}
+
+fn path_segments(path: &syn::Path) -> Vec<String> {
+    path.segments
+        .iter()
+        .map(|segment| segment.ident.to_string())
+        .collect()
+}
+
+fn strip_paren(expr: &Expr) -> &Expr {
+    match expr {
+        Expr::Paren(paren) => strip_paren(&paren.expr),
+        Expr::Group(group) => strip_paren(&group.expr),
+        other => other,
+    }
+}
+
+const PARTS_FIELDS: &[&str] = &[
+    "entry", "event", "payload", "config", "state", "host", "data_dir",
+];
+
+/// Collects the exact read-only `Parts` and `ClockBudget` deadline shapes
+/// strict mode can lower. Anything else keeps the hard rejection.
+struct CarveCollector<'a> {
+    aliases: &'a Aliases,
+    allowed_parts: BTreeSet<SpanKey>,
+    allowed_budget: BTreeSet<SpanKey>,
+    parts_literals: usize,
+    parts_disallowed: bool,
+    parts_mutated: bool,
+    budget_calls: usize,
+    budget_disallowed: bool,
+    local_parts: bool,
+    local_budget: bool,
+    local_context: bool,
+    in_let: usize,
+}
+
+impl<'a> CarveCollector<'a> {
+    fn new(aliases: &'a Aliases) -> Self {
+        Self {
+            aliases,
+            allowed_parts: BTreeSet::new(),
+            allowed_budget: BTreeSet::new(),
+            parts_literals: 0,
+            parts_disallowed: false,
+            parts_mutated: false,
+            budget_calls: 0,
+            budget_disallowed: false,
+            local_parts: false,
+            local_budget: false,
+            local_context: false,
+            in_let: 0,
+        }
+    }
+    /// Clears proven shapes between passes, keeping local type definitions
+    /// found on the first pass so bare names stay order independent.
+    fn reset_proven(&mut self) {
+        self.allowed_parts.clear();
+        self.allowed_budget.clear();
+        self.parts_literals = 0;
+        self.parts_disallowed = false;
+        self.parts_mutated = false;
+        self.budget_calls = 0;
+        self.budget_disallowed = false;
+    }
+    fn normalized(&self, segments: &[String]) -> Vec<String> {
+        normalize_segments(self.aliases, segments)
+    }
+
+    /// Whether segments name the lib `Parts`, qualified or bare.
+    fn is_parts_ref(&self, segments: &[String]) -> bool {
+        if segments.last().is_some_and(|last| last == "Parts")
+            && !self.local_parts
+        {
+            let normalized = self.normalized(segments);
+            return normalized
+                .first()
+                .is_some_and(|first| first == "noctalia_rs")
+                || segments.len() == 1;
+        }
+        false
+    }
+
+    fn is_context_new(&self, segments: &[String]) -> bool {
+        if segments.len() < 2
+            || segments[segments.len() - 2] != "Context"
+            || segments[segments.len() - 1] != "new"
+        {
+            return false;
+        }
+        if segments.len() == 2 {
+            return segments[0] == "Context" && !self.local_context;
+        }
+        self.normalized(segments)
+            .first()
+            .is_some_and(|first| first == "noctalia_rs")
+    }
+
+    fn is_budget_call(&self, segments: &[String]) -> bool {
+        if segments.len() < 2 || segments[segments.len() - 2] != "ClockBudget" {
+            return false;
+        }
+        if !matches!(
+            segments[segments.len() - 1].as_str(),
+            "new" | "expired" | "remaining"
+        ) {
+            return false;
+        }
+        if segments.len() == 2 {
+            return segments[0] == "ClockBudget" && !self.local_budget;
+        }
+        self.normalized(segments)
+            .first()
+            .is_some_and(|first| first == "noctalia_rs")
+    }
+
+    fn is_budget_ref(&self, segments: &[String]) -> bool {
+        if self.local_budget
+            || !segments.iter().any(|segment| segment == "ClockBudget")
+        {
+            return false;
+        }
+        let normalized = self.normalized(segments);
+        normalized
+            .first()
+            .is_some_and(|first| first == "noctalia_rs")
+            || (segments.len() == 1 && segments[0] == "ClockBudget")
+    }
+
+    fn parts_literal_into_context(&mut self, call: &syn::ExprCall) -> bool {
+        let Expr::Path(func) = strip_paren(&call.func) else {
+            return false;
+        };
+        if !self.is_context_new(&path_segments(&func.path))
+            || call.args.len() != 2
+        {
+            return false;
+        }
+        let Expr::Struct(item) = strip_paren(&call.args[0]) else {
+            return false;
+        };
+        if !self.is_parts_ref(&path_segments(&item.path)) || item.rest.is_some()
+        {
+            return false;
+        }
+        let mut fields = BTreeSet::new();
+        for field in &item.fields {
+            let syn::Member::Named(name) = &field.member else {
+                return false;
+            };
+            if !fields.insert(name.to_string()) {
+                return false;
+            }
+        }
+        fields.len() == PARTS_FIELDS.len()
+            && PARTS_FIELDS.iter().all(|field| fields.contains(*field))
+    }
+}
+
+impl<'ast> Visit<'ast> for CarveCollector<'_> {
+    fn visit_item(&mut self, node: &'ast syn::Item) {
+        match node {
+            syn::Item::Struct(item) if item.ident == "Parts" => {
+                self.local_parts = true
+            }
+            syn::Item::Struct(item) if item.ident == "ClockBudget" => {
+                self.local_budget = true;
+            }
+            syn::Item::Struct(item) if item.ident == "Context" => {
+                self.local_context = true
+            }
+            syn::Item::Enum(item) if item.ident == "Parts" => {
+                self.local_parts = true
+            }
+            syn::Item::Enum(item) if item.ident == "ClockBudget" => {
+                self.local_budget = true;
+            }
+            syn::Item::Enum(item) if item.ident == "Context" => {
+                self.local_context = true
+            }
+            syn::Item::Type(item) if item.ident == "Parts" => {
+                self.local_parts = true
+            }
+            syn::Item::Type(item) if item.ident == "ClockBudget" => {
+                self.local_budget = true;
+            }
+            syn::Item::Type(item) if item.ident == "Context" => {
+                self.local_context = true
+            }
+            _ => {}
+        }
+        if !cfg_test(attributes(node)) {
+            visit::visit_item(self, node);
+        }
+    }
+
+    fn visit_impl_item(&mut self, node: &'ast syn::ImplItem) {
+        if !cfg_test(impl_attributes(node)) {
+            visit::visit_impl_item(self, node);
+        }
+    }
+
+    fn visit_expr_call(&mut self, node: &'ast syn::ExprCall) {
+        if self.parts_literal_into_context(node) {
+            self.parts_literals += 1;
+            if let Expr::Struct(item) = strip_paren(&node.args[0]) {
+                self.allowed_parts.insert(span_key(item.path.span()));
+            }
+        }
+        if let Expr::Path(func) = strip_paren(&node.func)
+            && self.is_budget_call(&path_segments(&func.path))
+            && node.args.len() == 1
+        {
+            self.budget_calls += 1;
+            self.allowed_budget.insert(span_key(func.path.span()));
+        }
+        visit::visit_expr_call(self, node);
+    }
+
+    fn visit_pat_type(&mut self, node: &'ast syn::PatType) {
+        if let syn::Type::Path(ty) = &*node.ty
+            && self.in_let > 0
+            && self.is_budget_ref(&path_segments(&ty.path))
+        {
+            self.allowed_budget.insert(span_key(ty.path.span()));
+        }
+        visit::visit_pat_type(self, node);
+    }
+
+    fn visit_local(&mut self, node: &'ast syn::Local) {
+        self.in_let += 1;
+        visit::visit_local(self, node);
+        self.in_let -= 1;
+    }
+
+    fn visit_expr_closure(&mut self, node: &'ast syn::ExprClosure) {
+        let saved_let = self.in_let;
+        self.in_let = 0;
+        visit::visit_expr_closure(self, node);
+        self.in_let = saved_let;
+    }
+
+    fn visit_expr_assign(&mut self, node: &'ast syn::ExprAssign) {
+        if let Expr::Field(field) = strip_paren(&node.left)
+            && let syn::Member::Named(name) = &field.member
+            && PARTS_FIELDS.contains(&name.to_string().as_str())
+        {
+            self.parts_mutated = true;
+        }
+        visit::visit_expr_assign(self, node);
+    }
+
+    fn visit_expr_binary(&mut self, node: &'ast syn::ExprBinary) {
+        let compound = matches!(
+            node.op,
+            syn::BinOp::AddAssign(_)
+                | syn::BinOp::SubAssign(_)
+                | syn::BinOp::MulAssign(_)
+                | syn::BinOp::DivAssign(_)
+                | syn::BinOp::RemAssign(_)
+                | syn::BinOp::BitXorAssign(_)
+                | syn::BinOp::BitAndAssign(_)
+                | syn::BinOp::BitOrAssign(_)
+                | syn::BinOp::ShlAssign(_)
+                | syn::BinOp::ShrAssign(_)
+        );
+        if compound
+            && let Expr::Field(field) = strip_paren(&node.left)
+            && let syn::Member::Named(name) = &field.member
+            && PARTS_FIELDS.contains(&name.to_string().as_str())
+        {
+            self.parts_mutated = true;
+        }
+        visit::visit_expr_binary(self, node);
+    }
+
+    fn visit_path(&mut self, node: &'ast syn::Path) {
+        let segments = path_segments(node);
+        if !self.allowed_parts.contains(&span_key(node.span()))
+            && !self.allowed_budget.contains(&span_key(node.span()))
+        {
+            if self.is_parts_ref(&segments) {
+                self.parts_disallowed = true;
+            }
+            if self.is_budget_ref(&segments) {
+                self.budget_disallowed = true;
+            }
+        }
+        visit::visit_path(self, node);
+    }
+
+    fn visit_type_path(&mut self, node: &'ast syn::TypePath) {
+        let segments = path_segments(&node.path);
+        if !self.allowed_parts.contains(&span_key(node.path.span()))
+            && !self.allowed_budget.contains(&span_key(node.path.span()))
+        {
+            if self.is_parts_ref(&segments) {
+                self.parts_disallowed = true;
+            }
+            if self.is_budget_ref(&segments) {
+                self.budget_disallowed = true;
+            }
+        }
+        visit::visit_type_path(self, node);
+    }
+}
+
 struct Checker<'a> {
     module: &'a str,
     primary: bool,
     aliases: Aliases,
+    allowed: BTreeSet<SpanKey>,
+    parts_ok: bool,
+    budget_ok: bool,
     errors: Vec<Error>,
 }
 
 impl Checker<'_> {
     fn normalize(&self, segments: &[String]) -> Vec<String> {
-        let Some(first) = segments.first() else {
-            return Vec::new();
-        };
-        if self.aliases.compat.iter().any(|alias| alias == first) {
-            let mut out = vec!["noctalia_rs".to_owned(), "compat".to_owned()];
-            out.extend(segments.iter().skip(1).cloned());
-            return out;
-        }
-        if self.aliases.threads.iter().any(|alias| alias == first) {
-            let mut out = vec!["std".to_owned(), "thread".to_owned()];
-            out.extend(segments.iter().skip(1).cloned());
-            return out;
-        }
-        segments
-            .iter()
-            .map(|segment| {
-                if self.aliases.crates.iter().any(|alias| alias == segment) {
-                    "noctalia_rs".to_owned()
-                } else {
-                    segment.clone()
-                }
-            })
-            .collect()
+        normalize_segments(&self.aliases, segments)
     }
 
     fn rooted(segments: &[String], root: &str) -> bool {
@@ -246,7 +589,9 @@ impl Checker<'_> {
             && (Self::from_compat(&prefix)
                 || TYPES.contains(&name.as_str())
                 || FUNCTIONS.contains(&name.as_str()));
-        if thread_yield || legacy_api {
+        let carved = (name == "Parts" && self.parts_ok)
+            || (name == "ClockBudget" && self.budget_ok);
+        if (thread_yield || legacy_api) && !carved {
             self.fail(ident.span(), &name);
         }
     }
@@ -298,7 +643,9 @@ impl<'ast> Visit<'ast> for Checker<'_> {
             .iter()
             .map(|segment| segment.ident.to_string())
             .collect::<Vec<_>>();
-        self.check_segments(&segments, node.span());
+        if !self.allowed.contains(&span_key(node.span())) {
+            self.check_segments(&segments, node.span());
+        }
         visit::visit_path(self, node);
     }
 

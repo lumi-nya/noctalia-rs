@@ -1559,3 +1559,82 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
         "{messages:?}\n{source}"
     );
 }
+
+#[test]
+fn strict_parts_literal_fields_read_back_in_luau() {
+    let source = strict_source(
+        r#"
+use noctalia_rs::compat::Parts;
+use std::path::PathBuf;
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let built = Context::new(
+        Parts {
+            entry: "lit-entry".to_owned(),
+            event: "lit-event".to_owned(),
+            payload: json!({"k": 7}),
+            config: Value::Null,
+            state: json!({"s": 2}),
+            host: Value::Null,
+            data_dir: PathBuf::from("/tmp/lit-dir"),
+        },
+        Value::Null,
+    );
+    let k = built.payload.get("k").and_then(Value::as_i64).unwrap_or_default();
+    let s = built.state.get("s").and_then(Value::as_i64).unwrap_or_default();
+    Ok(vec![Op::log(format!(
+        "{} {} {} {} {} {}",
+        built.entry.as_str().unwrap_or_default(),
+        built.event.as_str().unwrap_or_default(),
+        built.data_dir.to_string_lossy(),
+        k,
+        s,
+        built.config.is_null()
+    ))])
+}
+"#,
+        EntryKind::Service,
+    );
+    let produced = ops(&source, "update", json!({}));
+    let log = produced
+        .iter()
+        .find(|op| op["op"] == json!("log"))
+        .expect("log op");
+    assert_eq!(
+        log["message"], "lit-entry lit-event /tmp/lit-dir 7 2 true",
+        "{produced:?}\n{source}"
+    );
+}
+
+#[test]
+fn strict_clock_budget_deadline_uses_os_clock() {
+    let generated = strict_source(
+        r#"
+use noctalia_rs::compat::ClockBudget;
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let spent = ClockBudget::new(-1.0);
+    let fresh = ClockBudget::new(0.5);
+    Ok(vec![Op::log(format!(
+        "{} {} {} {}",
+        spent.expired(),
+        spent.remaining(),
+        fresh.expired(),
+        fresh.remaining()
+    ))])
+}
+"#,
+        EntryKind::Service,
+    );
+    let stubbed =
+        format!("os.clock = function() return 100.0 end\n{generated}");
+    let produced = ops(&stubbed, "update", json!({}));
+    let log = produced
+        .iter()
+        .find(|op| op["op"] == json!("log"))
+        .expect("log op");
+    assert_eq!(
+        log["message"], "true 0 false 0.5",
+        "{produced:?}\n{generated}"
+    );
+}
