@@ -639,12 +639,64 @@ impl<'a> Emitter<'a> {
         {
             return Ok(None);
         }
-        if name == "std::str::from_utf8" || name == "std::str::from_utf8_lossy"
-        {
+        if name == "std::str::from_utf8_lossy" {
             return Err(Error::at(
                 call.span(),
                 "UTF-8 conversion from bytes is not supported by the Luau compiler",
             ));
+        }
+        if matches!(
+            name.as_str(),
+            "std::str::from_utf8"
+                | "core::str::from_utf8"
+                | "str::from_utf8"
+                | "from_utf8"
+        ) {
+            // The bare name reaches here only after the local and crate
+            // resolution checks above found nothing, so the typed
+            // frontend's proven `std::str::from_utf8` import is the match.
+            if call.args.len() != 1 {
+                return Err(Error::at(
+                    call.span(),
+                    "`std::str::from_utf8` takes one argument",
+                ));
+            }
+            let argument = &call.args[0];
+            let inner = strip_reference(argument);
+            let (text, ty) = if matches!(inner, Expr::Array(_))
+                || matches!(inner, Expr::Macro(mac) if macro_name(mac) == "vec")
+            {
+                self.byte_string(argument)?
+            } else {
+                self.expr(argument)?
+            };
+            // `&[u8]` parameters hint to Value, and every proven byte
+            // producer is a Luau string. Known container bases fail closed.
+            if matches!(
+                ty.base,
+                Base::List
+                    | Base::Table
+                    | Base::Props
+                    | Base::Node
+                    | Base::Ops
+                    | Base::Int
+                    | Base::Float
+                    | Base::Bool
+                    | Base::Info
+                    | Base::Handle
+                    | Base::Context
+                    | Base::Void
+            ) {
+                return Err(Error::at(
+                    call.span(),
+                    "UTF-8 conversion from bytes is not supported by the Luau compiler",
+                ));
+            }
+            self.uses_utf8_check = true;
+            return Ok(Some((
+                format!("__check_utf8({text})"),
+                Ty::result(Base::Text),
+            )));
         }
         let args = call.args.iter().collect::<Vec<_>>();
         if matches!(

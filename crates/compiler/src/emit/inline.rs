@@ -579,6 +579,56 @@ impl<'a> Emitter<'a> {
         out
     }
 
+    /// Whether every forward of this `&mut` scalar parameter inside
+    /// `helper` goes to a helper that inlines in this mode with its own
+    /// writeback, so the chain of writebacks reaches the caller's local.
+    /// Local-function and native targets, closure returns, plain
+    /// reassignment of the parameter, and unshielded uses stay rejected.
+    pub(super) fn forwarded_writeback_proven(
+        &self,
+        helper: &Helper,
+        name: &str,
+    ) -> bool {
+        self.proven_inner(helper, name, &[])
+    }
+
+    fn proven_inner(
+        &self,
+        helper: &Helper,
+        name: &str,
+        seen: &[String],
+    ) -> bool {
+        let key = format!("{}::{}::{name}", helper.module, helper.name);
+        if seen.contains(&key) {
+            return false;
+        }
+        let Some((_, param_ty)) =
+            typed_args(&helper.function).into_iter().find(|(pattern, _)| {
+                matches!(pattern, Pat::Ident(pattern) if pattern.ident == name)
+            })
+        else {
+            return false;
+        };
+        if !plain_mut_scalar(param_ty) {
+            return false;
+        }
+        if helper_output_is_closure(&helper.function) {
+            return false;
+        }
+        let mut seen = seen.to_vec();
+        seen.push(key);
+        let mut check = ForwardVisit {
+            emitter: self,
+            helper,
+            name: name.to_owned(),
+            shielded: 0,
+            ok: true,
+            seen,
+        };
+        syn::visit::Visit::visit_block(&mut check, &helper.function.block);
+        check.ok
+    }
+
     pub(super) fn inline(
         &mut self,
         helper: &Helper,
@@ -791,7 +841,9 @@ impl<'a> Emitter<'a> {
                                     })
                             },
                         );
-                        if forwarded {
+                        if forwarded
+                            && !self.forwarded_writeback_proven(helper, &name)
+                        {
                             return Err(Error::at(
                                 span,
                                 format!(
@@ -1608,6 +1660,202 @@ fn implicit_macro_capture(
     body(block, name).then_some(proc_macro2::Span::call_site())
 }
 
+fn plain_mut_scalar(ty: &Type) -> bool {
+    let Type::Reference(reference) = ty else {
+        return false;
+    };
+    if reference.mutability.is_none() {
+        return false;
+    }
+    matches!(
+        type_text(&reference.elem).as_str(),
+        "bool"
+            | "char"
+            | "i8"
+            | "i16"
+            | "i32"
+            | "i64"
+            | "i128"
+            | "isize"
+            | "u8"
+            | "u16"
+            | "u32"
+            | "u64"
+            | "u128"
+            | "usize"
+            | "f32"
+            | "f64"
+    )
+}
+
+fn helper_output_is_closure(function: &ItemFn) -> bool {
+    let syn::ReturnType::Type(_, ty) = &function.sig.output else {
+        return false;
+    };
+    let text = quote::ToTokens::to_token_stream(ty).to_string();
+    text.split(|character: char| {
+        !character.is_alphanumeric() && character != '_'
+    })
+    .any(|word| matches!(word, "Fn" | "FnMut" | "FnOnce" | "impl"))
+}
+
+fn param_ident(expr: &Expr, name: &str) -> bool {
+    match strip_reference(expr) {
+        Expr::Path(path) => path.path.get_ident().is_some_and(|id| id == name),
+        Expr::Unary(unary) if matches!(unary.op, UnOp::Deref(_)) => {
+            param_ident(&unary.expr, name)
+        }
+        _ => false,
+    }
+}
+
+/// Whether `expr` hands the named parameter on as a `&mut` reborrow: a
+/// bare move of the parameter or an explicit `&mut` of the parameter
+/// itself. A deref reborrow (`&mut *p`) is an attempted forward that
+/// stays rejected.
+fn forward_arg(expr: &Expr, name: &str) -> bool {
+    match expr {
+        Expr::Paren(paren) => forward_arg(&paren.expr, name),
+        Expr::Group(group) => forward_arg(&group.expr, name),
+        Expr::Reference(reference) if reference.mutability.is_some() => {
+            matches!(
+                strip_reference(&reference.expr),
+                Expr::Path(path) if path.path.get_ident().is_some_and(|id| id == name)
+            )
+        }
+        Expr::Path(path) => path.path.get_ident().is_some_and(|id| id == name),
+        _ => false,
+    }
+}
+
+fn attempted_forward(expr: &Expr, name: &str) -> bool {
+    match expr {
+        Expr::Paren(paren) => attempted_forward(&paren.expr, name),
+        Expr::Group(group) => attempted_forward(&group.expr, name),
+        Expr::Reference(reference) if reference.mutability.is_some() => {
+            param_ident(&reference.expr, name)
+        }
+        _ => false,
+    }
+}
+
+/// Walks one helper body proving every forward of a `&mut` scalar
+/// parameter lands on a helper that inlines with its own writeback.
+/// Unshielded uses of the parameter (escapes, plain reassignment, stores
+/// into containers) fail the check.
+struct ForwardVisit<'a> {
+    emitter: &'a Emitter<'a>,
+    helper: &'a Helper,
+    name: String,
+    shielded: usize,
+    ok: bool,
+    seen: Vec<String>,
+}
+
+impl ForwardVisit<'_> {
+    fn target_proven(&self, call: &ExprCall, index: usize) -> bool {
+        let Some(target) = self.emitter.helper(call) else {
+            return false;
+        };
+        if target.module == self.helper.module
+            && target.class == self.helper.class
+            && target.function.sig.ident == self.helper.function.sig.ident
+        {
+            return false;
+        }
+        let ty_args = typed_args(&target.function);
+        let Some((pattern, ty)) = ty_args.get(index) else {
+            return false;
+        };
+        if !plain_mut_scalar(ty) {
+            return false;
+        }
+        if self.emitter.local_helper_name(&target).is_some() {
+            return false;
+        }
+        if self.emitter.known_native.contains_key(&native_key(&target)) {
+            return false;
+        }
+        if !matches!(forced_native(&target.function), Ok(None)) {
+            return false;
+        }
+        if helper_output_is_closure(&target.function) {
+            return false;
+        }
+        let Pat::Ident(pattern) = pattern else {
+            return false;
+        };
+        self.emitter.proven_inner(
+            &target,
+            &pattern.ident.to_string(),
+            &self.seen,
+        )
+    }
+}
+
+impl syn::visit::Visit<'_> for ForwardVisit<'_> {
+    fn visit_expr(&mut self, expr: &Expr) {
+        match expr {
+            Expr::Path(path) => {
+                if self.shielded == 0
+                    && path
+                        .path
+                        .get_ident()
+                        .is_some_and(|id| *id == self.name.as_str())
+                {
+                    self.ok = false;
+                }
+            }
+            Expr::Call(call) => {
+                self.visit_expr(&call.func);
+                for (index, argument) in call.args.iter().enumerate() {
+                    let forward = forward_arg(argument, &self.name);
+                    let attempted = attempted_forward(argument, &self.name);
+                    if forward {
+                        if !self.target_proven(call, index) {
+                            self.ok = false;
+                        }
+                    } else if attempted {
+                        self.ok = false;
+                    } else {
+                        self.visit_expr(argument);
+                    }
+                }
+            }
+            Expr::MethodCall(call) => {
+                self.shielded += 1;
+                self.visit_expr(&call.receiver);
+                self.shielded -= 1;
+                for argument in &call.args {
+                    if forward_arg(argument, &self.name)
+                        || attempted_forward(argument, &self.name)
+                    {
+                        self.ok = false;
+                    } else {
+                        self.visit_expr(argument);
+                    }
+                }
+            }
+            Expr::Unary(unary) if matches!(unary.op, UnOp::Deref(_)) => {
+                self.shielded += 1;
+                self.visit_expr(&unary.expr);
+                self.shielded -= 1;
+            }
+            Expr::Reference(reference) if reference.mutability.is_none() => {
+                self.shielded += 1;
+                self.visit_expr(&reference.expr);
+                self.shielded -= 1;
+            }
+            Expr::Reference(reference) => {
+                self.visit_expr(&reference.expr);
+            }
+            Expr::Closure(closure) => {
+                self.visit_expr(&closure.body);
+            }
+            _ => syn::visit::visit_expr(self, expr),
+        }
+    }
+}
 fn call_args_mut(block: &syn::Block, name: &str, is_mut: MutPredicate) -> bool {
     fn argument(expr: &Expr, name: &str) -> bool {
         match strip_reference(expr) {

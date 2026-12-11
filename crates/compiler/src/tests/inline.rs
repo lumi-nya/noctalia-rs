@@ -718,6 +718,64 @@ fn widget(ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
+fn forwarded_mut_bool_cannot_silently_demote_in_auto_mode() {
+    let handler = r#"
+fn inner(flag: &mut bool) -> String {
+    let text = std::fs::read_link("/tmp/x")
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    *flag = true;
+    text
+}
+fn outer(flag: &mut bool) -> String {
+    inner(flag)
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut flag = false;
+    let text = outer(&mut flag);
+    Ok(vec![Op::log(format!("{text}:{flag}"))])
+}
+"#;
+    let error = compile(
+        &source(handler),
+        &native_options("handler", EntryKind::Widget),
+    )
+    .expect_err("a demoted inner would silently drop the mutation");
+    assert!(
+        error.message.contains("&mut") || error.message.contains("native"),
+        "{}",
+        error.message
+    );
+}
+
+#[test]
+fn compiles_forwarded_mut_bool_chains_in_auto_mode() {
+    let handler = r#"
+fn inner(flag: &mut bool) {
+    *flag = true;
+}
+fn outer(flag: &mut bool) {
+    inner(flag);
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut flag = false;
+    outer(&mut flag);
+    Ok(vec![Op::log(flag.to_string())])
+}
+"#;
+    let compiled = compile(
+        &source(handler),
+        &native_options("handler", EntryKind::Widget),
+    )
+    .expect("fully inlinable forwarded chain compiles");
+    assert!(
+        compiled.source.contains("flag = true"),
+        "{}",
+        compiled.source
+    );
+}
+
+#[test]
 fn copies_back_tuple_assignments() {
     let handler = r#"
 fn helper(a: &mut Value, b: &mut Value) {
