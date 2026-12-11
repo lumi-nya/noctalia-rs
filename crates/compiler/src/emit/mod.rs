@@ -56,6 +56,51 @@ pub(crate) use handles::runtime as handles_runtime;
 pub(crate) use inline::Helper;
 pub(crate) use native::{forced_native, native_runtime, stub_source};
 
+/// Whether a declared type proves a byte slice: `&[u8]`, `[u8; N]`, or a
+/// `Box`/`Rc`/`Arc`/`Cow`/`Vec` wrapping one of those.
+pub(super) fn declared_byte_slice_type(ty: &Type) -> bool {
+    fn is_u8(ty: &Type) -> bool {
+        match ty {
+            Type::Reference(reference) => is_u8(&reference.elem),
+            Type::Paren(paren) => is_u8(&paren.elem),
+            Type::Group(group) => is_u8(&group.elem),
+            Type::Path(path) => path
+                .path
+                .segments
+                .last()
+                .is_some_and(|segment| segment.ident == "u8"),
+            _ => false,
+        }
+    }
+    match ty {
+        Type::Reference(reference) => declared_byte_slice_type(&reference.elem),
+        Type::Paren(paren) => declared_byte_slice_type(&paren.elem),
+        Type::Group(group) => declared_byte_slice_type(&group.elem),
+        Type::Slice(slice) => is_u8(&slice.elem),
+        Type::Array(array) => is_u8(&array.elem),
+        Type::Path(path) => {
+            let Some(segment) = path.path.segments.last() else {
+                return false;
+            };
+            if !matches!(
+                segment.ident.to_string().as_str(),
+                "Box" | "Rc" | "Arc" | "Cow" | "Vec"
+            ) {
+                return false;
+            }
+            let syn::PathArguments::AngleBracketed(args) = &segment.arguments
+            else {
+                return false;
+            };
+            let Some(syn::GenericArgument::Type(inner)) = args.args.first()
+            else {
+                return false;
+            };
+            declared_byte_slice_type(inner)
+        }
+        _ => false,
+    }
+}
 impl<'a> Emitter<'a> {
     pub(crate) fn new(
         ctx: &syn::Ident,
@@ -146,6 +191,7 @@ impl<'a> Emitter<'a> {
             kw_scopes: vec![HashMap::new()],
             char_scopes: vec![HashMap::new()],
             present_scopes: vec![HashMap::new()],
+            byte_slice_scopes: vec![HashMap::new()],
             present_aliases: vec![HashMap::new()],
             present_marked: false,
             condition_depth: 0,
@@ -359,6 +405,15 @@ impl<'a> Emitter<'a> {
         if let Some(scope) = self.scopes.last_mut() {
             scope.insert(name.to_owned(), ty);
         }
+        // Only a binding that shadows a proven byte slice needs a false
+        // entry. Unproven names already read as unproven by default, so
+        // skipping the insert keeps this off the codegen hot path.
+        if self.byte_slice_scopes.iter().any(|scope| !scope.is_empty())
+            && self.byte_slice_binding(name)
+            && let Some(scope) = self.byte_slice_scopes.last_mut()
+        {
+            scope.insert(name.to_owned(), false);
+        }
         if self.present_marked
             && let Some(scope) = self.present_scopes.last_mut()
         {
@@ -385,6 +440,31 @@ impl<'a> Emitter<'a> {
             .iter()
             .rev()
             .find_map(|scope| scope.get(name).copied())
+    }
+
+    /// Records whether a binding declared with `declared` is proven to hold
+    /// a byte slice (`&[u8]`, `[u8; N]`, or a smart pointer to one). Bindings
+    /// without a mark stay unproven, so value-typed text holders such as
+    /// `Box<str>` parameters never pass as byte slices.
+    pub(super) fn mark_byte_slice(&mut self, name: &str, declared: &Type) {
+        self.mark_byte_slice_proven(name, declared_byte_slice_type(declared));
+    }
+
+    pub(super) fn mark_byte_slice_proven(&mut self, name: &str, proven: bool) {
+        // Only proven bindings get an entry. Unproven names read as
+        // unproven by default, and `push` inserts the false shadow entry
+        // when a proven name is rebound.
+        if proven && let Some(scope) = self.byte_slice_scopes.last_mut() {
+            scope.insert(name.to_owned(), true);
+        }
+    }
+
+    pub(super) fn byte_slice_binding(&self, name: &str) -> bool {
+        self.byte_slice_scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.get(name).copied())
+            .unwrap_or(false)
     }
     /// Names the generated scaffolding and prelude own. A user binding with one
     /// of these names would shadow the generated local or function, so
@@ -486,6 +566,7 @@ impl<'a> Emitter<'a> {
     }
     pub(super) fn push_scope(&mut self) {
         self.scopes.push(HashMap::new());
+        self.byte_slice_scopes.push(HashMap::new());
         self.callback_ids.push(HashMap::new());
         self.action_ids.push(HashMap::new());
         self.literal_json_props.push(HashMap::new());
@@ -499,6 +580,7 @@ impl<'a> Emitter<'a> {
 
     pub(super) fn pop_scope(&mut self) {
         self.scopes.pop();
+        self.byte_slice_scopes.pop();
         self.callback_ids.pop();
         self.action_ids.pop();
         if let Some(popped) = self.literal_json_props.pop() {
@@ -1083,6 +1165,7 @@ pub(crate) struct Emitter<'a> {
     kw_scopes: Vec<HashMap<String, String>>,
     char_scopes: Vec<HashMap<String, bool>>,
     present_scopes: Vec<HashMap<String, bool>>,
+    byte_slice_scopes: Vec<HashMap<String, bool>>,
     present_aliases: Vec<HashMap<String, String>>,
     present_marked: bool,
     condition_depth: usize,

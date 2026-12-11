@@ -409,3 +409,60 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
         .expect("dispatch strict");
     assert_eq!(rust_ops(actual), rust_ops(expected));
 }
+
+#[test]
+fn strict_slice_get_unwrap_or_empty_runs_at_runtime() {
+    let script = compile_handler(
+        r#"
+fn tail_info(chunk: &[u8], index: usize) -> String {
+    let rest = chunk.get(index.saturating_add(1)..).unwrap_or(&[]);
+    format!("{}:{}:{}", rest.len(), rest.first().copied().unwrap_or(0), rest.last().copied().unwrap_or(0))
+}
+fn vec_tail_len(values: &Vec<u8>, start: usize) -> usize {
+    let mut partial: Vec<u8> = Vec::new();
+    let rest = values.get(start..).unwrap_or(&[]);
+    partial.extend_from_slice(rest);
+    partial.len()
+}
+fn str_tail_len(text: &str, start: usize) -> usize {
+    text.get(start..).unwrap_or("").len()
+}
+fn range_info(chunk: &[u8]) -> String {
+    let half = chunk.get(1..3).unwrap_or(&[]);
+    let inclusive = chunk.get(1..=3).unwrap_or(&[]);
+    let inverted = chunk.get(3..1).unwrap_or(&[]);
+    let past_end = chunk.get(1..99).unwrap_or(&[]);
+    let to_max = chunk.get(1..=usize::MAX).unwrap_or(&[]);
+    format!("{}:{}:{}|{}:{}:{}|{}|{}|{}:{}:{}", half.len(), half.first().copied().unwrap_or(0), half.last().copied().unwrap_or(0), inclusive.len(), inclusive.first().copied().unwrap_or(0), inclusive.last().copied().unwrap_or(0), inverted.len(), past_end.len(), to_max.len(), to_max.first().copied().unwrap_or(0), to_max.last().copied().unwrap_or(0))
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let hit = tail_info("a\nxyz".as_bytes(), 1);
+    let miss = tail_info("a\nxyz".as_bytes(), 99);
+    let at_end = tail_info("ab".as_bytes(), 1);
+    let one = tail_info("ab".as_bytes(), 0);
+    let values = vec![97u8, 10, 98, 99];
+    let vec_hit = vec_tail_len(&values, 2);
+    let vec_miss = vec_tail_len(&values, 99);
+    let vec_end = vec_tail_len(&values, 4);
+    let str_hit = str_tail_len("aéx", 3);
+    let str_mid_char = str_tail_len("aéx", 2);
+    let str_end = str_tail_len("aéx", 4);
+    let str_miss = str_tail_len("aéx", 5);
+    let bytes_mid_char = tail_info("aéx".as_bytes(), 1);
+    let ranges = range_info("aéx".as_bytes());
+    Ok(vec![Op::log(format!(
+        "{hit}|{miss}|{at_end}|{one}|{vec_hit}:{vec_miss}:{vec_end}|{str_hit}:{str_mid_char}:{str_end}:{str_miss}|{bytes_mid_char}|{ranges}"
+    ))])
+}
+"#,
+        true,
+    );
+    let expected = vec![
+        Op::log("3:120:122|0:0:0|0:0:0|1:98:98|2:0:0|1:0:0:0|2:169:120|2:195:169|3:195:120|0|0|3:195:120".to_owned()),
+        Op::log("3:120:122|0:0:0|0:0:0|1:98:98|2:0:0|1:0:0:0|2:169:120|2:195:169|3:195:120|0|0|3:195:120".to_owned()),
+    ];
+    let ctx = context("typed", "render", json!({ "source": "update" }));
+    let actual = noctalia_rs_luau::dispatch_strict(&ctx, &[("typed", &script)])
+        .expect("dispatch strict");
+    assert_eq!(rust_ops(actual), rust_ops(expected));
+}

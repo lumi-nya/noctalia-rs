@@ -1889,6 +1889,11 @@ impl<'a> Emitter<'a> {
                 .then(|| self.chained_json_class(&call.receiver))
                 .flatten()
         });
+        if let Some(value) =
+            self.slice_unwrap_or_method(call, &method, &args)?
+        {
+            return Ok(value);
+        }
         let (mut receiver, ty) = self.expr(&call.receiver)?;
         if named_class.is_none() && class.is_some() {
             let slot = self.temp();

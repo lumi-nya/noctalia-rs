@@ -88,6 +88,8 @@ pub(super) enum DeclaredType {
     Bool,
     Str,
     Array(Box<DeclaredType>, usize),
+    Slice(Box<DeclaredType>),
+    Tuple(Vec<DeclaredType>),
     Ref(Box<DeclaredType>),
     Invalid,
 }
@@ -108,6 +110,7 @@ pub(super) enum ConstValue {
     Str(String),
     Float(String),
     Array(Vec<ConstValue>),
+    Tuple(Vec<ConstValue>),
 }
 
 impl ConstValue {
@@ -147,6 +150,18 @@ impl ConstValue {
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
+            Self::Tuple(items) => {
+                let parts = items
+                    .iter()
+                    .map(ConstValue::literal)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if items.len() == 1 {
+                    format!("({parts},)")
+                } else {
+                    format!("({parts})")
+                }
+            }
         }
     }
 }
@@ -299,6 +314,45 @@ impl ConstEnv {
                     "const value does not match the declared array type",
                 )),
             },
+            DeclaredType::Slice(elem) => match value {
+                ConstValue::Array(items) => items
+                    .into_iter()
+                    .map(|item| {
+                        self.coerce_typed(item, Some((*elem).clone()), span)
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+                    .map(ConstValue::Array),
+                _ => Err(Error::at(
+                    span,
+                    "const value does not match the declared slice type",
+                )),
+            },
+            DeclaredType::Tuple(elems) => match value {
+                ConstValue::Tuple(items) => {
+                    if items.len() != elems.len() {
+                        return Err(Error::at(
+                            span,
+                            format!(
+                                "const tuple has {} elements but the declared type has {}",
+                                items.len(),
+                                elems.len()
+                            ),
+                        ));
+                    }
+                    items
+                        .into_iter()
+                        .zip(elems)
+                        .map(|(item, elem)| {
+                            self.coerce_typed(item, Some(elem), span)
+                        })
+                        .collect::<Result<Vec<_>, _>>()
+                        .map(ConstValue::Tuple)
+                }
+                _ => Err(Error::at(
+                    span,
+                    "const value does not match the declared tuple type",
+                )),
+            },
         }
     }
 
@@ -311,15 +365,13 @@ impl ConstEnv {
                 .declared_type(&reference.elem, depth + 1)
                 .map(|inner| DeclaredType::Ref(Box::new(inner))),
             Type::Slice(slice) => {
-                match self
-                    .declared_type(&slice.elem, depth + 1)
-                    .as_ref()
-                    .map(|ty| ty.deref())
-                {
-                    Some(DeclaredType::Invalid) | None => {
-                        Some(DeclaredType::Invalid)
-                    }
-                    Some(_) => None,
+                let elem = self.declared_type(&slice.elem, depth + 1);
+                match elem.as_ref().map(|ty| ty.deref()) {
+                    Some(DeclaredType::Invalid) => Some(DeclaredType::Invalid),
+                    Some(_) => Some(DeclaredType::Slice(Box::new(
+                        elem.expect("element type checked above"),
+                    ))),
+                    None => None,
                 }
             }
             Type::Array(array) => {
@@ -344,6 +396,21 @@ impl ConstEnv {
                     return Some(DeclaredType::Invalid);
                 };
                 Some(DeclaredType::Array(Box::new(elem), len))
+            }
+            Type::Tuple(tuple) => {
+                let mut elems = Vec::with_capacity(tuple.elems.len());
+                for elem in &tuple.elems {
+                    match self.declared_type(elem, depth + 1) {
+                        Some(declared)
+                            if declared.deref() != &DeclaredType::Invalid =>
+                        {
+                            elems.push(declared);
+                        }
+                        Some(_) => return Some(DeclaredType::Invalid),
+                        None => return None,
+                    }
+                }
+                Some(DeclaredType::Tuple(elems))
             }
             Type::Paren(paren) => self.declared_type(&paren.elem, depth + 1),
             Type::Group(group) => self.declared_type(&group.elem, depth + 1),
@@ -535,7 +602,8 @@ impl ConstEnv {
                         }
                         ConstValue::Str(_)
                         | ConstValue::Float(_)
-                        | ConstValue::Array(_) => Err(Error::at(
+                        | ConstValue::Array(_)
+                        | ConstValue::Tuple(_) => Err(Error::at(
                             expr.span(),
                             "`!` needs an integer or boolean const",
                         )),
@@ -568,19 +636,24 @@ impl ConstEnv {
                 wrap_cast(number.0, ty, expr)
             }
             Expr::Array(array) => {
-                let (elem_ty, len) =
-                    match expected.as_ref().map(|ty| ty.deref()) {
-                        Some(DeclaredType::Array(elem, len)) => {
-                            (Some((**elem).clone()), Some(*len))
-                        }
-                        Some(_) => {
-                            return Err(Error::at(
-                                expr.span(),
-                                "const array needs an array declared type",
-                            ));
-                        }
-                        None => (None, None),
-                    };
+                let (elem_ty, len) = match expected
+                    .as_ref()
+                    .map(|ty| ty.deref())
+                {
+                    Some(DeclaredType::Array(elem, len)) => {
+                        (Some((**elem).clone()), Some(*len))
+                    }
+                    Some(DeclaredType::Slice(elem)) => {
+                        (Some((**elem).clone()), None)
+                    }
+                    Some(_) => {
+                        return Err(Error::at(
+                            expr.span(),
+                            "const array needs an array or slice declared type",
+                        ));
+                    }
+                    None => (None, None),
+                };
                 if let Some(len) = len
                     && array.elems.len() != len
                 {
@@ -607,6 +680,48 @@ impl ConstEnv {
                     )?);
                 }
                 Ok(ConstValue::Array(items))
+            }
+            Expr::Tuple(tuple) => {
+                let elems_ty = match expected.as_ref().map(|ty| ty.deref()) {
+                    Some(DeclaredType::Tuple(elems)) => Some(elems.clone()),
+                    Some(_) => {
+                        return Err(Error::at(
+                            expr.span(),
+                            "const tuple needs a tuple declared type",
+                        ));
+                    }
+                    None => None,
+                };
+                if let Some(elems) = &elems_ty
+                    && tuple.elems.len() != elems.len()
+                {
+                    return Err(Error::at(
+                        expr.span(),
+                        format!(
+                            "const tuple has {} elements but the declared type has {}",
+                            tuple.elems.len(),
+                            elems.len()
+                        ),
+                    ));
+                }
+                let mut items = Vec::with_capacity(tuple.elems.len());
+                for (index, elem) in tuple.elems.iter().enumerate() {
+                    let elem_ty = elems_ty
+                        .as_ref()
+                        .and_then(|elems| elems.get(index).cloned());
+                    let value = self.eval_inner(
+                        elem,
+                        substitutions,
+                        elem_ty.clone(),
+                        depth + 1,
+                    )?;
+                    items.push(self.coerce_typed(
+                        value,
+                        elem_ty,
+                        elem.span(),
+                    )?);
+                }
+                Ok(ConstValue::Tuple(items))
             }
             Expr::Reference(reference) => self.eval_inner(
                 &reference.expr,
@@ -1469,5 +1584,31 @@ mod tests {
                 "{source} must fail closed"
             );
         }
+    }
+    #[test]
+    fn slice_ref_array_consts_use_the_declared_element_type() {
+        let file = syn::parse_file(
+            "pub const TRANSLATIONS: &[(&str, &str)] = &[(\"settings.a\", \"A\"), (\"settings.b\", \"B\")];",
+        )
+        .expect("parse");
+        let env = ConstEnv::new(std::slice::from_ref(&file)).expect("env");
+        validate_file(&file, &env).expect("slice of tuple pairs validates");
+        let expr = syn::parse_str::<Expr>("TRANSLATIONS").expect("expr");
+        let value = env.eval(&expr, &BTreeMap::new()).expect("value");
+        assert_eq!(
+            value.literal(),
+            "[(\"settings.a\", \"A\"), (\"settings.b\", \"B\")]",
+            "{value:?}"
+        );
+        assert_eq!(
+            evaluate("const XS: &[u8] = &[1, 2];", "XS")
+                .expect("u8 slice")
+                .literal(),
+            "[1, 2]"
+        );
+        let file = syn::parse_file("const XS: &[u8] = &[300];").expect("parse");
+        let env = ConstEnv::new(std::slice::from_ref(&file)).expect("env");
+        let error = validate_file(&file, &env).expect_err("element width");
+        assert!(error.message.contains("overflows u8"), "{error:?}");
     }
 }
