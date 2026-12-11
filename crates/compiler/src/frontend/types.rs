@@ -145,6 +145,9 @@ impl FnSig {
 #[derive(Default)]
 pub(super) struct Signatures {
     pub(super) functions: BTreeMap<String, FnSig>,
+    pub(super) statics: BTreeMap<String, Type>,
+    pub(super) fields: BTreeMap<String, BTreeMap<String, Type>>,
+    pub(super) type_params: BTreeMap<String, Vec<String>>,
 }
 
 impl Signatures {
@@ -152,11 +155,70 @@ impl Signatures {
         let mut result = Self::default();
         for file in files {
             for item in &file.items {
-                if let Item::Fn(item) = item {
-                    result.functions.insert(
-                        item.sig.ident.to_string(),
-                        FnSig::new(&item.sig),
-                    );
+                match item {
+                    Item::Fn(item) => {
+                        result
+                            .functions
+                            .entry(item.sig.ident.to_string())
+                            .or_insert_with(|| FnSig::new(&item.sig));
+                    }
+                    Item::Static(item) => {
+                        result
+                            .statics
+                            .entry(item.ident.to_string())
+                            .or_insert_with(|| (*item.ty).clone());
+                    }
+                    Item::Struct(item)
+                        if matches!(item.fields, syn::Fields::Named(_)) =>
+                    {
+                        let named = match &item.fields {
+                            syn::Fields::Named(named) => Some(
+                                named
+                                    .named
+                                    .iter()
+                                    .map(|field| {
+                                        (
+                                            field
+                                                .ident
+                                                .clone()
+                                                .map(|ident| ident.to_string()),
+                                            field.ty.clone(),
+                                        )
+                                    })
+                                    .collect::<Vec<_>>(),
+                            ),
+                            _ => None,
+                        };
+                        if let Some(fields) = named {
+                            result
+                                .fields
+                                .entry(item.ident.to_string())
+                                .or_insert_with(|| {
+                                    fields
+                                        .into_iter()
+                                        .filter_map(|(name, ty)| {
+                                            name.map(|name| (name, ty))
+                                        })
+                                        .collect()
+                                });
+                        }
+                        result
+                            .type_params
+                            .entry(item.ident.to_string())
+                            .or_insert_with(|| {
+                                item.generics
+                                    .params
+                                    .iter()
+                                    .filter_map(|param| match param {
+                                        syn::GenericParam::Type(param) => {
+                                            Some(param.ident.to_string())
+                                        }
+                                        _ => None,
+                                    })
+                                    .collect()
+                            });
+                    }
+                    _ => {}
                 }
             }
         }
@@ -165,6 +227,30 @@ impl Signatures {
 
     pub(super) fn get(&self, name: &str) -> Option<&FnSig> {
         self.functions.get(name)
+    }
+
+    /// Adds entries this table does not have yet. Building a table for one
+    /// file first and overlaying the rest keeps module-local definitions
+    /// ahead of same-name definitions in sibling files.
+    pub(super) fn overlay_missing(&mut self, other: &Signatures) {
+        for (name, sig) in &other.functions {
+            self.functions
+                .entry(name.clone())
+                .or_insert_with(|| sig.clone());
+        }
+        for (name, ty) in &other.statics {
+            self.statics
+                .entry(name.clone())
+                .or_insert_with(|| ty.clone());
+        }
+        for (name, fields) in &other.fields {
+            self.type_params.entry(name.clone()).or_insert_with(|| {
+                other.type_params.get(name).cloned().unwrap_or_default()
+            });
+            self.fields
+                .entry(name.clone())
+                .or_insert_with(|| fields.clone());
+        }
     }
 }
 
@@ -179,6 +265,8 @@ pub(super) struct Traits {
     pub(super) methods: BTreeMap<String, String>,
     pub(super) bounds: BTreeMap<String, String>,
     pub(super) defined: BTreeSet<String>,
+    pub(super) impls: BTreeSet<(String, String)>,
+    pub(super) derived: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl Traits {
@@ -215,6 +303,29 @@ impl Traits {
                         }
                     }
                 }
+                if let Item::Impl(item) = item
+                    && item.trait_.is_some()
+                    && let Some(trait_path) = &item.trait_
+                    && let Some(trait_name) = trait_path.0.segments.last()
+                    && let Some(class) =
+                        super::consts::class_name(&item.self_ty)
+                {
+                    result.impls.insert((class, trait_name.ident.to_string()));
+                }
+                let derived_owner = match item {
+                    Item::Struct(item) => Some((
+                        item.ident.to_string(),
+                        super::names::derive_traits(&item.attrs),
+                    )),
+                    Item::Enum(item) => Some((
+                        item.ident.to_string(),
+                        super::names::derive_traits(&item.attrs),
+                    )),
+                    _ => None,
+                };
+                if let Some((owner, traits)) = derived_owner {
+                    result.derived.entry(owner).or_default().extend(traits);
+                }
             }
         }
         result
@@ -222,6 +333,127 @@ impl Traits {
 
     pub(super) fn is_method(&self, name: &str) -> bool {
         self.methods.contains_key(name)
+    }
+
+    /// True only when an explicit trait impl, a derive, or a known std impl
+    /// proves `trait_name` for `class`. Nothing is guessed from a bound.
+    pub(super) fn proven(&self, class: &str, trait_name: &str) -> bool {
+        self.impls
+            .contains(&(class.to_owned(), trait_name.to_owned()))
+            || self
+                .derived
+                .get(class)
+                .is_some_and(|traits| traits.contains(trait_name))
+            || std_proven(class, trait_name)
+            || (trait_name == "ToString" && self.proven_one(class, "Display"))
+    }
+
+    fn proven_one(&self, class: &str, trait_name: &str) -> bool {
+        self.impls
+            .contains(&(class.to_owned(), trait_name.to_owned()))
+            || self
+                .derived
+                .get(class)
+                .is_some_and(|traits| traits.contains(trait_name))
+            || std_proven(class, trait_name)
+    }
+}
+
+const INT_TYPES: &[&str] = &[
+    "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64",
+    "u128", "usize",
+];
+
+/// Std trait impls the frontend can name without guessing. A class outside
+/// this table needs an explicit impl or a derive in the crate.
+pub(super) fn std_proven(class: &str, trait_name: &str) -> bool {
+    let primitive = INT_TYPES.contains(&class)
+        || matches!(class, "bool" | "char" | "f32" | "f64");
+    match trait_name {
+        "Default" => {
+            primitive
+                || matches!(
+                    class,
+                    "String"
+                        | "Vec"
+                        | "VecDeque"
+                        | "Option"
+                        | "Box"
+                        | "HashMap"
+                        | "HashSet"
+                        | "BTreeMap"
+                        | "BTreeSet"
+                        | "PathBuf"
+                        | "OsString"
+                        | "CString"
+                        | "Cow"
+                        | "Rc"
+                        | "Arc"
+                        | "Value"
+                        | "Ordering"
+                        | "SystemTime"
+                        | "Duration"
+                )
+        }
+        "Clone" => {
+            primitive
+                || matches!(
+                    class,
+                    "str"
+                        | "String"
+                        | "Vec"
+                        | "VecDeque"
+                        | "Option"
+                        | "Box"
+                        | "HashMap"
+                        | "HashSet"
+                        | "BTreeMap"
+                        | "BTreeSet"
+                        | "PathBuf"
+                        | "Path"
+                        | "OsString"
+                        | "OsStr"
+                        | "CString"
+                        | "Cow"
+                        | "Rc"
+                        | "Arc"
+                        | "Value"
+                        | "Ordering"
+                        | "Duration"
+                        | "SystemTime"
+                )
+        }
+        "ToOwned" => {
+            primitive
+                || matches!(
+                    class,
+                    "str"
+                        | "String"
+                        | "Vec"
+                        | "VecDeque"
+                        | "Option"
+                        | "Box"
+                        | "Path"
+                        | "PathBuf"
+                        | "OsStr"
+                        | "OsString"
+                        | "Value"
+                )
+        }
+        "ToString" | "Display" => {
+            primitive
+                || matches!(
+                    class,
+                    "str"
+                        | "String"
+                        | "Path"
+                        | "PathBuf"
+                        | "OsString"
+                        | "Value"
+                        | "Ordering"
+                )
+        }
+        _ => false,
     }
 }
 
@@ -298,7 +530,14 @@ pub(super) fn infer(
         Expr::Path(path) => path
             .path
             .get_ident()
-            .and_then(|ident| locals.get(&ident.to_string()).cloned())
+            .and_then(|ident| {
+                locals.get(&ident.to_string()).cloned().or_else(|| {
+                    signatures
+                        .statics
+                        .get(&ident.to_string())
+                        .map(|ty| Ty::from_type(ty))
+                })
+            })
             .unwrap_or_else(|| {
                 path.path
                     .segments
@@ -393,6 +632,39 @@ pub(super) fn infer(
             .unwrap_or(Ty::Unknown),
         Expr::Paren(paren) => infer(&paren.expr, locals, signatures),
         Expr::Group(group) => infer(&group.expr, locals, signatures),
+        Expr::Field(field) => {
+            let receiver = infer(&field.base, locals, signatures);
+            match (&field.member, receiver.base()) {
+                (syn::Member::Named(name), Some(class)) => signatures
+                    .fields
+                    .get(class)
+                    .and_then(|fields| fields.get(&name.to_string()))
+                    .and_then(|ty| {
+                        let bare_param = match ty {
+                            Type::Path(path) => path
+                                .path
+                                .get_ident()
+                                .map(|ident| ident.to_string())
+                                .is_some_and(|name| {
+                                    signatures
+                                        .type_params
+                                        .get(class)
+                                        .is_some_and(|params| {
+                                            params.contains(&name)
+                                        })
+                                }),
+                            _ => false,
+                        };
+                        if bare_param {
+                            None
+                        } else {
+                            Some(Ty::from_type(ty))
+                        }
+                    })
+                    .unwrap_or(Ty::Unknown),
+                _ => Ty::Unknown,
+            }
+        }
         _ => Ty::Unknown,
     }
 }

@@ -40,6 +40,7 @@ enum PatternToken {
         pattern: Vec<PatternToken>,
         separator: Option<TokenTree>,
         once: bool,
+        at_most_one: bool,
     },
 }
 
@@ -74,15 +75,18 @@ impl PartialEq for PatternToken {
                     pattern: left_pattern,
                     separator: left_separator,
                     once: left_once,
+                    at_most_one: left_at_most_one,
                 },
                 Self::Repeat {
                     pattern: right_pattern,
                     separator: right_separator,
                     once: right_once,
+                    at_most_one: right_at_most_one,
                 },
             ) => {
                 left_pattern == right_pattern
                     && left_once == right_once
+                    && left_at_most_one == right_at_most_one
                     && match (left_separator, right_separator) {
                         (None, None) => true,
                         (Some(left), Some(right)) => same_token(left, right),
@@ -372,19 +376,32 @@ fn parse_tokens(
             {
                 let inner = parse_tokens(&group.stream(), span, require_kind)?;
                 at = at.saturating_add(1);
+                if trees.get(at).is_some_and(|token| is_punct(token, '?')) {
+                    at = at.saturating_add(1);
+                    result.push(PatternToken::Repeat {
+                        pattern: inner,
+                        separator: None,
+                        once: false,
+                        at_most_one: true,
+                    });
+                    continue;
+                }
                 let separator = trees.get(at).filter(|token| {
-                    !is_punct(token, '*') && !is_punct(token, '+')
+                    !is_punct(token, '*')
+                        && !is_punct(token, '+')
+                        && !is_punct(token, '?')
                 });
                 if separator.is_some() {
                     at = at.saturating_add(1);
                 }
-                let once = match trees.get(at) {
-                    Some(token) if is_punct(token, '+') => true,
-                    Some(token) if is_punct(token, '*') => false,
+                let (once, at_most_one) = match trees.get(at) {
+                    Some(token) if is_punct(token, '+') => (true, false),
+                    Some(token) if is_punct(token, '*') => (false, false),
+                    Some(token) if is_punct(token, '?') => (false, true),
                     _ => {
                         return Err(Error::at(
                             span,
-                            "macro repetition needs `*` or `+`",
+                            "macro repetition needs `*`, `+`, or `?`",
                         ));
                     }
                 };
@@ -393,6 +410,7 @@ fn parse_tokens(
                     pattern: inner,
                     separator: separator.cloned(),
                     once,
+                    at_most_one,
                 });
             }
             TokenTree::Ident(name) => {
@@ -607,6 +625,7 @@ fn match_tokens(
                 pattern: inner,
                 separator,
                 once,
+                at_most_one,
             } => {
                 let prefix = stack.clone();
                 stack.push(0);
@@ -629,6 +648,9 @@ fn match_tokens(
                     };
                     start = start.saturating_add(consumed);
                     count = count.saturating_add(1);
+                    if *at_most_one {
+                        break;
+                    }
                     if let Some(separator) = separator {
                         if input
                             .get(start)
@@ -1346,5 +1368,29 @@ mod tests {
                 .contains("no metavariable bound at this depth"),
             "{error:?}"
         );
+    }
+    #[test]
+    fn an_optional_trailing_separator_repetition_expands() {
+        let output = expand(
+            "macro_rules! props { ($($key:literal : $value:expr),* $(,)?) => { vec![$($key),*] }; } fn main() { let _ = props!{ \"a\": 1, }; let _ = props!{ \"b\": 2 }; }",
+        );
+        assert!(output.contains("\"a\""), "{output}");
+        assert!(output.contains("\"b\""), "{output}");
+        assert!(!output.contains("macro_rules"), "{output}");
+    }
+
+    #[test]
+    fn a_zero_or_one_repetition_matches_zero_and_one() {
+        let output = expand(
+            "macro_rules! maybe { ($($x:literal)?) => { vec![$($x),*] }; } fn main() { let _ = maybe!(); let _ = maybe!(7); }",
+        );
+        assert!(output.contains("vec ! [7]"), "{output}");
+    }
+    #[test]
+    fn a_separated_zero_or_one_repetition_expands() {
+        let output = expand(
+            "macro_rules! maybe { ($($x:literal),?) => { vec![$($x),*] }; } fn main() { let _ = maybe!(); let _ = maybe!(7); }",
+        );
+        assert!(output.contains("vec ! [7]"), "{output}");
     }
 }
