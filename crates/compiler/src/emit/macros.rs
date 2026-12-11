@@ -319,7 +319,9 @@ impl<'a> Emitter<'a> {
                             "json null inside an array is not supported",
                         ));
                     }
+                    let proven = matches!(value, JsonNode::Expr(expr) if self.proven_present(expr));
                     if self.strict()
+                        && !proven
                         && (text == "nil" || ty.optional || ty.absent)
                     {
                         return Err(Error::at(

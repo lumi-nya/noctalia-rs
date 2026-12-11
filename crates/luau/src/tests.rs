@@ -1507,3 +1507,73 @@ noctalia.log("hole=" .. tostring(__hole_text) .. "|" .. tostring(__hole_err))
     assert_eq!(cases["scalenum"], pretty(&json!(42)));
     assert_eq!(cases["null"], pretty(&Value::Null));
 }
+
+#[test]
+fn strict_guarded_option_stores_encode_like_rust() {
+    let handler = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let maybe: Option<String> = Some("a".to_owned());
+    let mut ops = Vec::new();
+    if maybe.is_some() {
+        let list = vec![json!(maybe)];
+        ops.push(Op::log(serde_json::to_string(&list)?));
+        let arr = json!([maybe]);
+        ops.push(Op::log(serde_json::to_string(&arr)?));
+        let mut pushed = Vec::new();
+        pushed.push(json!(maybe));
+        ops.push(Op::log(serde_json::to_string(&pushed)?));
+        let mut map = serde_json::Map::new();
+        map.insert("k".to_owned(), json!(maybe));
+        ops.push(Op::log(serde_json::to_string(&map)?));
+        let mut idx = json!({});
+        idx["k"] = json!(maybe);
+        ops.push(Op::log(serde_json::to_string(&idx)?));
+    }
+    Ok(ops)
+}
+"#;
+    let source = format!(
+        "use noctalia_rs::{{Context, Op, Result}};\nuse serde_json::json;\n\n{handler}\n"
+    );
+    let compiled = noctalia_rs_compiler::compile(
+        &source,
+        &noctalia_rs_compiler::Options {
+            handler: "handler",
+            entry: "widget",
+            state_key: "hello.state",
+            kind: noctalia_rs_compiler::EntryKind::Widget,
+            strings: &[],
+            settings: &[],
+            module: "main",
+            modules: &[],
+            native: noctalia_rs_compiler::NativeMode::Deny,
+            strict: Some(noctalia_rs_compiler::StrictOptions {
+                config: "local CONFIG = {}\n",
+                translations: "local LANGUAGES = {}\nlocal TRANSLATIONS = {}\n",
+                assets: &[],
+            }),
+        },
+    )
+    .expect("strict compile");
+    let ctx = context(empty_fixture("update"));
+    let ops = dispatch_strict(&ctx, &[("entry", &compiled.source)])
+        .expect("strict dispatch");
+    let messages: Vec<String> = ops
+        .iter()
+        .filter_map(|op| {
+            let value = serde_json::to_value(op).expect("serialize op");
+            (value["op"] == "log").then(|| {
+                value["message"].as_str().expect("log message").to_owned()
+            })
+        })
+        .collect();
+    let messages: Vec<String> = messages.into_iter().take(5).collect();
+    let array = serde_json::to_string(&json!(["a"])).expect("rust json");
+    let object = serde_json::to_string(&json!({"k": "a"})).expect("rust json");
+    assert_eq!(
+        messages,
+        vec![array.clone(), array.clone(), array, object.clone(), object],
+        "generated:\n{}",
+        compiled.source
+    );
+}

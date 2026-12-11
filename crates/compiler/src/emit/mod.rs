@@ -144,6 +144,11 @@ impl<'a> Emitter<'a> {
             temp: 0,
             kw_scopes: vec![HashMap::new()],
             char_scopes: vec![HashMap::new()],
+            present_scopes: vec![HashMap::new()],
+            present_aliases: vec![HashMap::new()],
+            present_marked: false,
+            condition_depth: 0,
+            condition_mutated_roots: BTreeSet::new(),
             native_mode,
             known_native,
             native_found: BTreeMap::new(),
@@ -353,6 +358,14 @@ impl<'a> Emitter<'a> {
         if let Some(scope) = self.scopes.last_mut() {
             scope.insert(name.to_owned(), ty);
         }
+        if self.present_marked
+            && let Some(scope) = self.present_scopes.last_mut()
+        {
+            scope.insert(name.to_owned(), false);
+        }
+        if let Some(scope) = self.present_aliases.last_mut() {
+            scope.remove(name);
+        }
         // A binding shadows any live outer provenance for the same name.
         // Only the literal-map arm of `local()` marks a binding live, and
         // it does so after this push. With nothing live, skip the entry
@@ -478,6 +491,8 @@ impl<'a> Emitter<'a> {
         self.kw_scopes.push(HashMap::new());
         self.constant_scopes.push(HashMap::new());
         self.char_scopes.push(HashMap::new());
+        self.present_scopes.push(HashMap::new());
+        self.present_aliases.push(HashMap::new());
         self.deref_places.push(HashMap::new());
     }
 
@@ -494,6 +509,323 @@ impl<'a> Emitter<'a> {
         self.constant_scopes.pop();
         self.char_scopes.pop();
         self.deref_places.pop();
+        self.present_scopes.pop();
+        self.present_aliases.pop();
+    }
+
+    pub(super) fn present_lookup(&self, place: &str) -> bool {
+        for scope in self.present_scopes.iter().rev() {
+            if let Some(value) = scope.get(place) {
+                return *value;
+            }
+            if scope.contains_key(PRESENT_BARRIER) {
+                break;
+            }
+        }
+        false
+    }
+
+    pub(super) fn push_present_frame(&mut self) {
+        self.present_scopes.push(HashMap::new());
+        self.present_aliases.push(HashMap::new());
+    }
+
+    pub(super) fn pop_present_frame(&mut self) {
+        self.present_scopes.pop();
+        self.present_aliases.pop();
+    }
+
+    pub(super) fn push_present_barrier(&mut self) {
+        let mut scope = HashMap::new();
+        scope.insert(PRESENT_BARRIER.to_owned(), false);
+        self.present_scopes.push(scope);
+        self.present_aliases.push(HashMap::new());
+    }
+
+    pub(super) fn mark_present(&mut self, place: &str) {
+        self.present_marked = true;
+        if let Some(scope) = self.present_scopes.last_mut() {
+            scope.insert(place.to_owned(), true);
+        }
+    }
+
+    pub(super) fn mark_present_expr(&mut self, expr: &Expr) {
+        if let Some(place) = place_key(expr) {
+            self.mark_present(&place);
+        }
+    }
+
+    pub(super) fn seeded_aliases(&self) -> HashMap<String, String> {
+        let mut out = HashMap::new();
+        for scope in &self.deref_places {
+            for (name, place) in scope.iter().filter_map(|(name, place)| {
+                place.as_ref().map(|place| (name, place))
+            }) {
+                if place
+                    .text
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || c == '_' || c == '.')
+                {
+                    out.insert(name.clone(), place.text.clone());
+                }
+            }
+        }
+        for scope in &self.present_aliases {
+            for (name, target) in scope {
+                out.insert(name.clone(), target.clone());
+            }
+        }
+        out
+    }
+
+    fn record_condition_root(&mut self, root: &str) {
+        if self.condition_depth == 0 {
+            return;
+        }
+        self.condition_mutated_roots.insert(root.to_owned());
+        if let Some(resolved) = self.alias_resolved(root)
+            && let Some(backing) = resolved.split('.').next()
+        {
+            self.condition_mutated_roots.insert(backing.to_owned());
+        }
+        for scope in &self.deref_places {
+            for (name, place) in scope.iter().filter_map(|(name, place)| {
+                place.as_ref().map(|place| (name, place))
+            }) {
+                if place.text == root
+                    || place.text.starts_with(&format!("{root}."))
+                {
+                    self.condition_mutated_roots.insert(name.clone());
+                }
+            }
+        }
+        for scope in &self.present_aliases {
+            for (name, target) in scope {
+                if target == root || target.starts_with(&format!("{root}.")) {
+                    self.condition_mutated_roots.insert(name.clone());
+                }
+            }
+        }
+    }
+
+    pub(super) fn clear_present_root(&mut self, root: &str) {
+        self.record_condition_root(root);
+        if !self.present_marked {
+            return;
+        }
+        let mut roots: Vec<String> = vec![root.to_owned()];
+        for scope in &self.deref_places {
+            for (name, place) in scope.iter().filter_map(|(name, place)| {
+                place.as_ref().map(|place| (name, place))
+            }) {
+                if place.text == root
+                    || place.text.starts_with(&format!("{root}."))
+                {
+                    roots.push(name.clone());
+                }
+                if name == root
+                    && let Some(backing) = place.text.split('.').next()
+                {
+                    roots.push(backing.to_owned());
+                }
+            }
+        }
+        for scope in &self.present_aliases {
+            for (name, target) in scope {
+                if target == root || target.starts_with(&format!("{root}.")) {
+                    roots.push(name.clone());
+                }
+                if name == root
+                    && let Some(backing) = target.split('.').next()
+                {
+                    roots.push(backing.to_owned());
+                }
+            }
+        }
+        for root in roots {
+            let prefix = format!("{root}.");
+            for scope in self.present_scopes.iter_mut() {
+                let keys: Vec<String> = scope
+                    .keys()
+                    .filter(|key| {
+                        key.as_str() == root || key.starts_with(&prefix)
+                    })
+                    .cloned()
+                    .collect();
+                for key in keys {
+                    scope.insert(key, false);
+                }
+            }
+        }
+    }
+
+    fn alias_resolved(&self, place: &str) -> Option<String> {
+        let root = place.split('.').next()?;
+        for scope in self.present_aliases.iter().rev() {
+            if let Some(backing) = scope.get(root) {
+                return Some(format!("{}{}", backing, &place[root.len()..]));
+            }
+        }
+        let alias = self.place_alias(root)?;
+        Some(format!("{}{}", alias.text, &place[root.len()..]))
+    }
+
+    pub(super) fn clear_present_place(&mut self, place: &str) {
+        if let Some(root) = place.split('.').next() {
+            let root = root.to_owned();
+            self.record_condition_root(&root);
+        }
+        if !self.present_marked {
+            return;
+        }
+        let mut effective: Vec<String> = vec![place.to_owned()];
+        if let Some(resolved) = self.alias_resolved(place) {
+            effective.push(resolved);
+        }
+        let resolved_keys: Vec<(String, Option<String>)> = {
+            let mut keys: Vec<String> = Vec::new();
+            for scope in &self.present_scopes {
+                for key in scope.keys() {
+                    if !keys.contains(key) {
+                        keys.push(key.clone());
+                    }
+                }
+            }
+            keys.into_iter()
+                .map(|key| {
+                    let resolved = self.alias_resolved(&key);
+                    (key, resolved)
+                })
+                .collect()
+        };
+        let matched: Vec<String> = resolved_keys
+            .iter()
+            .filter(|(key, resolved)| {
+                effective.iter().any(|target| {
+                    key.as_str() == target
+                        || key.starts_with(&format!("{target}."))
+                        || target.starts_with(&format!("{key}."))
+                        || resolved.as_deref().is_some_and(|resolved| {
+                            resolved == target
+                                || resolved.starts_with(&format!("{target}."))
+                                || target.starts_with(&format!("{resolved}."))
+                        })
+                })
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        for scope in self.present_scopes.iter_mut() {
+            for key in &matched {
+                if scope.contains_key(key) {
+                    scope.insert(key.clone(), false);
+                }
+            }
+        }
+    }
+
+    pub(super) fn clear_present_target(&mut self, target: &Expr) {
+        if let Some(place) = target_place(target) {
+            self.clear_present_place(&place);
+        } else if let Some(root) = place_root(target) {
+            self.clear_present_root(&root);
+        }
+    }
+
+    pub(super) fn mark_present_cond(&mut self, place: &str) {
+        let root = place.split('.').next().unwrap_or(place);
+        if !self.condition_mutated_roots.contains(root) {
+            self.mark_present(place);
+        }
+    }
+
+    pub(super) fn proven_present(&self, expr: &Expr) -> bool {
+        match strip_reference(expr) {
+            Expr::Call(call)
+                if matches!(
+                    path_last_name(&call.func).as_deref(),
+                    Some("Some" | "Ok")
+                ) && call.args.len() == 1
+                    && matches!(
+                        strip_reference(&call.args[0]),
+                        Expr::Struct(_)
+                            | Expr::Array(_)
+                            | Expr::Tuple(_)
+                            | Expr::Lit(_)
+                    ) =>
+            {
+                true
+            }
+            _ if !self.present_marked => false,
+            Expr::MethodCall(call)
+                if matches!(
+                    call.method.to_string().as_str(),
+                    "clone" | "to_owned" | "as_ref" | "as_deref" | "copied"
+                ) =>
+            {
+                self.proven_present(&call.receiver)
+            }
+            Expr::Macro(mac) if macro_name(mac) == "json" => {
+                let Ok(node) = syn::parse2::<JsonNode>(mac.mac.tokens.clone())
+                else {
+                    return false;
+                };
+                match node {
+                    JsonNode::Expr(inner) => self.proven_present(&inner),
+                    _ => false,
+                }
+            }
+            other => place_key(other)
+                .is_some_and(|place| self.present_lookup(&place)),
+        }
+    }
+
+    pub(super) fn note_call_effects(&mut self, expr: &Expr) {
+        if !self.present_marked && self.condition_depth == 0 {
+            return;
+        }
+        match strip_reference(expr) {
+            Expr::Call(call) => {
+                for arg in &call.args {
+                    self.note_mut_arg(arg);
+                }
+            }
+            Expr::MethodCall(call) => {
+                for arg in &call.args {
+                    self.note_mut_arg(arg);
+                }
+                let method = call.method.to_string();
+                if !NON_MUTATING_METHODS.contains(&method.as_str())
+                    && !matches!(
+                        method.as_str(),
+                        "is_some" | "is_none" | "is_ok" | "is_err"
+                    )
+                    && let Some(place) = place_key(&call.receiver)
+                {
+                    self.clear_present_place(&place);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn note_mut_arg(&mut self, arg: &Expr) {
+        match arg {
+            Expr::Reference(reference) if reference.mutability.is_some() => {
+                if let Some(place) = place_key(&reference.expr) {
+                    self.clear_present_place(&place);
+                }
+            }
+            Expr::Reference(_) => {}
+            Expr::Paren(paren) => self.note_mut_arg(&paren.expr),
+            Expr::Group(group) => self.note_mut_arg(&group.expr),
+            _ => {
+                if let Some(place) = place_key(arg)
+                    && self.alias_resolved(&place).is_some()
+                {
+                    self.clear_present_place(&place);
+                }
+            }
+        }
     }
 
     pub(super) fn unmark_chars(&mut self, name: &str) {
@@ -746,6 +1078,11 @@ pub(crate) struct Emitter<'a> {
     temp: usize,
     kw_scopes: Vec<HashMap<String, String>>,
     char_scopes: Vec<HashMap<String, bool>>,
+    present_scopes: Vec<HashMap<String, bool>>,
+    present_aliases: Vec<HashMap<String, String>>,
+    present_marked: bool,
+    condition_depth: usize,
+    condition_mutated_roots: BTreeSet<String>,
     native_mode: NativeMode,
     known_native: &'a BTreeMap<String, NativeFn>,
     native_found: BTreeMap<String, NativeFn>,
@@ -780,3 +1117,213 @@ pub(crate) struct Emitter<'a> {
 }
 
 pub(crate) const MAX_INLINE_CALLS: usize = 300;
+
+const PRESENT_BARRIER: &str = "\u{0}present-barrier";
+
+const NON_MUTATING_METHODS: &[&str] = &[
+    "clone",
+    "to_owned",
+    "as_ref",
+    "as_deref",
+    "copied",
+    "unwrap",
+    "expect",
+    "len",
+    "is_empty",
+    "contains",
+    "contains_key",
+    "get",
+    "as_bytes",
+    "as_str",
+    "as_object",
+    "as_array",
+    "as_i64",
+    "as_u64",
+    "as_f64",
+    "as_bool",
+    "to_string",
+    "to_str",
+    "chars",
+    "bytes",
+    "iter",
+    "keys",
+    "values",
+    "to_vec",
+];
+
+/// The dotted name of a plain local or field place, for presence proofs.
+/// Dereferences are transparent because guards and stores write them alike.
+pub(crate) fn place_key(expr: &Expr) -> Option<String> {
+    match strip_reference(expr) {
+        Expr::Path(path) => {
+            path.path.get_ident().map(|ident| ident.to_string())
+        }
+        Expr::Field(field) => {
+            let base = place_key(&field.base)?;
+            match &field.member {
+                Member::Named(member) => Some(format!("{base}.{member}")),
+                Member::Unnamed(member) => {
+                    Some(format!("{base}.{}", member.index))
+                }
+            }
+        }
+        Expr::Unary(unary) if matches!(unary.op, UnOp::Deref(_)) => {
+            place_key(&unary.expr)
+        }
+        _ => None,
+    }
+}
+
+/// The root binding of a place expression, through fields and indexes.
+pub(crate) fn place_root(expr: &Expr) -> Option<String> {
+    match strip_reference(expr) {
+        Expr::Path(path) => {
+            path.path.get_ident().map(|ident| ident.to_string())
+        }
+        Expr::Field(field) => place_root(&field.base),
+        Expr::Index(index) => place_root(&index.expr),
+        Expr::Unary(unary) if matches!(unary.op, UnOp::Deref(_)) => {
+            place_root(&unary.expr)
+        }
+        _ => None,
+    }
+}
+
+/// The place an assignment writes: the place itself, or the container place
+/// for an index write whose key is not a plain field.
+pub(crate) fn target_place(expr: &Expr) -> Option<String> {
+    match strip_reference(expr) {
+        Expr::Index(index) => place_key(&index.expr),
+        other => place_key(other),
+    }
+}
+
+pub(crate) fn pattern_is_some(pat: &Pat) -> bool {
+    match pat {
+        Pat::TupleStruct(item) => {
+            item.path.segments.last().is_some_and(|segment| {
+                matches!(segment.ident.to_string().as_str(), "Some" | "Ok")
+            })
+        }
+        Pat::Paren(paren) => pattern_is_some(&paren.pat),
+        Pat::Reference(reference) => pattern_is_some(&reference.pat),
+        _ => false,
+    }
+}
+
+fn pattern_last_name(pat: &Pat) -> Option<String> {
+    match pat {
+        Pat::TupleStruct(item) => item
+            .path
+            .segments
+            .last()
+            .map(|segment| segment.ident.to_string()),
+        Pat::Path(path) => path
+            .path
+            .segments
+            .last()
+            .map(|segment| segment.ident.to_string()),
+        Pat::Paren(paren) => pattern_last_name(&paren.pat),
+        Pat::Reference(reference) => pattern_last_name(&reference.pat),
+        _ => None,
+    }
+}
+
+fn matches_place(mac: &ExprMacro, wanted: &str) -> Option<String> {
+    if macro_name(mac) != "matches" {
+        return None;
+    }
+    let parsed: MatchesArgs = syn::parse2(mac.mac.tokens.clone()).ok()?;
+    if parsed.guard.is_some() {
+        return None;
+    }
+    if pattern_last_name(&parsed.pat).as_deref() != Some(wanted) {
+        return None;
+    }
+    place_key(&parsed.expr)
+}
+
+/// Places proven present when the condition holds.
+pub(crate) fn positive_present_places(cond: &Expr) -> Vec<String> {
+    match strip_reference(cond) {
+        Expr::MethodCall(call) if call.method == "is_some" => {
+            place_key(&call.receiver).into_iter().collect()
+        }
+        Expr::Unary(unary) if matches!(unary.op, UnOp::Not(_)) => {
+            negative_present_places(&unary.expr)
+        }
+        Expr::Binary(binary) if matches!(binary.op, BinOp::And(_)) => {
+            let mut places = positive_present_places(&binary.left);
+            places.extend(positive_present_places(&binary.right));
+            places
+        }
+        Expr::Macro(mac) => matches_place(mac, "Some").into_iter().collect(),
+        Expr::Let(item) if pattern_is_some(&item.pat) => {
+            place_key(&item.expr).into_iter().collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Places proven present when the condition fails.
+pub(crate) fn negative_present_places(cond: &Expr) -> Vec<String> {
+    match strip_reference(cond) {
+        Expr::MethodCall(call) if call.method == "is_none" => {
+            place_key(&call.receiver).into_iter().collect()
+        }
+        Expr::Unary(unary) if matches!(unary.op, UnOp::Not(_)) => {
+            positive_present_places(&unary.expr)
+        }
+        Expr::Binary(binary) if matches!(binary.op, BinOp::Or(_)) => {
+            let mut places = negative_present_places(&binary.left);
+            places.extend(negative_present_places(&binary.right));
+            places
+        }
+        Expr::Macro(mac) => matches_place(mac, "None").into_iter().collect(),
+        _ => Vec::new(),
+    }
+}
+
+pub(crate) fn expr_diverges(expr: &Expr) -> bool {
+    match strip_reference(expr) {
+        Expr::Return(_) | Expr::Break(_) | Expr::Continue(_) => true,
+        Expr::Call(call) => is_ok_call(call),
+        Expr::Macro(mac) => {
+            matches!(macro_name(mac).as_str(), "panic" | "unreachable")
+        }
+        Expr::Block(block) => block_diverges(&block.block),
+        Expr::If(item) => {
+            let (links, else_branch) = if_chain(item);
+            else_branch.is_some_and(|branch| expr_diverges(branch))
+                && links.iter().all(|(_, block)| block_diverges(block))
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn block_diverges(block: &syn::Block) -> bool {
+    match block.stmts.last() {
+        Some(Stmt::Expr(expr, _)) => expr_diverges(expr),
+        Some(Stmt::Local(_)) => false,
+        _ => false,
+    }
+}
+
+/// Places proven present after an if chain whose taken exits all diverge:
+/// with no else, every condition failed. With one condition and a diverging
+/// else, that condition held.
+pub(crate) fn if_chain_after_places(
+    chain: &[(&Expr, &syn::Block)],
+    else_branch: Option<&Expr>,
+) -> Vec<String> {
+    match else_branch {
+        None if chain.iter().all(|(_, block)| block_diverges(block)) => chain
+            .iter()
+            .flat_map(|(condition, _)| negative_present_places(condition))
+            .collect(),
+        Some(branch) if chain.len() == 1 && expr_diverges(branch) => {
+            positive_present_places(chain[0].0)
+        }
+        _ => Vec::new(),
+    }
+}

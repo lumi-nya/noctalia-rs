@@ -52,6 +52,7 @@ impl<'a> Emitter<'a> {
                 item.span(),
                 "a list literal",
                 self.strict(),
+                self.proven_present(item),
             )?;
             values.push(text);
         }
@@ -78,6 +79,9 @@ impl<'a> Emitter<'a> {
             && ty.null
         {
             self.null_texts.insert(text.clone());
+        }
+        if result.is_ok() {
+            self.note_call_effects(expr);
         }
         result
     }
@@ -319,6 +323,7 @@ impl<'a> Emitter<'a> {
                 if let_frame {
                     self.push_let_frame();
                 }
+                self.condition_depth += 1;
                 let condition = match strip_reference(&item.cond) {
                     Expr::Let(condition) => match self.let_condition(condition)
                     {
@@ -332,9 +337,15 @@ impl<'a> Emitter<'a> {
                     },
                     other => self.expr(other)?.0,
                 };
+                self.condition_depth -= 1;
                 self.line(&format!("if {condition} then"));
                 self.indent = self.indent.saturating_add(1);
+                self.push_present_frame();
+                for place in positive_present_places(&item.cond) {
+                    self.mark_present_cond(&place);
+                }
                 let then_result = self.block_value(&item.then_branch);
+                self.pop_present_frame();
                 if let_frame {
                     self.pop_let_frame();
                 }
@@ -353,10 +364,15 @@ impl<'a> Emitter<'a> {
                 if let Some((_, branch)) = &item.else_branch {
                     self.line("else");
                     self.indent = self.indent.saturating_add(1);
+                    self.push_present_frame();
+                    for place in negative_present_places(&item.cond) {
+                        self.mark_present_cond(&place);
+                    }
                     let (value, else_ty) = match &**branch {
                         Expr::Block(block) => self.block_value(&block.block)?,
                         other => self.expr(other)?,
                     };
+                    self.pop_present_frame();
                     then_chars = then_chars && self.is_chars(&value);
                     let else_shapes =
                         self.tuple_expr_shapes.get(&value).cloned();
@@ -428,6 +444,7 @@ impl<'a> Emitter<'a> {
                         item.span(),
                         "an array literal",
                         self.strict(),
+                        self.proven_present(item),
                     )?;
                     if !text.is_empty() {
                         values.push(text);
@@ -2044,6 +2061,7 @@ impl<'a> Emitter<'a> {
         self.indent = 0;
         self.tail_target = None;
         self.push_scope();
+        self.push_present_barrier();
         self.local_statics.push(HashMap::new());
         let mut params = Vec::new();
         for input in &closure.inputs {
@@ -2062,6 +2080,7 @@ impl<'a> Emitter<'a> {
                 other => {
                     self.local_statics.pop();
                     self.pop_scope();
+                    self.pop_present_frame();
                     self.out = saved_out;
                     self.indent = saved_indent;
                     self.tail_target = saved_target;
@@ -2086,6 +2105,7 @@ impl<'a> Emitter<'a> {
         self.line("end");
         let text = std::mem::replace(&mut self.out, saved_out);
         self.local_statics.pop();
+        self.pop_present_frame();
         self.pop_scope();
         self.indent = saved_indent;
         self.tail_target = saved_target;

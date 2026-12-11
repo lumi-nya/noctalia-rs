@@ -2962,7 +2962,11 @@ pub(super) fn reject_null(
     span: proc_macro2::Span,
     construct: &str,
     strict: bool,
+    proven: bool,
 ) -> Result<(), Error> {
+    if proven && !ty.null && text != "nil" {
+        return Ok(());
+    }
     if text != "nil" && !ty.null && !(strict && (ty.absent || ty.optional)) {
         return Ok(());
     }

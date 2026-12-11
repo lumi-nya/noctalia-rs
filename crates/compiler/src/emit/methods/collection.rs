@@ -82,7 +82,14 @@ impl<'a> Emitter<'a> {
             "push" => {
                 let value = arg(args, 0, call)?;
                 let (text, ty) = self.expr(value)?;
-                reject_null(&text, ty, value.span(), "Array::push", true)?;
+                reject_null(
+                    &text,
+                    ty,
+                    value.span(),
+                    "Array::push",
+                    true,
+                    self.proven_present(value),
+                )?;
                 self.line(&format!("table.insert({receiver}, {text})"));
                 Ok(Some((receiver.to_owned(), Ty::LIST)))
             }
@@ -182,6 +189,7 @@ impl<'a> Emitter<'a> {
                     item.span(),
                     "push_back",
                     self.strict(),
+                    self.proven_present(item),
                 )?;
                 Ok((format!("table.insert({receiver}, {text})"), Ty::VOID))
             }
@@ -194,6 +202,7 @@ impl<'a> Emitter<'a> {
                     item.span(),
                     "push",
                     self.strict(),
+                    self.proven_present(item),
                 )?;
                 Ok((format!("table.insert({receiver}, {text})"), Ty::VOID))
             }
@@ -602,6 +611,7 @@ impl<'a> Emitter<'a> {
                     item.span(),
                     "insert",
                     self.strict(),
+                    self.proven_present(item),
                 )?;
                 if ty.base != Base::Table {
                     self.line(&format!(
@@ -896,6 +906,7 @@ impl<'a> Emitter<'a> {
                         value.span(),
                         "push",
                         self.strict(),
+                        self.proven_present(value),
                     )?;
                     self.line(&format!("table.insert({receiver}, {text})"));
                 }
