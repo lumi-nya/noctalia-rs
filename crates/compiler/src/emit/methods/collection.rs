@@ -19,6 +19,26 @@ const BYTE_MUTATORS: &[&str] = &[
     "truncate",
 ];
 
+#[derive(Clone, Copy)]
+enum SliceKind {
+    Text,
+    List,
+    Value,
+}
+
+/// Whether `expr` is an empty slice or text literal used as a `get(range)`
+/// default: `&[]`, `[]`, `""`, or `b""`, each optionally behind references.
+fn empty_slice_default(expr: &Expr) -> bool {
+    match strip_reference(expr) {
+        Expr::Array(array) => array.elems.is_empty(),
+        Expr::Lit(literal) => match &literal.lit {
+            syn::Lit::Str(value) => value.value().is_empty(),
+            syn::Lit::ByteStr(value) => value.value().is_empty(),
+            _ => false,
+        },
+        _ => false,
+    }
+}
 impl<'a> Emitter<'a> {
     pub(super) fn json_object_method(
         &mut self,
@@ -131,6 +151,143 @@ impl<'a> Emitter<'a> {
             ),
             Ty::BOOL,
         ))
+    }
+
+    /// `recv.get(range).unwrap_or(<empty slice>)` with Rust slice semantics:
+    /// a miss (out of bounds, inverted range, or a non-char-boundary on text)
+    /// yields the empty slice in the receiver representation, a hit yields
+    /// the subslice. Only string, text, byte, list, and value receivers whose
+    /// runtime shape decides string versus table semantics are proven here.
+    /// Char boundaries are checked only for text receivers. The value kind
+    /// is gated to bindings proven byte slices at declaration, because
+    /// `&[u8]` parameters type as value while text holders share that type.
+    pub(super) fn slice_get_range(
+        &mut self,
+        get_call: &ExprMethodCall,
+        range: &syn::ExprRange,
+    ) -> Result<OptionalValue, Error> {
+        // Probe the receiver type on a clone so bail paths emit nothing on
+        // this emitter and the generic path cannot run the receiver twice.
+        let recv_ty = {
+            let mut probe = self.clone();
+            probe.expr(&get_call.receiver)?.1
+        };
+        let boundary = matches!(recv_ty.base, Base::Str | Base::Text);
+        let kind = match recv_ty.base {
+            Base::Str | Base::Text | Base::Bytes => SliceKind::Text,
+            Base::List => SliceKind::List,
+            Base::Value => SliceKind::Value,
+            _ => return Ok(None),
+        };
+        if matches!(kind, SliceKind::Value) {
+            // A value receiver qualifies only as a plain binding proven to
+            // hold a byte slice at its declaration. `&[u8]` parameters type
+            // as value. Text holders such as `Box<str>` parameters share
+            // that type but lack the byte-slice mark, and computed places
+            // (calls, fields) have no binding mark at all. Bail out so the
+            // generic path rejects the range instead of guessing.
+            let proven = matches!(
+                strip_reference(&get_call.receiver),
+                Expr::Path(path)
+                    if path.path.get_ident().is_some_and(|ident| {
+                        self.byte_slice_binding(&ident.to_string())
+                    })
+            );
+            if !proven {
+                return Ok(None);
+            }
+        }
+        let (receiver, _) = self.expr(&get_call.receiver)?;
+        let bound =
+            |emitter: &mut Self, expr: &Expr| -> Result<String, Error> {
+                let (text, ty) = emitter.expr(strip_reference(expr))?;
+                if !matches!(ty.base, Base::Int | Base::Value) {
+                    return Err(Error::at(
+                        expr.span(),
+                        "`get(range)` bounds must be integers",
+                    ));
+                }
+                Ok(text)
+            };
+        let start = match &range.start {
+            Some(expr) => bound(self, expr)?,
+            None => "0".to_owned(),
+        };
+        let inclusive = matches!(range.limits, syn::RangeLimits::Closed(_));
+        let end = match &range.end {
+            Some(expr) => bound(self, expr)?,
+            None => "nil".to_owned(),
+        };
+        let hi_init = if inclusive {
+            "local __hi = __end; if __hi == nil then __hi = __len elseif __hi == 18446744073709551615 then __hi = __len else __hi = __hi + 1 end;"
+        } else {
+            "local __hi = __end; if __hi == nil then __hi = __len end;"
+        };
+        let length_miss = "__start < 0 or __hi < 0 or __start > __len or __hi > __len or __start > __hi";
+        let text_miss = "\"\"";
+        let list_miss = "{}";
+        let boundary_check = if boundary {
+            format!(
+                "local __bnd = function(__p) return __p == 0 or __p == __len or string.byte(__recv, __p + 1) < 128 or string.byte(__recv, __p + 1) >= 192 end; if not __bnd(__start) or not __bnd(__hi) then return {text_miss} end; "
+            )
+        } else {
+            String::new()
+        };
+        let body = match kind {
+            SliceKind::Text => format!(
+                "if {length_miss} then return {text_miss} end; {boundary_check}return string.sub(__recv, __start + 1, __hi)"
+            ),
+            SliceKind::List => format!(
+                "if {length_miss} then return {list_miss} end; local __out = {{}}; for __i = __start + 1, __hi do __out[#__out + 1] = __recv[__i] end; return __out"
+            ),
+            SliceKind::Value => format!(
+                "if type(__recv) == \"string\" then if {length_miss} then return {text_miss} end; return string.sub(__recv, __start + 1, __hi) end; if {length_miss} then return {list_miss} end; local __out = {{}}; for __i = __start + 1, __hi do __out[#__out + 1] = __recv[__i] end; return __out"
+            ),
+        };
+        let text = format!(
+            "(function(__recv, __start, __end) local __len = #__recv; {hi_init} {body} end)({receiver}, {start}, {end})"
+        );
+        let mut ty = recv_ty;
+        ty.optional = false;
+        ty.result = false;
+        if matches!(kind, SliceKind::Value) {
+            // Proven byte-slice bindings hold bytes, so consumers such as
+            // `memchr` and `byte_string` see a byte string type.
+            ty = Ty {
+                bytes: true,
+                ..Ty::BYTES
+            };
+        }
+        Ok(Some((text, ty)))
+    }
+
+    /// The whole `get(range).unwrap_or(<empty>)` shape, or `None` when the
+    /// call is some other `unwrap_or` and must take the generic path.
+    pub(super) fn slice_unwrap_or_method(
+        &mut self,
+        call: &ExprMethodCall,
+        method: &str,
+        args: &[&Expr],
+    ) -> Result<OptionalValue, Error> {
+        if method != "unwrap_or" || args.len() != 1 {
+            return Ok(None);
+        }
+        if !empty_slice_default(args[0]) {
+            return Ok(None);
+        }
+        let Expr::MethodCall(get_call) = strip_reference(&call.receiver) else {
+            return Ok(None);
+        };
+        if get_call.method != "get" || get_call.args.len() != 1 {
+            return Ok(None);
+        }
+        let Expr::Range(range) = strip_reference(&get_call.args[0]) else {
+            return Ok(None);
+        };
+        if self.class_of_receiver(&get_call.receiver).is_some() {
+            return Ok(None);
+        }
+        self.slice_get_range(get_call, range)
     }
     pub(super) fn collection_method(
         &mut self,

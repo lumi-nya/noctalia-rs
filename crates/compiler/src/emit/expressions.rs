@@ -1042,6 +1042,7 @@ impl<'a> Emitter<'a> {
         for ((_, ty), name) in params.iter().zip(names.iter()) {
             let lua = self.bind_name(name);
             self.push(name, type_hint(ty));
+            self.mark_byte_slice(name, ty);
             if let Some(width) = super::methods::shape_from_type(ty) {
                 super::methods::add_param_width(name, width);
             }

@@ -747,6 +747,15 @@ impl<'a> Emitter<'a> {
         } else {
             Vec::new()
         };
+        let param_byte_slices: Vec<bool> =
+            if bindings.len() == typed_args(&helper.function).len() {
+                typed_args(&helper.function)
+                    .iter()
+                    .map(|(_, ty)| super::declared_byte_slice_type(ty))
+                    .collect()
+            } else {
+                Vec::new()
+            };
         for (index, binding) in bindings.into_iter().enumerate() {
             match binding {
                 Binding::Context(name) => {
@@ -792,6 +801,9 @@ impl<'a> Emitter<'a> {
                         self.tuple_expr_shapes.insert(name.clone(), shapes);
                     }
                     self.push(&name, ty);
+                    if param_byte_slices.get(index).copied().unwrap_or(false) {
+                        self.mark_byte_slice_proven(&name, true);
+                    }
                     self.clear_place_alias(&name);
                     if let Some(width) = width {
                         super::methods::add_param_width(&name, width);

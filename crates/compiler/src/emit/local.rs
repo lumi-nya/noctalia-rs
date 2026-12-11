@@ -625,6 +625,7 @@ impl<'a> Emitter<'a> {
                 self.push(&param, Ty::OPS);
             } else {
                 self.push(&param, type_hint(ty));
+                self.mark_byte_slice(&param, ty);
             }
             let kind = static_kind(ty);
             if kind != StaticKind::Value {

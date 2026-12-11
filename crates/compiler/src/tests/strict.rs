@@ -1903,6 +1903,41 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {{
 }
 
 #[test]
+fn strict_unproven_value_receiver_slice_get_fails_closed() {
+    let handler = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let text = Box::new("aéx").get(2..).unwrap_or("").len();
+    Ok(vec![Op::log(text.to_string())])
+}
+"#;
+    let error = compile_strict_assets(handler, &[]).expect_err("box receiver");
+    assert!(error.contains("unsupported expression"), "{error}");
+    let boxed_param = r#"
+fn head_len(text: Box<str>) -> usize {
+    text.get(2..).unwrap_or("").len()
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    Ok(vec![Op::log(head_len(Box::new("aéx".to_owned())).to_string())])
+}
+"#;
+    let error =
+        compile_strict_assets(boxed_param, &[]).expect_err("box str param");
+    assert!(error.contains("unsupported expression"), "{error}");
+    let cow_param = r#"
+use std::borrow::Cow;
+fn head_len(text: Cow<str>) -> usize {
+    text.get(2..).unwrap_or("").len()
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    Ok(vec![Op::log(head_len(Cow::Borrowed("aéx")).to_string())])
+}
+"#;
+    let error =
+        compile_strict_assets(cow_param, &[]).expect_err("cow str param");
+    assert!(error.contains("unsupported expression"), "{error}");
+}
+
+#[test]
 fn strict_byte_results_read_first_and_get_as_bytes() {
     let handler = r#"
 fn handler(_ctx: &Context) -> Result<Vec<Op>> {
