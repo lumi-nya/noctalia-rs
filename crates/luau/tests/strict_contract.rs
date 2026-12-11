@@ -1501,3 +1501,61 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
         "{messages:?}\n{returned}"
     );
 }
+
+#[test]
+fn strict_from_utf8_and_forwarded_mut_bool_execute() {
+    let source = strict_source(
+        r#"
+use noctalia_rs::Bytes;
+use std::str::from_utf8;
+
+fn check(flag: &mut bool, bytes: &[u8]) -> String {
+    match from_utf8(bytes) {
+        Ok(text) => {
+            *flag = true;
+            text.to_owned()
+        }
+        Err(_) => {
+            *flag = false;
+            "bad".to_owned()
+        }
+    }
+}
+
+fn middle(flag: &mut bool, bytes: &[u8]) -> String {
+    check(flag, bytes)
+}
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut flag = false;
+    let a = middle(&mut flag, "hi".as_bytes());
+    let after_a = flag;
+    let b = middle(&mut flag, Bytes::new(vec![104u8, 0xff]).as_bytes());
+    let after_b = flag;
+    let c = middle(&mut flag, Bytes::new(vec![104u8, 0xc3]).as_bytes());
+    let d = middle(&mut flag, Bytes::new(vec![104u8, 0xc3, 0xa9]).as_bytes());
+    let e = match std::str::from_utf8("ok".as_bytes()) {
+        Ok(text) => text.to_owned(),
+        Err(_) => "bad".to_owned(),
+    };
+    Ok(vec![Op::log(format!(
+        "{a}|{b}|{c}|{d}|{e}|{after_a}|{after_b}|{flag}"
+    ))])
+}
+"#,
+        EntryKind::Widget,
+    );
+    let values = ops(&source, "update", json!({}));
+    let messages = values
+        .into_iter()
+        .filter(|op| op["op"] == json!("log"))
+        .map(|op| op["message"].as_str().unwrap_or_default().to_owned())
+        .collect::<Vec<_>>();
+    assert!(
+        !messages.is_empty()
+            && messages
+                .iter()
+                .all(|message| message == "hi|bad|bad|hé|ok|true|false|true"),
+        "{messages:?}\n{source}"
+    );
+}

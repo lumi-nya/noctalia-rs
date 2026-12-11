@@ -483,6 +483,10 @@ impl ItemIndex {
     fn imports_std_env_var_os(&self, unit: usize, name: &str) -> bool {
         self.imports_std_path(unit, name, &["std", "env", "var_os"])
     }
+    fn imports_std_str_from_utf8(&self, unit: usize, name: &str) -> bool {
+        self.imports_std_path(unit, name, &["std", "str", "from_utf8"])
+            || self.imports_std_path(unit, name, &["core", "str", "from_utf8"])
+    }
     fn imports_memchr(&self, unit: usize, name: &str) -> bool {
         self.imports_std_path(unit, name, &["memchr", "memchr"])
     }
@@ -1587,7 +1591,10 @@ impl VisitMut for Resolver<'_> {
                     let known = (self.known_external(&name)
                         && (name != "drop" || self.drop_allowed))
                         || self.index.imports_std_env_var_os(self.unit, &name)
-                        || self.index.imports_memchr(self.unit, &name);
+                        || self.index.imports_memchr(self.unit, &name)
+                        || self
+                            .index
+                            .imports_std_str_from_utf8(self.unit, &name);
                     if name != "var_os"
                         && self.index.imports_std_env_var_os(self.unit, &name)
                     {
@@ -1597,6 +1604,13 @@ impl VisitMut for Resolver<'_> {
                         && self.index.imports_memchr(self.unit, &name)
                     {
                         Self::rename_segment(&mut node.path, 0, "memchr");
+                    }
+                    if name != "from_utf8"
+                        && self
+                            .index
+                            .imports_std_str_from_utf8(self.unit, &name)
+                    {
+                        Self::rename_segment(&mut node.path, 0, "from_utf8");
                     }
                     if name == "drop" && !self.drop_allowed {
                         self.fail(

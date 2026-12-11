@@ -2994,3 +2994,98 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
         compile_strict_assets(handler, &[]).expect_err("arity mismatch");
     assert!(error.contains("Path"), "{error}");
 }
+
+#[test]
+fn strict_bare_from_utf8_import_lowers_both_arms() {
+    let handler = r#"
+use std::str::from_utf8;
+
+fn check(bytes: &[u8]) -> String {
+    match from_utf8(bytes) {
+        Ok(text) => text.to_owned(),
+        Err(_) => "bad".to_owned(),
+    }
+}
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    Ok(vec![Op::log(check(&[104u8, 105u8]))])
+}
+"#;
+    let output = compile_strict_assets(handler, &[]).expect("compile");
+    assert!(output.contains("__check_utf8("), "{output}");
+    assert!(
+        output.contains("local function __check_utf8(value)"),
+        "{output}"
+    );
+    let parsed = crate::luau_ast::parse_script(&output, "generated.luau");
+    assert!(!parsed.opaque, "generated script did not parse:\n{output}");
+}
+
+#[test]
+fn strict_qualified_from_utf8_ok_opt_chain_lowers() {
+    let handler = r#"
+fn title(bytes: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    Some(text.to_owned())
+}
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    Ok(vec![Op::log(title(&[104u8, 105u8]).unwrap_or_default())])
+}
+"#;
+    let output = compile_strict_assets(handler, &[]).expect("compile");
+    assert!(output.contains("__check_utf8("), "{output}");
+}
+
+#[test]
+fn strict_from_utf8_error_detail_access_stays_rejected() {
+    let handler = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let size = match std::str::from_utf8(&[104u8, 105u8]) {
+        Ok(_) => 0,
+        Err(error) => error.valid_up_to(),
+    };
+    Ok(vec![Op::log(size.to_string())])
+}
+"#;
+    let error = compile_strict_assets(handler, &[]).expect_err("utf8 detail");
+    assert!(error.contains("valid_up_to"), "{error}");
+}
+
+#[test]
+fn strict_string_from_utf8_stays_rejected() {
+    let handler = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let text = String::from_utf8(vec![104u8]).unwrap_or_default();
+    Ok(vec![Op::log(text)])
+}
+"#;
+    let error =
+        compile_strict_assets(handler, &[]).expect_err("string from_utf8");
+    assert!(
+        error.contains("from_utf8") && error.contains("widget.rs:"),
+        "{error}"
+    );
+}
+
+#[test]
+fn strict_forwarded_mut_string_stays_rejected() {
+    let handler = r#"
+fn inner(word: &mut String) {
+    word.push_str("x");
+}
+
+fn outer(word: &mut String) {
+    inner(word);
+}
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut word = String::new();
+    outer(&mut word);
+    Ok(vec![Op::log(word)])
+}
+"#;
+    let error =
+        compile_strict_assets(handler, &[]).expect_err("forwarded mut string");
+    assert!(error.contains("cannot preserve `&mut` aliasing"), "{error}");
+}

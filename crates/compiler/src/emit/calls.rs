@@ -738,7 +738,10 @@ impl<'a> Emitter<'a> {
     }
 
     /// instead of producing an invalid Luau string.
-    fn byte_string(&mut self, expr: &Expr) -> Result<(String, Ty), Error> {
+    pub(super) fn byte_string(
+        &mut self,
+        expr: &Expr,
+    ) -> Result<(String, Ty), Error> {
         let inner = strip_reference(expr);
         let items = match inner {
             Expr::Macro(mac) if macro_name(mac) == "vec" => parse_vec(mac)?,
