@@ -47,6 +47,7 @@ impl<'a> Emitter<'a> {
             && !is_ok_call(call)
             && self.inline_call(call, Inline::Tail)?.is_some()
         {
+            self.note_call_effects(expr);
             return Ok(());
         }
         if let Expr::Macro(mac) = expr
@@ -619,6 +620,9 @@ impl<'a> Emitter<'a> {
             self.push(&name, binding);
             self.clear_place_alias(&name);
         }
+        if pattern_is_some(pattern) {
+            self.mark_present_expr(init);
+        }
         Ok(())
     }
 
@@ -635,6 +639,7 @@ impl<'a> Emitter<'a> {
             && !is_ops_push(self, call)
             && self.inline_call(call, Inline::Statement)?.is_some()
         {
+            self.note_call_effects(expr);
             return Ok(());
         }
         match expr {
@@ -649,6 +654,19 @@ impl<'a> Emitter<'a> {
             Expr::Match(item) => self.match_stmt(item, false),
             Expr::ForLoop(item) => self.for_stmt(item),
             Expr::While(item) => {
+                if self.present_marked {
+                    for place in
+                        loop_mutation_places(&item.cond, self.seeded_aliases())
+                    {
+                        self.clear_present_place(&place);
+                    }
+                    for place in loop_mutation_places_block(
+                        &item.body,
+                        self.seeded_aliases(),
+                    ) {
+                        self.clear_present_place(&place);
+                    }
+                }
                 if condition_has_break(&item.cond) {
                     return Err(Error::at(
                         item.cond.span(),
@@ -760,6 +778,14 @@ impl<'a> Emitter<'a> {
                 Ok(())
             }
             Expr::Loop(item) => {
+                if self.present_marked {
+                    for place in loop_mutation_places_block(
+                        &item.body,
+                        self.seeded_aliases(),
+                    ) {
+                        self.clear_present_place(&place);
+                    }
+                }
                 self.line("while true do");
                 self.indent = self.indent.saturating_add(1);
                 self.statement_block(&item.body)?;
@@ -1019,7 +1045,33 @@ impl<'a> Emitter<'a> {
             }
             return self.emit_else(else_branch, tail);
         }
-        self.write_if_chain(&chain, else_branch, tail, false)
+        let after_places = if_chain_after_places(&chain, else_branch);
+        let then_mutated: Vec<String> = if chain.len() == 1
+            && !after_places.is_empty()
+            && else_branch.is_some_and(expr_diverges)
+        {
+            loop_mutation_places_block(chain[0].1, self.seeded_aliases())
+        } else {
+            Vec::new()
+        };
+        let saved_clears = std::mem::take(&mut self.condition_mutated_roots);
+        let result = self.write_if_chain(&chain, else_branch, tail, false);
+        let clears = std::mem::take(&mut self.condition_mutated_roots);
+        self.condition_mutated_roots = saved_clears;
+        self.condition_mutated_roots.extend(clears.iter().cloned());
+        result?;
+        for place in &after_places {
+            let root = place.split('.').next().unwrap_or(place);
+            let mutated = then_mutated.iter().any(|m| {
+                place.as_str() == m
+                    || place.starts_with(&format!("{m}."))
+                    || m.starts_with(&format!("{place}."))
+            });
+            if !clears.contains(root) && !mutated {
+                self.mark_present(place);
+            }
+        }
+        Ok(())
     }
 
     fn emit_else(
@@ -1058,6 +1110,8 @@ impl<'a> Emitter<'a> {
 
     pub(super) fn push_let_frame(&mut self) {
         self.kw_scopes.push(HashMap::new());
+        self.present_scopes.push(HashMap::new());
+        self.present_aliases.push(HashMap::new());
         self.deref_places.push(HashMap::new());
         self.let_scope_saves.push(Vec::new());
     }
@@ -1079,6 +1133,8 @@ impl<'a> Emitter<'a> {
     pub(super) fn pop_let_frame(&mut self) {
         self.kw_scopes.pop();
         self.deref_places.pop();
+        self.present_scopes.pop();
+        self.present_aliases.pop();
         let Some(saves) = self.let_scope_saves.pop() else {
             return;
         };
@@ -1152,12 +1208,16 @@ impl<'a> Emitter<'a> {
             self.push_let_frame();
         }
         self.push_literal_json_scope();
+        self.condition_depth += 1;
         let condition_result = match condition {
             Expr::Let(item) => {
                 self.let_condition(item).map(|text| (text, Ty::BOOL))
             }
             other => self.expr(other),
         };
+        self.condition_depth -= 1;
+        let then_places = positive_present_places(condition);
+        let else_places = negative_present_places(condition);
         let (condition, _) = match condition_result {
             Ok(pair) => pair,
             Err(error) => {
@@ -1171,7 +1231,12 @@ impl<'a> Emitter<'a> {
         let keyword = if elseif { "elseif" } else { "if" };
         self.line(&format!("{keyword} {condition} then"));
         self.indent = self.indent.saturating_add(1);
+        self.push_present_frame();
+        for place in &then_places {
+            self.mark_present_cond(place);
+        }
         let block_result = self.block_inner(block, tail);
+        self.pop_present_frame();
         self.pop_literal_json_scope();
         if let_condition_frame {
             self.pop_let_frame();
@@ -1194,7 +1259,12 @@ impl<'a> Emitter<'a> {
                 self.line("else");
                 self.indent = self.indent.saturating_add(1);
                 self.push_literal_json_scope();
+                self.push_present_frame();
+                for place in &else_places {
+                    self.mark_present_cond(place);
+                }
                 let branch = self.block_inner(&block.block, tail);
+                self.pop_present_frame();
                 self.pop_literal_json_scope();
                 branch?;
                 self.indent = self.indent.saturating_sub(1);
@@ -2445,6 +2515,13 @@ impl<'a> Emitter<'a> {
         }
     }
     fn for_stmt(&mut self, item: &syn::ExprForLoop) -> Result<(), Error> {
+        if self.present_marked {
+            for place in
+                loop_mutation_places_block(&item.body, self.seeded_aliases())
+            {
+                self.clear_present_place(&place);
+            }
+        }
         let mut bindings: Vec<Option<String>> = Vec::new();
         match &*item.pat {
             Pat::Ident(pattern) => {
@@ -2799,6 +2876,9 @@ impl<'a> Emitter<'a> {
                     self.push(&name, Ty::VALUE);
                 }
             }
+            for element in &tuple.elems {
+                self.clear_present_target(element);
+            }
             return Ok(());
         }
         let mut is_local = false;
@@ -2863,6 +2943,7 @@ impl<'a> Emitter<'a> {
                 right.span(),
                 "an index assignment",
                 self.strict(),
+                self.proven_present(right),
             )?;
         }
         let call_shape = if matches!(strip_reference(right), Expr::Call(_)) {
@@ -2872,6 +2953,7 @@ impl<'a> Emitter<'a> {
         } else {
             None
         };
+        self.clear_present_target(left);
         self.line(&format!("{target} {op} {text}"));
         if is_local
             && op == "="
@@ -3047,7 +3129,7 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    fn place_alias(&self, name: &str) -> Option<DerefPlace> {
+    pub(super) fn place_alias(&self, name: &str) -> Option<DerefPlace> {
         for scope in self.deref_places.iter().rev() {
             if let Some(place) = scope.get(name) {
                 return place.clone();
@@ -3091,6 +3173,12 @@ impl<'a> Emitter<'a> {
     }
     fn record_place_alias(&mut self, name: &str, init: &Expr, text: &str) {
         self.clear_place_alias(name);
+        if let Some(place) = place_key(init) {
+            let place = self.alias_resolved(&place).unwrap_or(place);
+            if let Some(scope) = self.present_aliases.last_mut() {
+                scope.insert(name.to_owned(), place);
+            }
+        }
         let mut peeled = init;
         loop {
             match peeled {
@@ -3521,6 +3609,149 @@ impl<'a> Emitter<'a> {
     }
 }
 
+/// Places a loop body can write, so a presence proof from before the loop
+/// cannot ride into later iterations.
+struct MutationVisit {
+    places: Vec<String>,
+    aliases: HashMap<String, String>,
+}
+
+impl MutationVisit {
+    fn resolve(&self, place: String) -> String {
+        let mut place = place;
+        for _ in 0..8 {
+            let root = place.split('.').next().unwrap_or(&place).to_owned();
+            let Some(backing) = self.aliases.get(&root) else {
+                break;
+            };
+            place = format!("{}{}", backing, &place[root.len()..]);
+        }
+        place
+    }
+
+    fn record(&mut self, place: &Expr) {
+        let place = target_place(place)
+            .or_else(|| place_root(place))
+            .map(|place| self.resolve(place));
+        if let Some(place) = place
+            && !self.places.contains(&place)
+        {
+            self.places.push(place);
+        }
+    }
+
+    fn record_arg(&mut self, arg: &Expr) {
+        match arg {
+            Expr::Reference(reference) if reference.mutability.is_some() => {
+                self.record(&reference.expr);
+            }
+            Expr::Reference(_) => {}
+            Expr::Paren(paren) => self.record_arg(&paren.expr),
+            Expr::Group(group) => self.record_arg(&group.expr),
+            _ => {
+                if let Some(place) = place_key(arg)
+                    && let Some(root) = place.split('.').next()
+                    && self.aliases.contains_key(root)
+                {
+                    self.record(arg);
+                }
+            }
+        }
+    }
+}
+
+impl syn::visit::Visit<'_> for MutationVisit {
+    fn visit_block(&mut self, block: &syn::Block) {
+        let saved = self.aliases.clone();
+        syn::visit::visit_block(self, block);
+        self.aliases = saved;
+    }
+
+    fn visit_stmt(&mut self, stmt: &Stmt) {
+        syn::visit::visit_stmt(self, stmt);
+        if let Stmt::Local(local) = stmt
+            && let Pat::Ident(pat) = &local.pat
+        {
+            let name = pat.ident.to_string();
+            self.aliases.remove(&name);
+            // The frontend strips `&` from a reference binding, so a plain
+            // place initializer is an alias candidate here.
+            if let Some(init) = &local.init
+                && let Some(place) = place_key(&init.expr)
+            {
+                let place = self.resolve(place);
+                self.aliases.insert(name, place);
+            }
+        }
+    }
+    fn visit_expr(&mut self, expr: &Expr) {
+        match expr {
+            Expr::Assign(assign) => self.record(&assign.left),
+            Expr::MethodCall(call) => {
+                let method = call.method.to_string();
+                if !NON_MUTATING_METHODS.contains(&method.as_str())
+                    && !matches!(
+                        method.as_str(),
+                        "is_some" | "is_none" | "is_ok" | "is_err"
+                    )
+                {
+                    self.record(&call.receiver);
+                }
+                for arg in &call.args {
+                    self.record_arg(arg);
+                }
+            }
+            Expr::Call(call) => {
+                for arg in &call.args {
+                    self.record_arg(arg);
+                }
+            }
+            Expr::Binary(binary)
+                if matches!(
+                    binary.op,
+                    BinOp::AddAssign(_)
+                        | BinOp::SubAssign(_)
+                        | BinOp::MulAssign(_)
+                        | BinOp::DivAssign(_)
+                        | BinOp::RemAssign(_)
+                        | BinOp::BitXorAssign(_)
+                        | BinOp::BitAndAssign(_)
+                        | BinOp::BitOrAssign(_)
+                        | BinOp::ShlAssign(_)
+                        | BinOp::ShrAssign(_)
+                ) =>
+            {
+                self.record(&binary.left);
+            }
+            _ => {}
+        }
+        syn::visit::visit_expr(self, expr);
+    }
+}
+
+pub(super) fn loop_mutation_places(
+    expr: &Expr,
+    aliases: HashMap<String, String>,
+) -> Vec<String> {
+    let mut visitor = MutationVisit {
+        places: Vec::new(),
+        aliases,
+    };
+    visitor.visit_expr(expr);
+    visitor.places
+}
+
+pub(super) fn loop_mutation_places_block(
+    block: &syn::Block,
+    aliases: HashMap<String, String>,
+) -> Vec<String> {
+    let mut visitor = MutationVisit {
+        places: Vec::new(),
+        aliases,
+    };
+    visitor.visit_block(block);
+    visitor.places
+}
 struct EscapeVisit {
     names: BTreeSet<String>,
     escaped: BTreeSet<String>,

@@ -585,7 +585,7 @@ impl<'a> Emitter<'a> {
                 format!("{role} has the wrong value type"),
             ));
         }
-        reject_null(&value, ty, expr.span(), role, self.strict())?;
+        reject_null(&value, ty, expr.span(), role, self.strict(), false)?;
         Ok(value)
     }
 

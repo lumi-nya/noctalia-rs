@@ -3089,3 +3089,556 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
         compile_strict_assets(handler, &[]).expect_err("forwarded mut string");
     assert!(error.contains("cannot preserve `&mut` aliasing"), "{error}");
 }
+#[test]
+fn strict_guarded_option_stores_into_pure_tables() {
+    let cases = [
+        (
+            "list literal",
+            r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let maybe: Option<String> = Some("a".to_owned());
+    let mut out = Vec::new();
+    if maybe.is_some() {
+        out = vec![json!(maybe)];
+    }
+    Ok(vec![Op::log(serde_json::to_string(&out)?)])
+}
+"#,
+        ),
+        (
+            "json array",
+            r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let maybe: Option<String> = Some("a".to_owned());
+    let mut out = String::new();
+    if maybe.is_some() {
+        out = serde_json::to_string(&json!([maybe]))?;
+    }
+    Ok(vec![Op::log(out)])
+}
+"#,
+        ),
+        (
+            "push",
+            r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let maybe: Option<String> = Some("a".to_owned());
+    let mut out = Vec::new();
+    if maybe.is_some() {
+        out.push(json!(maybe));
+    }
+    Ok(vec![Op::log(serde_json::to_string(&out)?)])
+}
+"#,
+        ),
+        (
+            "insert",
+            r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let maybe: Option<String> = Some("a".to_owned());
+    let mut map = serde_json::Map::new();
+    if maybe.is_some() {
+        map.insert("k".to_owned(), json!(maybe));
+    }
+    Ok(vec![Op::log(serde_json::to_string(&map)?)])
+}
+"#,
+        ),
+        (
+            "index assignment",
+            r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let maybe: Option<String> = Some("a".to_owned());
+    let mut map = json!({});
+    if maybe.is_some() {
+        map["k"] = json!(maybe);
+    }
+    Ok(vec![Op::log(serde_json::to_string(&map)?)])
+}
+"#,
+        ),
+        (
+            "early is_none exit",
+            r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let maybe: Option<String> = Some("a".to_owned());
+    if maybe.is_none() {
+        return Ok(Vec::new());
+    }
+    let out = vec![json!(maybe)];
+    Ok(vec![Op::log(serde_json::to_string(&out)?)])
+}
+"#,
+        ),
+        (
+            "if let scrutinee",
+            r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let maybe: Option<String> = Some("a".to_owned());
+    let mut out = Vec::new();
+    if let Some(_x) = &maybe {
+        out = vec![json!(maybe)];
+    }
+    Ok(vec![Op::log(serde_json::to_string(&out)?)])
+}
+"#,
+        ),
+        (
+            "let else scrutinee",
+            r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let maybe: Option<String> = Some("a".to_owned());
+    let Some(_x) = &maybe else {
+        return Ok(Vec::new());
+    };
+    let out = vec![json!(maybe)];
+    Ok(vec![Op::log(serde_json::to_string(&out)?)])
+}
+"#,
+        ),
+        (
+            "field place",
+            r#"
+struct S { pub name: Option<String> }
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let state = S { name: Some("a".to_owned()) };
+    let mut out = Vec::new();
+    if state.name.is_some() {
+        out = vec![json!(state.name.clone())];
+    }
+    Ok(vec![Op::log(serde_json::to_string(&out)?)])
+}
+"#,
+        ),
+    ];
+    for (shape, handler) in cases {
+        let output =
+            compile_strict_assets(handler, &[]).unwrap_or_else(|error| {
+                panic!("{shape} guarded store compiles: {error}")
+            });
+        crate::luau_ast::parse_script(&output, "generated.luau");
+    }
+}
+
+#[test]
+fn strict_unguarded_and_invalidated_option_stores_stay_rejected() {
+    let cases = [
+        (
+            "unguarded list literal",
+            r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let maybe: Option<String> = Some("a".to_owned());
+    let out = vec![json!(maybe)];
+    Ok(vec![Op::log(serde_json::to_string(&out)?)])
+}
+"#,
+        ),
+        (
+            "unguarded json array",
+            r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let maybe: Option<String> = Some("a".to_owned());
+    let value = json!([maybe]);
+    Ok(vec![Op::log(serde_json::to_string(&value)?)])
+}
+"#,
+        ),
+        (
+            "unguarded push",
+            r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let maybe: Option<String> = Some("a".to_owned());
+    let mut out = Vec::new();
+    out.push(json!(maybe));
+    Ok(vec![Op::log(serde_json::to_string(&out)?)])
+}
+"#,
+        ),
+        (
+            "unguarded insert",
+            r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let maybe: Option<String> = Some("a".to_owned());
+    let mut map = serde_json::Map::new();
+    map.insert("k".to_owned(), json!(maybe));
+    Ok(vec![Op::log(serde_json::to_string(&map)?)])
+}
+"#,
+        ),
+        (
+            "unguarded index assignment",
+            r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let maybe: Option<String> = Some("a".to_owned());
+    let mut map = json!({});
+    map["k"] = json!(maybe);
+    Ok(vec![Op::log(serde_json::to_string(&map)?)])
+}
+"#,
+        ),
+        (
+            "reassigned after guard",
+            r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut maybe: Option<String> = Some("a".to_owned());
+    let mut out = Vec::new();
+    if maybe.is_some() {
+        maybe = None;
+        out = vec![json!(maybe)];
+    }
+    Ok(vec![Op::log(serde_json::to_string(&out)?)])
+}
+"#,
+        ),
+        (
+            "mutated by a call after guard",
+            r#"
+struct S { pub name: Option<String> }
+impl S {
+    fn reset(&mut self) {
+        self.name = None;
+    }
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut state = S { name: Some("a".to_owned()) };
+    let mut out = Vec::new();
+    if state.name.is_some() {
+        state.reset();
+        out = vec![json!(state.name.clone())];
+    }
+    Ok(vec![Op::log(serde_json::to_string(&out)?)])
+}
+"#,
+        ),
+        (
+            "proof does not leak past the branch",
+            r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let maybe: Option<String> = Some("a".to_owned());
+    if maybe.is_some() {
+        let _ = 1;
+    }
+    let out = vec![json!(maybe)];
+    Ok(vec![Op::log(serde_json::to_string(&out)?)])
+}
+"#,
+        ),
+        (
+            "mutated later in a loop body",
+            r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut maybe: Option<String> = Some("a".to_owned());
+    let mut out = Vec::new();
+    if maybe.is_some() {
+        for _i in 0..2 {
+            out = vec![json!(maybe)];
+            maybe = None;
+        }
+    }
+    Ok(vec![Op::log(serde_json::to_string(&out)?)])
+}
+"#,
+        ),
+        (
+            "mutated by a condition sibling",
+            r#"
+fn clear(maybe: &mut Option<String>) -> bool {
+    *maybe = None;
+    true
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut maybe: Option<String> = Some("a".to_owned());
+    let mut out = Vec::new();
+    if maybe.is_some() && clear(&mut maybe) {
+        out = vec![json!(maybe)];
+    }
+    Ok(vec![Op::log(serde_json::to_string(&out)?)])
+}
+"#,
+        ),
+        (
+            "mutated later in a while body",
+            r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut maybe: Option<String> = Some("a".to_owned());
+    let mut out = Vec::new();
+    let mut i = 0;
+    if maybe.is_some() {
+        while i < 2 {
+            out = vec![json!(maybe)];
+            maybe = None;
+            i += 1;
+        }
+    }
+    Ok(vec![Op::log(serde_json::to_string(&out)?)])
+}
+"#,
+        ),
+        (
+            "diverging else with a mutating then block",
+            r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut maybe: Option<String> = Some("a".to_owned());
+    if maybe.is_some() {
+        maybe = None;
+    } else {
+        return Ok(Vec::new());
+    }
+    let out = vec![json!(maybe)];
+    Ok(vec![Op::log(serde_json::to_string(&out)?)])
+}
+"#,
+        ),
+        (
+            "guarded matches in the else branch",
+            r#"
+fn check() -> bool {
+    false
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let maybe: Option<String> = None;
+    let mut out = Vec::new();
+    if matches!(maybe, None if check()) {
+        let _ = 1;
+    } else {
+        out = vec![json!(maybe)];
+    }
+    Ok(vec![Op::log(serde_json::to_string(&out)?)])
+}
+"#,
+        ),
+        (
+            "alias mutation in a diverging else then block",
+            r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut maybe: Option<String> = Some("a".to_owned());
+    if maybe.is_some() {
+        let alias = &mut maybe;
+        *alias = None;
+    } else {
+        return Ok(Vec::new());
+    }
+    let out = vec![json!(maybe)];
+    Ok(vec![Op::log(serde_json::to_string(&out)?)])
+}
+"#,
+        ),
+        (
+            "alias mutation later in a while body",
+            r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut maybe: Option<String> = Some("a".to_owned());
+    let mut out = Vec::new();
+    let mut i = 0;
+    if maybe.is_some() {
+        while i < 2 {
+            out = vec![json!(maybe)];
+            let alias = &mut maybe;
+            *alias = None;
+            i += 1;
+        }
+    }
+    Ok(vec![Op::log(serde_json::to_string(&out)?)])
+}
+"#,
+        ),
+        (
+            "alias mutation later in a for body",
+            r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut maybe: Option<String> = Some("a".to_owned());
+    let mut out = Vec::new();
+    if maybe.is_some() {
+        for _i in 0..2 {
+            out = vec![json!(maybe)];
+            let alias = &mut maybe;
+            *alias = None;
+        }
+    }
+    Ok(vec![Op::log(serde_json::to_string(&out)?)])
+}
+"#,
+        ),
+        (
+            "alias mutation later in a loop body",
+            r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut maybe: Option<String> = Some("a".to_owned());
+    let mut out = Vec::new();
+    if maybe.is_some() {
+        loop {
+            out = vec![json!(maybe)];
+            let alias = &mut maybe;
+            *alias = None;
+            break;
+        }
+    }
+    Ok(vec![Op::log(serde_json::to_string(&out)?)])
+}
+"#,
+        ),
+        (
+            "plain alias argument in a condition sibling",
+            r#"
+fn clear(maybe: &mut Option<String>) -> bool {
+    *maybe = None;
+    true
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut maybe: Option<String> = Some("a".to_owned());
+    let alias = &mut maybe;
+    let mut out = Vec::new();
+    if maybe.is_some() && clear(alias) {
+        out = vec![json!(maybe)];
+    }
+    Ok(vec![Op::log(serde_json::to_string(&out)?)])
+}
+"#,
+        ),
+        (
+            "plain alias argument later in a loop body",
+            r#"
+fn clear(maybe: &mut Option<String>) -> bool {
+    *maybe = None;
+    true
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut maybe: Option<String> = Some("a".to_owned());
+    let alias = &mut maybe;
+    let mut out = Vec::new();
+    let mut i = 0;
+    if maybe.is_some() {
+        while i < 2 {
+            out = vec![json!(maybe)];
+            let _ = clear(alias);
+            i += 1;
+        }
+    }
+    Ok(vec![Op::log(serde_json::to_string(&out)?)])
+}
+"#,
+        ),
+        (
+            "plain alias argument in a diverging else then block",
+            r#"
+fn clear(maybe: &mut Option<String>) -> bool {
+    *maybe = None;
+    true
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut maybe: Option<String> = Some("a".to_owned());
+    let alias = &mut maybe;
+    if maybe.is_some() {
+        let _ = clear(alias);
+    } else {
+        return Ok(Vec::new());
+    }
+    let out = vec![json!(maybe)];
+    Ok(vec![Op::log(serde_json::to_string(&out)?)])
+}
+"#,
+        ),
+        (
+            "shadowed alias later in a loop body",
+            r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut maybe: Option<String> = Some("a".to_owned());
+    let mut dummy: Option<String> = Some("d".to_owned());
+    let alias = &mut maybe;
+    let mut out = Vec::new();
+    let mut i = 0;
+    if maybe.is_some() {
+        while i < 2 {
+            out = vec![json!(maybe)];
+            if i == 0 {
+                let alias = &mut dummy;
+                *alias = None;
+            }
+            *alias = None;
+            i += 1;
+        }
+    }
+    Ok(vec![Op::log(serde_json::to_string(&out)?)])
+}
+"#,
+        ),
+        (
+            "shadowed alias in a diverging else then block",
+            r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut maybe: Option<String> = Some("a".to_owned());
+    let mut dummy: Option<String> = Some("d".to_owned());
+    let alias = &mut maybe;
+    if maybe.is_some() {
+        if dummy.is_some() {
+            let alias = &mut dummy;
+            *alias = None;
+        }
+        *alias = None;
+    } else {
+        return Ok(Vec::new());
+    }
+    let out = vec![json!(maybe)];
+    Ok(vec![Op::log(serde_json::to_string(&out)?)])
+}
+"#,
+        ),
+        (
+            "alias shadowed in an earlier branch, plain alias in a condition",
+            r#"
+fn clear(maybe: &mut Option<String>) -> bool {
+    *maybe = None;
+    true
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut maybe: Option<String> = Some("a".to_owned());
+    let mut dummy: Option<String> = Some("d".to_owned());
+    let alias = &mut maybe;
+    if dummy.is_some() {
+        let alias = &mut dummy;
+        let _ = alias;
+    }
+    let mut out = Vec::new();
+    if maybe.is_some() && clear(alias) {
+        out = vec![json!(maybe)];
+    }
+    Ok(vec![Op::log(serde_json::to_string(&out)?)])
+}
+"#,
+        ),
+        (
+            "alias shadowed in an earlier branch, plain alias in a loop body",
+            r#"
+fn clear(maybe: &mut Option<String>) -> bool {
+    *maybe = None;
+    true
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut maybe: Option<String> = Some("a".to_owned());
+    let mut dummy: Option<String> = Some("d".to_owned());
+    let alias = &mut maybe;
+    if dummy.is_some() {
+        let alias = &mut dummy;
+        let _ = alias;
+    }
+    let mut out = Vec::new();
+    let mut i = 0;
+    if maybe.is_some() {
+        while i < 2 {
+            out = vec![json!(maybe)];
+            let _ = clear(alias);
+            i += 1;
+        }
+    }
+    Ok(vec![Op::log(serde_json::to_string(&out)?)])
+}
+"#,
+        ),
+    ];
+    for (shape, handler) in cases {
+        let error = compile_strict_assets(handler, &[])
+            .expect_err(&format!("{shape} stays rejected"));
+        assert!(error.contains("cannot be stored"), "{shape}: {error}");
+        assert!(error.contains("widget.rs:"), "{shape}: {error}");
+    }
+}
