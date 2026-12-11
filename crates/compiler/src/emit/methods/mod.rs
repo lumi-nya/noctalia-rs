@@ -1618,6 +1618,33 @@ impl<'a> Emitter<'a> {
             self.line(&format!("local {slot} = {receiver}"));
             receiver = slot;
         }
+        let budget_receiver = named_class.as_deref() == Some("ClockBudget")
+            || matches!(
+                strip_reference(&call.receiver),
+                Expr::Call(inner)
+                    if path_last_name(&inner.func).is_some_and(|name| {
+                        name == "ClockBudget::new" || name.ends_with("::ClockBudget::new")
+                    })
+            );
+        if self.strict()
+            && budget_receiver
+            && self
+                .program
+                .struct_def(&self.module, "ClockBudget")
+                .is_none()
+            && args.is_empty()
+            && matches!(method.as_str(), "expired" | "remaining")
+        {
+            self.pending_class = None;
+            return Ok(if method == "expired" {
+                (format!("(os.clock() >= ({receiver}))"), Ty::BOOL)
+            } else {
+                (
+                    format!("(math.max(({receiver}) - os.clock(), 0.0))"),
+                    Ty::FLOAT,
+                )
+            });
+        }
         if let Some(class) = class {
             if self.strict()
                 && self.json_model_class(&class)

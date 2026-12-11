@@ -709,6 +709,53 @@ impl<'a> Emitter<'a> {
         if name == "std::time::SystemTime::now" && args.is_empty() {
             return Ok(Some(("noctalia.nowMs()".to_owned(), Ty::INT)));
         }
+        if self.strict()
+            && (name == "ClockBudget::new"
+                || name.ends_with("::ClockBudget::new"))
+            && args.len() == 1
+            && self
+                .program
+                .struct_def(&self.module, "ClockBudget")
+                .is_none()
+        {
+            let seconds = self.expr(arg(&args, 0, call)?)?.0;
+            self.pending_class = Some("ClockBudget".to_owned());
+            return Ok(Some((
+                format!("(os.clock() + ({seconds}))"),
+                Ty::FLOAT,
+            )));
+        }
+        if self.strict()
+            && (name == "ClockBudget::expired"
+                || name.ends_with("::ClockBudget::expired")
+                || name == "ClockBudget::remaining"
+                || name.ends_with("::ClockBudget::remaining"))
+            && args.len() == 1
+            && self
+                .program
+                .struct_def(&self.module, "ClockBudget")
+                .is_none()
+        {
+            let deadline = self.expr(arg(&args, 0, call)?)?.0;
+            self.pending_class = None;
+            return Ok(Some(if name.ends_with("ClockBudget::expired") {
+                (format!("(os.clock() >= ({deadline}))"), Ty::BOOL)
+            } else {
+                (
+                    format!("(math.max(({deadline}) - os.clock(), 0.0))"),
+                    Ty::FLOAT,
+                )
+            }));
+        }
+        if self.strict()
+            && (name == "Context::new" || name.ends_with("::Context::new"))
+            && args.len() == 2
+            && matches!(strip_reference(arg(&args, 0, call)?), Expr::Struct(item)
+                if item.path.segments.last().is_some_and(|s| s.ident == "Parts"))
+            && self.program.struct_def(&self.module, "Context").is_none()
+        {
+            return Ok(Some(self.expr(arg(&args, 0, call)?)?));
+        }
         if name == "PathBuf::new" && args.is_empty() {
             return Ok(Some(("\"\"".to_owned(), Ty::STR)));
         }
@@ -1707,6 +1754,32 @@ impl<'a> Emitter<'a> {
                     ),
                 )),
             };
+        }
+        let chained_parts = matches!(
+            strip_reference(&field.base),
+            Expr::Call(call)
+                if path_last_name(&call.func).is_some_and(|name| {
+                    name == "Context::new" || name.ends_with("::Context::new")
+                })
+                    && call.args.len() == 2
+                    && matches!(strip_reference(&call.args[0]), Expr::Struct(item)
+                        if item.path.segments.last().is_some_and(|s| s.ident == "Parts"))
+        );
+        if member == "now_ms"
+            && ((self.class_of_receiver(&field.base).as_deref()
+                == Some("Parts")
+                && self.program.struct_def(&self.module, "Parts").is_none())
+                || (self.strict()
+                    && chained_parts
+                    && self
+                        .program
+                        .struct_def(&self.module, "Context")
+                        .is_none()))
+        {
+            return Err(Error::at(
+                field.member.span(),
+                "`now_ms` is derived by `Context::new` from the live host, so a read-only `Parts` context has no literal value for it",
+            ));
         }
         let (base, base_ty) = self.expr(&field.base)?;
         if base_ty.base == Base::Info {

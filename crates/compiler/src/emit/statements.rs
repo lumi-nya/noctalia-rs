@@ -564,7 +564,11 @@ impl<'a> Emitter<'a> {
         {
             self.containers.insert(name.clone(), kind);
         }
-        if let Some(class) = self.pending_class.take() {
+        if let Some(class) = self
+            .pending_class
+            .take()
+            .or_else(|| self.class_of_receiver(&init.expr))
+        {
             self.classes.insert(name.clone(), class);
         }
         if let Some(nulls) = self.pending_null_fields.take() {
