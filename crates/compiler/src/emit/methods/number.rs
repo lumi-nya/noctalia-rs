@@ -49,6 +49,7 @@ fn exact_binary(
     let (min_hi, min_lo) = limbs(min_magnitude);
     let (mod_hi, mod_lo) = limbs(modulus);
     let saturating = method.starts_with("saturating_");
+    let checked = method.starts_with("checked_");
     let right_sign = if method.ends_with("_sub") {
         "-__bs"
     } else {
@@ -100,7 +101,14 @@ fn exact_binary(
             max_lo = max_lo,
         )
     };
-    let finish = if saturating {
+    let finish = if checked {
+        if signed {
+            "if __over then return nil end; local __result = __s * (__hi * __B + __lo);".to_owned()
+        } else {
+            "if __over then return nil end; local __result = __hi * __B + __lo;"
+                .to_owned()
+        }
+    } else if saturating {
         if signed {
             format!(
                 concat!(
@@ -146,7 +154,7 @@ fn exact_binary(
         let sign = if signed {
             format!(
                 concat!(
-                    "if __cmp(__hi, __lo, {min_hi}, {min_lo}) >= 0 then",
+                    "if __cmp(__hi, __lo, {min_hi}, {min_lo}) > 0 or (__cmp(__hi, __lo, {min_hi}, {min_lo}) == 0 and __s > 0) then",
                     "  {complement}",
                     "  __s = -__s;",
                     "end;",
@@ -909,7 +917,8 @@ impl<'a> Emitter<'a> {
             }
             "as_nanos" => Ok((format!("({receiver} * 1000000)"), Ty::INT)),
             "saturating_add" | "saturating_sub" | "saturating_mul"
-            | "wrapping_add" | "wrapping_sub" => {
+            | "wrapping_add" | "wrapping_sub" | "wrapping_mul"
+            | "checked_add" | "checked_sub" | "checked_mul" => {
                 let argument = arg(args, 0, call)?;
                 let span = call.method.span().start();
                 let location = format!(
@@ -922,36 +931,60 @@ impl<'a> Emitter<'a> {
                     (int_literal(&call.receiver), int_literal(argument))
                 {
                     let (min, max) = int_bounds(bits, signed);
-                    let raw = match method {
-                        "saturating_add" | "wrapping_add" => left
-                            .checked_add(right)
-                            .unwrap_or(if signed { max } else { min }),
-                        "saturating_sub" | "wrapping_sub" => left
-                            .checked_sub(right)
-                            .unwrap_or(if signed { min } else { max }),
-                        _ => left.checked_mul(right).unwrap_or(
-                            if signed && (left < 0) != (right < 0) {
-                                min
-                            } else {
-                                max
-                            },
-                        ),
-                    };
-                    let result = if method.starts_with("wrapping_") {
-                        let span = max - min + 1;
-                        ((raw - min).rem_euclid(span)) + min
+                    if method.starts_with("checked_") {
+                        let exact = match method {
+                            "checked_add" => left.checked_add(right),
+                            "checked_sub" => left.checked_sub(right),
+                            _ => left.checked_mul(right),
+                        };
+                        let out_ty = Ty::opt(ty.base);
+                        match exact {
+                            Some(result) if (min..=max).contains(&result) => {
+                                if !exact_i128(result) {
+                                    return Err(Error::at(
+                                        call.method.span(),
+                                        format!(
+                                            "`{method}` result {result} is not exactly representable in Luau (1 construct)"
+                                        ),
+                                    ));
+                                }
+                                Ok((format!("({result})"), out_ty))
+                            }
+                            _ => Ok(("nil".to_owned(), out_ty)),
+                        }
                     } else {
-                        raw.clamp(min, max)
-                    };
-                    if !exact_i128(result) {
-                        return Err(Error::at(
-                            call.method.span(),
-                            format!(
-                                "`{method}` result {result} is not exactly representable in Luau (1 construct)"
+                        let raw = match method {
+                            "saturating_add" | "wrapping_add" => left
+                                .checked_add(right)
+                                .unwrap_or(if signed { max } else { min }),
+                            "saturating_sub" | "wrapping_sub" => left
+                                .checked_sub(right)
+                                .unwrap_or(if signed { min } else { max }),
+                            "wrapping_mul" => left.wrapping_mul(right),
+                            _ => left.checked_mul(right).unwrap_or(
+                                if signed && (left < 0) != (right < 0) {
+                                    min
+                                } else {
+                                    max
+                                },
                             ),
-                        ));
+                        };
+                        let result = if method.starts_with("wrapping_") {
+                            let span = max - min + 1;
+                            ((raw - min).rem_euclid(span)) + min
+                        } else {
+                            raw.clamp(min, max)
+                        };
+                        if !exact_i128(result) {
+                            return Err(Error::at(
+                                call.method.span(),
+                                format!(
+                                    "`{method}` result {result} is not exactly representable in Luau (1 construct)"
+                                ),
+                            ));
+                        }
+                        Ok((format!("({result})"), ty))
                     }
-                    Ok((format!("({result})"), ty))
                 } else {
                     if has_inexact_literal(&call.receiver)
                         || has_inexact_literal(argument)
@@ -1003,7 +1036,11 @@ impl<'a> Emitter<'a> {
                             method, &lhs, &other, literal, bits, signed,
                             &location,
                         ),
-                        ty,
+                        if method.starts_with("checked_") {
+                            Ty::opt(ty.base)
+                        } else {
+                            ty
+                        },
                     ))
                 }
             }
@@ -1071,6 +1108,38 @@ impl<'a> Emitter<'a> {
             "powi" => {
                 let exponent = self.expr(arg(args, 0, call)?)?.0;
                 Ok((format!("math.pow({receiver}, {exponent})"), Ty::FLOAT))
+            }
+            "powf" => {
+                let exponent = self.expr(arg(args, 0, call)?)?.0;
+                Ok((format!("math.pow({receiver}, {exponent})"), Ty::FLOAT))
+            }
+            "atan2" => {
+                let other = self.expr(arg(args, 0, call)?)?.0;
+                Ok((format!("math.atan2({receiver}, {other})"), Ty::FLOAT))
+            }
+            "to_radians" => {
+                Ok((format!("({receiver} * (math.pi / 180.0))"), Ty::FLOAT))
+            }
+            "to_degrees" => {
+                Ok((format!("({receiver} * (180.0 / math.pi))"), Ty::FLOAT))
+            }
+            "is_sign_negative"
+                if matches!(ty.base, Base::Float | Base::Value) =>
+            {
+                let nan_result = if matches!(
+                    strip_reference(&call.receiver),
+                    Expr::MethodCall(inner) if inner.method == "abs"
+                ) {
+                    "false"
+                } else {
+                    "error(\"NaN sign is not observable in Luau\")"
+                };
+                Ok((
+                    format!(
+                        "(function() local __v = {receiver}; if __v ~= __v then return {nan_result} end; if __v == math.huge then return false end; if __v == -math.huge then return true end; return (1 / __v) < 0 end)()"
+                    ),
+                    Ty::BOOL,
+                ))
             }
             "log10" => Ok((format!("math.log({receiver}, 10)"), Ty::FLOAT)),
             "cmp" if ty.base == Base::Int => {

@@ -34,6 +34,26 @@ pub(crate) fn char_table(receiver: &str) -> String {
         "(function() local __s = {receiver}; local __out = {{}}; for __pos, __code in utf8.codes(__s) do __out[#__out + 1] = utf8.char(__code) end; return __out end)()"
     )
 }
+fn codepoint_predicate(receiver: &str, predicate: &str) -> String {
+    format!(
+        "(function() local __v = {receiver}; local __b; if type(__v) == \"number\" then __b = math.floor(__v) elseif type(__v) == \"string\" then if #__v == 0 then return false end; __b = utf8.codepoint(__v, 1) else return false end; if __b == nil then return false end; return {predicate} end)()"
+    )
+}
+
+fn ascii_predicate(
+    receiver: &str,
+    ty: Ty,
+    pattern: &str,
+    predicate: &str,
+) -> String {
+    if ty.is_string() {
+        format!("(string.find({receiver}, \"{pattern}\") ~= nil)")
+    } else {
+        format!(
+            "(function() local __v = {receiver}; if type(__v) == \"string\" then return string.find(__v, \"{pattern}\") ~= nil end; if type(__v) ~= \"number\" then return false end; local __b = math.floor(__v); return {predicate} end)()"
+        )
+    }
+}
 impl<'a> Emitter<'a> {
     pub(super) fn string_method(
         &mut self,
@@ -68,7 +88,12 @@ impl<'a> Emitter<'a> {
                 ))
             }
             "is_ascii_hexdigit" => Ok((
-                format!("(string.find({receiver}, \"^[0-9A-Fa-f]$\") ~= nil)"),
+                ascii_predicate(
+                    receiver,
+                    ty,
+                    "^[0-9A-Fa-f]$",
+                    "(__b >= 48 and __b <= 57) or (__b >= 65 and __b <= 70) or (__b >= 97 and __b <= 102)",
+                ),
                 Ty::BOOL,
             )),
             "rfind" => {
@@ -148,29 +173,103 @@ impl<'a> Emitter<'a> {
                 ))
             }
             "is_ascii_uppercase" => Ok((
-                format!("(string.find({receiver}, \"^%u+$\") ~= nil)"),
+                ascii_predicate(
+                    receiver,
+                    ty,
+                    "^%u+$",
+                    "(__b >= 65 and __b <= 90)",
+                ),
                 Ty::BOOL,
             )),
             "is_ascii_lowercase" => Ok((
-                format!("(string.find({receiver}, \"^%l+$\") ~= nil)"),
+                ascii_predicate(
+                    receiver,
+                    ty,
+                    "^%l+$",
+                    "(__b >= 97 and __b <= 122)",
+                ),
                 Ty::BOOL,
             )),
             "is_ascii_alphabetic" => Ok((
-                format!("(string.find({receiver}, \"^%a+$\") ~= nil)"),
+                ascii_predicate(
+                    receiver,
+                    ty,
+                    "^%a+$",
+                    "(__b >= 65 and __b <= 90) or (__b >= 97 and __b <= 122)",
+                ),
                 Ty::BOOL,
             )),
             "is_ascii_alphanumeric" => Ok((
-                format!("(string.find({receiver}, \"^%w+$\") ~= nil)"),
+                ascii_predicate(
+                    receiver,
+                    ty,
+                    "^%w+$",
+                    "(__b >= 65 and __b <= 90) or (__b >= 97 and __b <= 122) or (__b >= 48 and __b <= 57)",
+                ),
                 Ty::BOOL,
             )),
             "is_ascii_digit" => Ok((
-                format!("(string.find({receiver}, \"^%d+$\") ~= nil)"),
+                ascii_predicate(
+                    receiver,
+                    ty,
+                    "^%d+$",
+                    "(__b >= 48 and __b <= 57)",
+                ),
                 Ty::BOOL,
             )),
-            "is_ascii_whitespace" | "is_whitespace" => Ok((
-                format!("(string.find({receiver}, \"^%s+$\") ~= nil)"),
+            "is_ascii_whitespace" => Ok((
+                ascii_predicate(
+                    receiver,
+                    ty,
+                    "^%s+$",
+                    "(__b == 32 or (__b >= 9 and __b <= 13))",
+                ),
                 Ty::BOOL,
             )),
+            "is_whitespace" => Ok((
+                codepoint_predicate(
+                    receiver,
+                    "(__b == 9 or (__b >= 10 and __b <= 13) or __b == 32 or __b == 133 or __b == 160 or __b == 5760 or (__b >= 8192 and __b <= 8202) or __b == 8232 or __b == 8233 or __b == 8239 or __b == 8287 or __b == 12288)",
+                ),
+                Ty::BOOL,
+            )),
+            "is_ascii_punctuation" => Ok((
+                codepoint_predicate(
+                    receiver,
+                    "(__b >= 33 and __b <= 47) or (__b >= 58 and __b <= 64) or (__b >= 91 and __b <= 96) or (__b >= 123 and __b <= 126)",
+                ),
+                Ty::BOOL,
+            )),
+            "is_ascii_control" => Ok((
+                codepoint_predicate(receiver, "(__b < 32 or __b == 127)"),
+                Ty::BOOL,
+            )),
+            "is_ascii" => Ok((
+                format!(
+                    "(function() local __v = {receiver}; if type(__v) == \"number\" then return __v >= 0 and __v <= 127 end; if type(__v) ~= \"string\" then return false end; for __i = 1, #__v do if string.byte(__v, __i) >= 128 then return false end end; return true end)()"
+                ),
+                Ty::BOOL,
+            )),
+            "is_control" => Ok((
+                codepoint_predicate(
+                    receiver,
+                    "(__b < 32 or (__b >= 127 and __b <= 159))",
+                ),
+                Ty::BOOL,
+            )),
+            "to_digit" => {
+                let radix = self.expr(arg(args, 0, call)?)?.0;
+                let start = call.method.span().start();
+                Ok((
+                    format!(
+                        "(function() local __v = {receiver}; local __r = {radix}; if __r < 2 or __r > 36 then error(\"{}.rs:{}:{}: to_digit() radix must be within 2..=36\") end; local __b; if type(__v) == \"number\" then __b = math.floor(__v) elseif type(__v) == \"string\" then if #__v == 0 then return nil end; __b = utf8.codepoint(__v, 1) else return nil end; if __b == nil then return nil end; if __b >= 48 and __b <= 57 then local __d = __b - 48; if __d < __r then return __d end; return nil end; if __b >= 65 and __b <= 90 then local __d = __b - 55; if __d < __r then return __d end; return nil end; if __b >= 97 and __b <= 122 then local __d = __b - 87; if __d < __r then return __d end end; return nil end)()",
+                        self.module,
+                        start.line,
+                        start.column + 1
+                    ),
+                    Ty::OPT_INT,
+                ))
+            }
             "is_char_boundary" => Err(Error::at(
                 call.method.span(),
                 format!(

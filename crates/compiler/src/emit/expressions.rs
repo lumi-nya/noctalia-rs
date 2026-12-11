@@ -119,6 +119,9 @@ impl<'a> Emitter<'a> {
                         })
                     }) =>
             {
+                if Self::adaptor_has_callback(&call.receiver) {
+                    return self.method(call);
+                }
                 let (text, ty) = self.expr(&call.receiver)?;
                 if matches!(ty.base, Base::Str | Base::Text) {
                     return Ok((text, ty));

@@ -130,13 +130,13 @@ proptest! {
             "fn handler(_ctx: &Context) -> Result<Vec<Op>> {{\n    let x = {a}{width};\n    let y = {b}{width};\n    let r = x.{op}(y);\n    Ok(vec![Op::log(format!(\"{{}}\", r))])\n}}\n"
         );
         let expected = int_expected(width, op, a, b);
+        let expected_value: i128 = expected.parse().unwrap_or(0);
         match try_compile_auto("int_edges", &handler, EntryKind::Service) {
             Err(error) => {
-                prop_assert_eq!(op, "wrapping_mul");
-                prop_assert!(error.contains("not supported"), "{error}");
+                prop_assert!(expected_value.abs() > 9_007_199_254_740_992, "small exact result rejected: {error}");
+                prop_assert!(error.contains("not exactly representable"), "{error}");
             }
             Ok(source) => {
-                prop_assert_ne!(op, "wrapping_mul", "unsupported op compiled");
                 let ctx = context("int_edges", "render", json!({}), json!({}));
                 let value: i128 = expected.parse().unwrap_or(0);
                 match noctalia_rs_luau::dispatch(&ctx, &[("int_edges", source.as_str())]) {
@@ -179,7 +179,15 @@ fn int_pool(width: &str) -> Vec<&'static str> {
         "i32" => vec!["0", "1", "2", "3", "2147483646", "2147483647"],
         "u32" => vec!["0", "1", "2", "3", "4294967295"],
         "i64" => {
-            vec!["0", "1", "2", "3", "9007199254740991", "9007199254740992"]
+            vec![
+                "0",
+                "1",
+                "2",
+                "3",
+                "9007199254740991",
+                "9007199254740992",
+                "-9223372036854775808",
+            ]
         }
         _ => vec!["0", "1", "2", "3", "9007199254740991", "9007199254740992"],
     }
@@ -206,7 +214,7 @@ fn int_expected(width: &str, op: &str, a: &str, b: &str) -> String {
             r.to_string()
         }};
     }
-    let parse = |s: &str| s.parse::<u128>().unwrap_or(0);
+    let parse = |s: &str| s.parse::<i128>().unwrap_or(0) as u128;
     let (x, y) = (parse(a), parse(b));
     let clamp = |v: u128, max: u128| v.min(max);
     match width {
