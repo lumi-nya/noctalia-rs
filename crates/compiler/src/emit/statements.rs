@@ -78,6 +78,29 @@ impl<'a> Emitter<'a> {
                     self.ok_tail(&call.args)
                 }
             }
+            Expr::Call(call) if is_err_call(call) => {
+                let value = call.args.first().ok_or_else(|| {
+                    Error::at(call.span(), "Err() needs a value")
+                })?;
+                let (text, _) = self.expr(value)?;
+                if (self.helper_pair || self.value_helper || self.helper_result)
+                    && let Some(target) = self.tail_target.clone()
+                {
+                    self.line(&format!(
+                        "{target} = (function() return nil, {text} end)()"
+                    ));
+                } else if self.helper_pair || self.helper_result {
+                    self.line(&format!("return nil, {text}"));
+                } else if self.tail_return_exits {
+                    return Err(Error::at(
+                        call.span(),
+                        "`Err` outside a return or tail position is not supported by the Luau compiler",
+                    ));
+                } else {
+                    self.line(&format!("error({text})"));
+                }
+                Ok(())
+            }
             Expr::If(item) => self.if_stmt(item, true),
             Expr::Match(item) => self.match_stmt(item, true),
             Expr::Return(item) => self.ret(item.expr.as_deref()),
@@ -870,8 +893,24 @@ impl<'a> Emitter<'a> {
         }
     }
 
+    fn contains_err_call(expr: &Expr) -> bool {
+        struct Finder {
+            found: bool,
+        }
+        impl<'ast> syn::visit::Visit<'ast> for Finder {
+            fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+                if is_err_call(call) {
+                    self.found = true;
+                }
+                syn::visit::visit_expr_call(self, call);
+            }
+        }
+        let mut finder = Finder { found: false };
+        finder.visit_expr(expr);
+        finder.found
+    }
     pub(super) fn ret(&mut self, expr: Option<&Expr>) -> Result<(), Error> {
-        let Some(expr) = expr else {
+        let Some(mut expr) = expr else {
             let bare = if self.helper_pair {
                 "return nil, nil"
             } else if self.helper_result {
@@ -888,6 +927,13 @@ impl<'a> Emitter<'a> {
             }
             return Ok(());
         };
+        while matches!(expr, Expr::Paren(_) | Expr::Group(_)) {
+            expr = match expr {
+                Expr::Paren(paren) => &paren.expr,
+                Expr::Group(group) => &group.expr,
+                _ => unreachable!(),
+            };
+        }
         if let Expr::Call(call) = expr {
             if is_ok_call(call) {
                 return self.ok(&call.args);
@@ -918,6 +964,11 @@ impl<'a> Emitter<'a> {
                 }
                 return Ok(());
             }
+        }
+        if matches!(expr, Expr::If(_) | Expr::Match(_) | Expr::Block(_))
+            && Self::contains_err_call(expr)
+        {
+            return self.tail_expr(expr);
         }
         let (text, ty) = self.expr(expr)?;
         if let Some(target) = self.tail_target.clone()

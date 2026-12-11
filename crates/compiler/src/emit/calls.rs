@@ -380,19 +380,9 @@ impl<'a> Emitter<'a> {
                     ));
                 }
                 "Err" => {
-                    let (text, _) = self.expr(arg(&args, 0, call)?)?;
-                    if self.helper_pair
-                        || self.value_helper
-                        || self.helper_result
-                    {
-                        return Ok((
-                            format!("(function() return nil, {text} end)()"),
-                            Ty::result(Base::Value),
-                        ));
-                    }
-                    return Ok((
-                        format!("(function() error({text}) end)()"),
-                        Ty::result(Base::Value),
+                    return Err(Error::at(
+                        call.span(),
+                        "`Err` outside a return or tail position is not supported by the Luau compiler",
                     ));
                 }
                 kind if (kind == "std::process::id"

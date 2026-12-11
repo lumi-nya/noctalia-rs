@@ -137,6 +137,144 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
+fn err_outside_tail_position_stays_rejected() {
+    let bound = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let result = Err("no".to_owned());
+    Ok(vec![Op::log(result.is_err().to_string())])
+}
+"#;
+    let error = compile_strict(bound).expect_err("bound Err bails in strict");
+    assert!(error.contains("`Err` outside"), "{error}");
+    let error =
+        compile(&source(bound), &options("handler", EntryKind::Service))
+            .expect_err("bound Err bails in auto");
+    assert!(error.message.contains("`Err` outside"), "{}", error.message);
+
+    let matched = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    match Err::<String, String>("no".to_owned()) {
+        Ok(text) => Ok(vec![Op::log(text)]),
+        Err(error) => Ok(vec![Op::log(error)]),
+    }
+}
+"#;
+    let error =
+        compile_strict(matched).expect_err("matched Err bails in strict");
+    assert!(error.contains("`Err` outside"), "{error}");
+}
+
+#[test]
+fn err_in_handler_tail_positions_lowers_by_throwing() {
+    for handler in [
+        r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    if ctx.event == "update" {
+        return Ok(vec![Op::log("up")]);
+    }
+    Err("no".to_owned())
+}
+"#,
+        r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    if ctx.event == "update" {
+        Ok(vec![Op::log("up")])
+    } else {
+        Err("no".to_owned())
+    }
+}
+"#,
+        r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    match ctx.event.as_str() {
+        "update" => Ok(vec![Op::log("up")]),
+        _ => Err("no".to_owned()),
+    }
+}
+"#,
+    ] {
+        let compiled = compile_ok(handler, "handler", EntryKind::Service);
+        let parsed =
+            crate::luau_ast::parse_script(&compiled.source, "generated.luau");
+        assert!(
+            !parsed.opaque,
+            "generated script did not parse:\n{}",
+            compiled.source
+        );
+        assert!(compiled.source.contains("error("), "{}", compiled.source);
+    }
+}
+
+#[test]
+fn err_in_return_if_lowers_in_handler_and_result_helper() {
+    let handler_form = r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    return if ctx.event == "update" {
+        Ok(vec![Op::log("up")])
+    } else {
+        Err("no".to_owned())
+    };
+}
+"#;
+    let compiled = compile_ok(handler_form, "handler", EntryKind::Service);
+    let parsed =
+        crate::luau_ast::parse_script(&compiled.source, "generated.luau");
+    assert!(
+        !parsed.opaque,
+        "generated script did not parse:\n{}",
+        compiled.source
+    );
+    assert!(compiled.source.contains("error("), "{}", compiled.source);
+
+    let helper_form = r#"
+fn decode(flag: bool) -> Result<String, String> {
+    return if flag {
+        Ok("yes".to_owned())
+    } else {
+        Err("no".to_owned())
+    };
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let text = decode(false).ok().unwrap_or_default();
+    Ok(vec![Op::log(text)])
+}
+"#;
+    let output =
+        compile_strict(helper_form).expect("return if Err helper compiles");
+    let parsed = crate::luau_ast::parse_script(&output, "generated.luau");
+    assert!(!parsed.opaque, "generated script did not parse:\n{output}");
+    assert!(output.contains("return nil, "), "{output}");
+
+    let paren_forms = [
+        r#"
+fn decode(flag: bool) -> Result<String, String> {
+    return (if flag { Ok("yes".to_owned()) } else { Err("no".to_owned()) });
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let text = decode(false).ok().unwrap_or_default();
+    Ok(vec![Op::log(text)])
+}
+"#,
+        r#"
+fn decode(flag: bool) -> Result<String, String> {
+    if flag { return Ok("yes".to_owned()); }
+    return (Err("no".to_owned()));
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let text = decode(false).ok().unwrap_or_default();
+    Ok(vec![Op::log(text)])
+}
+"#,
+    ];
+    for form in paren_forms {
+        let output = compile_strict(form).expect("paren return Err compiles");
+        let parsed = crate::luau_ast::parse_script(&output, "generated.luau");
+        assert!(!parsed.opaque, "generated script did not parse:\n{output}");
+        assert!(output.contains("return nil, "), "{output}");
+    }
+}
+
+#[test]
 fn self_associated_call_uses_the_impl_class() {
     let handler = r#"
 struct Coarse;
