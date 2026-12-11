@@ -167,6 +167,9 @@ impl Signatures {
         let mut result = Self::default();
         for file in files {
             for item in &file.items {
+                if super::item_cfg_test_disabled(item) {
+                    continue;
+                }
                 match item {
                     Item::Fn(item) => {
                         result
@@ -286,6 +289,9 @@ impl Traits {
         let mut result = Self::default();
         for file in files {
             for item in &file.items {
+                if super::item_cfg_test_disabled(item) {
+                    continue;
+                }
                 if let Item::Trait(item) = item {
                     let name = item.ident.to_string();
                     result.defined.insert(name.clone());
@@ -476,6 +482,9 @@ pub(super) fn methods(files: &[File]) -> Result<MethodTable, crate::Error> {
     let mut result = BTreeMap::new();
     for file in files {
         for item in &file.items {
+            if super::item_cfg_test_disabled(item) {
+                continue;
+            }
             let Item::Impl(item) = item else {
                 continue;
             };
@@ -484,6 +493,9 @@ pub(super) fn methods(files: &[File]) -> Result<MethodTable, crate::Error> {
             };
             for member in &item.items {
                 if let syn::ImplItem::Fn(function) = member {
+                    if super::cfg_test_disabled(&function.attrs) {
+                        continue;
+                    }
                     let key = (class.clone(), function.sig.ident.to_string());
                     if result.contains_key(&key) {
                         return Err(crate::Error::at(

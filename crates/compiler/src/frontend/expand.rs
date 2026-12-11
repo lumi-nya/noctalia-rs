@@ -204,6 +204,10 @@ fn collect(
     let mut kept = Vec::with_capacity(items.len());
     let mut direct = Vec::new();
     for item in std::mem::take(items) {
+        if super::item_cfg_test_disabled(&item) {
+            kept.push(item);
+            continue;
+        }
         match item {
             Item::Macro(item) if item.mac.path.is_ident("macro_rules") => {
                 let (name, def) = parse_def(&item)?;
@@ -1120,6 +1124,11 @@ impl Expander<'_> {
 }
 
 impl VisitMut for Expander<'_> {
+    fn visit_item_mut(&mut self, node: &mut syn::Item) {
+        if !super::item_cfg_test_disabled(node) {
+            visit_mut::visit_item_mut(self, node);
+        }
+    }
     fn visit_item_mod_mut(&mut self, node: &mut syn::ItemMod) {
         self.module_stack.push(node.ident.to_string());
         visit_mut::visit_item_mod_mut(self, node);

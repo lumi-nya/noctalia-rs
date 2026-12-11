@@ -633,6 +633,27 @@ impl<'a> Emitter<'a> {
         Ok(None)
     }
 
+    /// Whether `expr` is an iterator shape whose reverse search order and
+    /// 0-based index this emitter can prove: a plain slice, byte, or char
+    /// iterator, a range, or those under `rev`, `copied`, or `cloned`.
+    /// Adaptors with callbacks, and pair iterators `pair_source` can prove, stay unsupported.
+    fn rposition_receiver_proven(&self, expr: &Expr) -> bool {
+        if self.pair_source(expr) {
+            return false;
+        }
+        match strip_reference(expr) {
+            Expr::MethodCall(call) => match call.method.to_string().as_str() {
+                "iter" | "into_iter" | "bytes" | "chars" => true,
+                "rev" | "copied" | "cloned" => {
+                    self.rposition_receiver_proven(&call.receiver)
+                }
+                _ => false,
+            },
+            Expr::Range(_) => true,
+            _ => false,
+        }
+    }
+
     /// Iterator terminal calls that fold a collection into one value.
     fn aggregate_method(
         &mut self,
@@ -649,6 +670,7 @@ impl<'a> Emitter<'a> {
                     | "for_each"
                     | "find"
                     | "position"
+                    | "rposition"
             )
         {
             return Ok(None);
@@ -742,6 +764,32 @@ impl<'a> Emitter<'a> {
                 Ty::OPT_VALUE
             };
             return Ok(Some((result, ty)));
+        }
+        if method == "rposition" {
+            if !matches!(closure, Expr::Closure(_))
+                || !self.rposition_receiver_proven(&call.receiver)
+            {
+                return Ok(None);
+            }
+            let table = self.materialize_iter(&call.receiver, false)?;
+            let result = self.temp();
+            let index = self.temp();
+            self.line(&format!("local {result} = nil"));
+            self.line(&format!("for {index} = #{table}, 1, -1 do"));
+            self.indent = self.indent.saturating_add(1);
+            let (text, _) = self.invoke_arg(
+                closure,
+                std::slice::from_ref(&format!("{table}[{index}]")),
+            )?;
+            self.line(&format!("if ({text}) then"));
+            self.indent = self.indent.saturating_add(1);
+            self.line(&format!("{result} = {index} - 1"));
+            self.line("break");
+            self.indent = self.indent.saturating_sub(1);
+            self.line("end");
+            self.indent = self.indent.saturating_sub(1);
+            self.line("end");
+            return Ok(Some((result, Ty::OPT_INT)));
         }
         if matches!(method.as_str(), "find" | "position") {
             return Ok(None);
@@ -979,6 +1027,20 @@ impl<'a> Emitter<'a> {
                     let map = ty.base == Base::Table
                         || self.json_object_receiver(&call.receiver);
                     let _ = pair;
+                    let bytes_source = ty.base == Base::Bytes
+                        || matches!(
+                            strip_reference(&call.receiver),
+                            Expr::MethodCall(inner)
+                                if matches!(
+                                    inner.method.to_string().as_str(),
+                                    "as_bytes" | "into_bytes"
+                                )
+                        );
+                    let source = if bytes_source && call.method != "values" {
+                        super::methods::string::byte_table(&source)
+                    } else {
+                        source
+                    };
                     return self.emit_table(
                         &source,
                         false,

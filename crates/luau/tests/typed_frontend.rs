@@ -374,3 +374,38 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
         .expect("dispatch strict");
     assert_eq!(rust_ops(actual), rust_ops(expected));
 }
+
+#[test]
+fn strict_rposition_runs_at_runtime() {
+    let script = compile_handler(
+        r#"
+fn is_ws(byte: u8) -> bool { byte == 32 }
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let bytes = vec![97u8, 10, 98, 10, 99];
+    let found = bytes.iter().rposition(|byte| *byte == b'\n').unwrap_or(99);
+    let missing = bytes.iter().rposition(|byte| *byte == b'z').unwrap_or(99);
+    let last_non_ws = bytes.iter().rposition(|byte| !is_ws(*byte)).unwrap_or(99);
+    let text_bytes = "a.b.".bytes().rposition(|byte| *byte == b'.').unwrap_or(99);
+    let chars = "aéxbé".chars().rposition(|c| c == 'é').unwrap_or(99);
+    let overlap = "aaaa".bytes().rposition(|byte| *byte == b'a').unwrap_or(99);
+    let slice = "a\nb\n".as_bytes().iter().rposition(|byte| *byte == b'\n').unwrap_or(99);
+    let trimmed = vec![32u8, 97, 32].iter().rposition(|byte| !is_ws(*byte)).unwrap_or(99);
+    let pattern = "aéaa".rfind("aa").unwrap_or(99);
+    let rev = vec![10u8, 98, 10, 99].iter().rev().rposition(|byte| *byte == 10).unwrap_or(99);
+    let range = (0..7).rposition(|value| value < 2).unwrap_or(99);
+    Ok(vec![Op::log(format!(
+        "{found}:{missing}:{last_non_ws}:{text_bytes}:{chars}:{overlap}:{slice}:{trimmed}:{pattern}:{rev}:{range}"
+    ))])
+}
+"#,
+        true,
+    );
+    let expected = vec![
+        Op::log("3:99:4:3:4:3:3:1:3:3:1".to_owned()),
+        Op::log("3:99:4:3:4:3:3:1:3:3:1".to_owned()),
+    ];
+    let ctx = context("typed", "render", json!({ "source": "update" }));
+    let actual = noctalia_rs_luau::dispatch_strict(&ctx, &[("typed", &script)])
+        .expect("dispatch strict");
+    assert_eq!(rust_ops(actual), rust_ops(expected));
+}
