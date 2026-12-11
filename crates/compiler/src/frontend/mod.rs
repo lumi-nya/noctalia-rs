@@ -43,6 +43,86 @@ pub struct FrontendReport {
     pub lowering: LoweringReport,
 }
 
+/// Whether a `cfg` attribute disables the item whenever `test` is off.
+/// Unknown predicates stay enabled so validation fails closed on them.
+pub(super) fn cfg_test_disabled(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        attr.path().is_ident("cfg")
+            && attr
+                .parse_args::<syn::Meta>()
+                .ok()
+                .and_then(|meta| cfg_without_test(&meta))
+                == Some(false)
+    })
+}
+
+fn cfg_without_test(meta: &syn::Meta) -> Option<bool> {
+    match meta {
+        syn::Meta::Path(path) => {
+            let name = path.get_ident()?.to_string();
+            match name.as_str() {
+                "test" | "false" => Some(false),
+                "true" => Some(true),
+                _ => None,
+            }
+        }
+        syn::Meta::List(list) => {
+            let children = list
+                .parse_args_with(
+                    syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+                )
+                .ok()?;
+            let values =
+                children.iter().map(cfg_without_test).collect::<Vec<_>>();
+            if list.path.is_ident("all") {
+                if values.contains(&Some(false)) {
+                    Some(false)
+                } else if values.iter().any(|value| value.is_none()) {
+                    None
+                } else {
+                    Some(true)
+                }
+            } else if list.path.is_ident("any") {
+                if values.contains(&Some(true)) {
+                    Some(true)
+                } else if values.iter().any(|value| value.is_none()) {
+                    None
+                } else {
+                    Some(false)
+                }
+            } else if list.path.is_ident("not") {
+                values.first().copied().flatten().map(|value| !value)
+            } else {
+                None
+            }
+        }
+        syn::Meta::NameValue(_) => None,
+    }
+}
+
+/// Whether an item is compiled only under `cfg(test)` and its all/any/not
+/// combinations that are already off with `test` off.
+pub(super) fn item_cfg_test_disabled(item: &syn::Item) -> bool {
+    cfg_test_disabled(match item {
+        syn::Item::Const(item) => &item.attrs,
+        syn::Item::Enum(item) => &item.attrs,
+        syn::Item::ExternCrate(item) => &item.attrs,
+        syn::Item::Fn(item) => &item.attrs,
+        syn::Item::ForeignMod(item) => &item.attrs,
+        syn::Item::Impl(item) => &item.attrs,
+        syn::Item::Macro(item) => &item.attrs,
+        syn::Item::Mod(item) => &item.attrs,
+        syn::Item::Static(item) => &item.attrs,
+        syn::Item::Struct(item) => &item.attrs,
+        syn::Item::Trait(item) => &item.attrs,
+        syn::Item::TraitAlias(item) => &item.attrs,
+        syn::Item::Type(item) => &item.attrs,
+        syn::Item::Union(item) => &item.attrs,
+        syn::Item::Use(item) => &item.attrs,
+        _ => &[],
+    })
+}
+
 /// Compiles with the selected frontend. `Source` is byte for byte the original
 /// `compile` path; `Hir` runs the typed passes before the same emitter.
 pub fn compile_with_frontend(
@@ -470,6 +550,47 @@ mod tests {
                 "{call}: {error:?}"
             );
         }
+    }
+    #[test]
+    fn typed_frontend_ignores_cfg_test_module_contents() {
+        let text = source(
+            "#[cfg(test)]\nmod test_context;\n#[cfg(test)]\nmod tests {\n    use crate::test_context;\n    fn helper() { let _dir = test_context::temp_dir(); }\n}\n#[cfg(test)]\nfn test_only_fn() { mystery(); }\nfn handler(_ctx: &Context) -> Result<Vec<Op>> { Ok(vec![Op::log(\"ok\")]) }",
+        );
+        let compiled = compile_typed(&text, &options("handler"))
+            .expect("cfg(test) code is skipped");
+        assert!(compiled.source.contains("ok"), "{}", compiled.source);
+    }
+
+    #[test]
+    fn typed_frontend_rejects_production_references_to_cfg_test_items() {
+        let text = source(
+            "#[cfg(test)]\nfn test_only_fn() -> &'static str { \"test\" }\nfn handler(_ctx: &Context) -> Result<Vec<Op>> { Ok(vec![Op::log(test_only_fn())]) }",
+        );
+        let error = compile_typed(&text, &options("handler"))
+            .expect_err("production code cannot call a cfg(test) helper");
+        assert!(
+            error.message.contains("unresolved name `test_only_fn`"),
+            "{error:?}"
+        );
+        let assoc = source(
+            "struct Foo;\nimpl Foo { #[cfg(test)] fn test_only() -> &'static str { \"test\" } }\nfn handler(_ctx: &Context) -> Result<Vec<Op>> { Ok(vec![Op::log(Foo::test_only())]) }",
+        );
+        let error = compile_typed(&assoc, &options("handler"))
+            .expect_err("production code cannot call a cfg(test) assoc fn");
+        assert!(
+            error.message.contains("unresolved name `Foo::test_only`"),
+            "{error:?}"
+        );
+    }
+
+    #[test]
+    fn typed_frontend_rejects_unproven_rposition_receivers() {
+        let text = source(
+            "fn handler(_ctx: &Context) -> Result<Vec<Op>> { let values = vec![1_i64, 2]; let at = values.iter().map(|value| value + 1).rposition(|value| *value == 2).unwrap_or(99); Ok(vec![Op::log(format!(\"{at}\"))]) }",
+        );
+        let error = compile_typed(&text, &options("handler"))
+            .expect_err("map adaptor rposition stays rejected");
+        assert!(error.message.contains("rposition"), "{error:?}");
     }
     #[test]
     fn typed_frontend_rejects_str_method_pointer_identity_and_unknown() {

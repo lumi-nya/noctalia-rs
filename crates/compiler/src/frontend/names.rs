@@ -221,6 +221,9 @@ impl ItemIndex {
             ..Unit::default()
         });
         for item in items {
+            if super::item_cfg_test_disabled(item) {
+                continue;
+            }
             match item {
                 Item::Fn(item) => {
                     self.units[id].functions.insert(item.sig.ident.to_string());
@@ -323,6 +326,16 @@ impl ItemIndex {
                             .insert((class.clone(), last.ident.to_string()));
                     }
                     for impl_item in &item.items {
+                        let attrs: &[syn::Attribute] = match impl_item {
+                            syn::ImplItem::Fn(method) => &method.attrs,
+                            syn::ImplItem::Const(value) => &value.attrs,
+                            syn::ImplItem::Type(value) => &value.attrs,
+                            syn::ImplItem::Macro(item) => &item.attrs,
+                            _ => &[],
+                        };
+                        if super::cfg_test_disabled(attrs) {
+                            continue;
+                        }
                         let (name, kind) = match impl_item {
                             syn::ImplItem::Fn(method) => {
                                 (method.sig.ident.to_string(), AssocKind::Fn)
@@ -349,7 +362,9 @@ impl ItemIndex {
             use syn::visit::Visit;
             let mut heads = PathHeads::default();
             for item in items {
-                heads.visit_item(item);
+                if !super::item_cfg_test_disabled(item) {
+                    heads.visit_item(item);
+                }
             }
             self.units[id].module_refs = heads.refs;
         }
@@ -1188,6 +1203,11 @@ impl Counter<'_> {
 }
 
 impl VisitMut for Counter<'_> {
+    fn visit_item_mut(&mut self, node: &mut syn::Item) {
+        if !super::item_cfg_test_disabled(node) {
+            visit_mut::visit_item_mut(self, node);
+        }
+    }
     fn visit_pat_ident_mut(&mut self, node: &mut syn::PatIdent) {
         self.count(&node.ident.to_string());
         visit_mut::visit_pat_ident_mut(self, node);
@@ -1591,6 +1611,24 @@ impl Resolver<'_> {
 }
 
 impl VisitMut for Resolver<'_> {
+    fn visit_item_mut(&mut self, node: &mut syn::Item) {
+        if !super::item_cfg_test_disabled(node) {
+            visit_mut::visit_item_mut(self, node);
+        }
+    }
+
+    fn visit_impl_item_mut(&mut self, node: &mut syn::ImplItem) {
+        let attrs: &[syn::Attribute] = match node {
+            syn::ImplItem::Const(item) => &item.attrs,
+            syn::ImplItem::Fn(item) => &item.attrs,
+            syn::ImplItem::Type(item) => &item.attrs,
+            syn::ImplItem::Macro(item) => &item.attrs,
+            _ => &[],
+        };
+        if !super::cfg_test_disabled(attrs) {
+            visit_mut::visit_impl_item_mut(self, node);
+        }
+    }
     fn visit_item_impl_mut(&mut self, node: &mut syn::ItemImpl) {
         self.self_types.push(impl_type_path(&node.self_ty));
         let saved_bounds = self.push_generic_bounds(&node.generics);

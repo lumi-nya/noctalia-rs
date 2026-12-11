@@ -165,6 +165,9 @@ impl ConstEnv {
         let mut env = Self::default();
         for file in files {
             for item in &file.items {
+                if super::item_cfg_test_disabled(item) {
+                    continue;
+                }
                 match item {
                     Item::Const(item) => {
                         let name = item.ident.to_string();
@@ -185,6 +188,9 @@ impl ConstEnv {
                         };
                         for member in &item.items {
                             if let syn::ImplItem::Const(value) = member {
+                                if super::cfg_test_disabled(&value.attrs) {
+                                    continue;
+                                }
                                 let key =
                                     (class.clone(), value.ident.to_string());
                                 if item.trait_.is_some()
@@ -732,6 +738,9 @@ impl ConstEnv {
 /// value is not proven stops the build at its own position.
 pub(super) fn validate_file(file: &File, env: &ConstEnv) -> Result<(), Error> {
     for item in &file.items {
+        if super::item_cfg_test_disabled(item) {
+            continue;
+        }
         if let Item::Const(item) = item {
             let declared = env.declared_type(&item.ty, 0);
             let value =
@@ -1107,6 +1116,11 @@ impl Folder<'_> {
 }
 
 impl VisitMut for Folder<'_> {
+    fn visit_item_mut(&mut self, node: &mut syn::Item) {
+        if !super::item_cfg_test_disabled(node) {
+            visit_mut::visit_item_mut(self, node);
+        }
+    }
     fn visit_block_mut(&mut self, node: &mut syn::Block) {
         let mut scope = BTreeSet::new();
         for statement in &node.stmts {

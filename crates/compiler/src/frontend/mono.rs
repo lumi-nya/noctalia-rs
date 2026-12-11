@@ -25,29 +25,6 @@ pub struct LoweringReport {
 }
 
 /// Lowers generics and trait calls in every file.
-/// Whether a `#[cfg(...)]` attribute disables the item in every build:
-/// `cfg(any())` is an empty disjunction and `cfg(false)` is literal false.
-fn cfg_disabled(attrs: &[syn::Attribute]) -> bool {
-    attrs.iter().any(|attr| {
-        if !attr.path().is_ident("cfg") {
-            return false;
-        }
-        match &attr.meta {
-            syn::Meta::List(list) => {
-                let tokens: String = list
-                    .tokens
-                    .to_string()
-                    .chars()
-                    .filter(|c| !c.is_whitespace())
-                    .collect();
-                tokens == "any()" || tokens == "false"
-            }
-            syn::Meta::Path(path) => path.is_ident("false"),
-            syn::Meta::NameValue(_) => false,
-        }
-    })
-}
-
 pub(super) fn lower(
     files: &mut [File],
     env: &ConstEnv,
@@ -59,13 +36,13 @@ pub(super) fn lower(
         let mut seen_in_file: BTreeSet<String> = BTreeSet::new();
         let mut kept = Vec::with_capacity(file.items.len());
         for item in std::mem::take(&mut file.items) {
+            if super::item_cfg_test_disabled(&item) {
+                continue;
+            }
             let Item::Fn(function) = &item else {
                 kept.push(item);
                 continue;
             };
-            if cfg_disabled(&function.attrs) {
-                continue;
-            }
             let name = function.sig.ident.to_string();
             if !seen_in_file.insert(name) {
                 duplicate_error.get_or_insert(Error::at(
