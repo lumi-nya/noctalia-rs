@@ -1894,6 +1894,11 @@ impl<'a> Emitter<'a> {
         {
             return Ok(value);
         }
+        if let Some(value) =
+            self.plain_slice_get_method(call, &method, &args)?
+        {
+            return Ok(value);
+        }
         let (mut receiver, ty) = self.expr(&call.receiver)?;
         if named_class.is_none() && class.is_some() {
             let slot = self.temp();

@@ -730,11 +730,89 @@ impl ConstEnv {
                 depth + 1,
             ),
             Expr::Macro(mac) => eval_concat(mac, expr.span()),
+            Expr::MethodCall(call)
+                if call.method == "div_ceil"
+                    && call.args.len() == 1
+                    && call.turbofish.is_none() =>
+            {
+                self.eval_div_ceil(call, substitutions, expected, depth)
+            }
             _ => Err(Error::at(
                 expr.span(),
                 "expression is not a proven constant",
             )),
         }
+    }
+
+    fn eval_div_ceil(
+        &self,
+        call: &syn::ExprMethodCall,
+        substitutions: &BTreeMap<String, ConstValue>,
+        expected: Option<DeclaredType>,
+        depth: usize,
+    ) -> Result<ConstValue, Error> {
+        let receiver = self.eval_inner(
+            &call.receiver,
+            substitutions,
+            expected,
+            depth + 1,
+        )?;
+        let (a, ty, receiver_explicit) = receiver.int().ok_or_else(|| {
+            Error::at(
+                call.receiver.span(),
+                "`div_ceil` needs an integer receiver",
+            )
+        })?;
+        let argument = self.eval_inner(
+            &call.args[0],
+            substitutions,
+            Some(DeclaredType::Int(ty)),
+            depth + 1,
+        )?;
+        let (b, other, argument_explicit) =
+            argument.int().ok_or_else(|| {
+                Error::at(
+                    call.args[0].span(),
+                    "`div_ceil` argument must be an integer",
+                )
+            })?;
+        let (a, b, ty) = if ty == other {
+            (a, b, ty)
+        } else if !receiver_explicit && ty == IntType::I32 {
+            let a = checked(a, other, true, call.receiver.span())?.int_value();
+            (a, b, other)
+        } else if !argument_explicit && other == IntType::I32 {
+            (
+                a,
+                checked(b, ty, true, call.args[0].span())?.int_value(),
+                ty,
+            )
+        } else {
+            return Err(Error::at(
+                call.span(),
+                "const div_ceil operands have different integer types",
+            ));
+        };
+        if b == 0 {
+            return Err(Error::at(
+                call.span(),
+                "const div_ceil division by zero",
+            ));
+        }
+        let quotient = a.checked_div(b).ok_or_else(|| {
+            Error::at(call.span(), "const arithmetic overflow")
+        })?;
+        let remainder = a.checked_rem(b).ok_or_else(|| {
+            Error::at(call.span(), "const arithmetic overflow")
+        })?;
+        let value = if remainder != 0 && (remainder > 0) == (b > 0) {
+            quotient.checked_add(1).ok_or_else(|| {
+                Error::at(call.span(), "const arithmetic overflow")
+            })?
+        } else {
+            quotient
+        };
+        checked(value, ty, receiver_explicit || argument_explicit, call)
     }
 
     fn eval_binary(
@@ -1610,5 +1688,76 @@ mod tests {
         let env = ConstEnv::new(std::slice::from_ref(&file)).expect("env");
         let error = validate_file(&file, &env).expect_err("element width");
         assert!(error.message.contains("overflows u8"), "{error:?}");
+    }
+    #[test]
+    fn div_ceil_consts_match_rust_rounding() {
+        let source = "const SETTLE_CAP_MS: u64 = 250; const POLL_MS: u64 = 125; const SETTLE_CAP_POLLS: u64 = SETTLE_CAP_MS.div_ceil(POLL_MS); const EXACT: u64 = 500.div_ceil(POLL_MS); const ROUNDED: u64 = 251.div_ceil(POLL_MS); const LITERAL: u8 = 7u8.div_ceil(3u8);";
+        assert_eq!(
+            evaluate(source, "SETTLE_CAP_POLLS").expect("settle cap polls"),
+            ConstValue::Int(2, IntType::U64, true)
+        );
+        assert_eq!(
+            evaluate(source, "EXACT").expect("exact division"),
+            ConstValue::Int(4, IntType::U64, true)
+        );
+        assert_eq!(
+            evaluate(source, "ROUNDED").expect("rounded up"),
+            ConstValue::Int(3, IntType::U64, true)
+        );
+        assert_eq!(
+            evaluate(source, "LITERAL").expect("suffixed literals"),
+            ConstValue::Int(3, IntType::U8, true)
+        );
+        let signed = "const A: i8 = (-5i8).div_ceil(2i8); const B: i8 = 5i8.div_ceil(-2i8); const C: i8 = (-5i8).div_ceil(-2i8); const D: i8 = (-4i8).div_ceil(2i8); const E: u64 = (250 + 1).div_ceil(125);";
+        assert_eq!(
+            evaluate(signed, "A").expect("negative over positive"),
+            ConstValue::Int(-2, IntType::I8, true)
+        );
+        assert_eq!(
+            evaluate(signed, "B").expect("positive over negative"),
+            ConstValue::Int(-2, IntType::I8, true)
+        );
+        assert_eq!(
+            evaluate(signed, "C").expect("negative over negative"),
+            ConstValue::Int(3, IntType::I8, true)
+        );
+        assert_eq!(
+            evaluate(signed, "D").expect("exact negative"),
+            ConstValue::Int(-2, IntType::I8, true)
+        );
+        assert_eq!(
+            evaluate(signed, "E").expect("compound receiver"),
+            ConstValue::Int(3, IntType::U64, true)
+        );
+        let file =
+            syn::parse_file("const N: u64 = 250.div_ceil(0);").expect("parse");
+        let env = ConstEnv::new(std::slice::from_ref(&file)).expect("env");
+        let error = validate_file(&file, &env).expect_err("zero divisor");
+        assert!(error.message.contains("div_ceil"), "{error:?}");
+        assert!(error.message.contains("by zero"), "{error:?}");
+        assert!(error.line > 0, "{error:?}");
+        for source in [
+            "const N: u64 = 1.5f64.div_ceil(2);",
+            "const N: i8 = (-128i8).div_ceil(-1i8);",
+        ] {
+            let file = syn::parse_file(source).expect("parse");
+            let env = ConstEnv::new(std::slice::from_ref(&file)).expect("env");
+            assert!(
+                validate_file(&file, &env).is_err(),
+                "div_ceil must fail closed: {source}"
+            );
+        }
+        let error = evaluate("const N: u64 = 1;", "UNKNOWN.div_ceil(2)")
+            .expect_err("unknown receiver");
+        assert!(error.line > 0, "{error:?}");
+        let mismatch = evaluate(
+            "const A: u64 = 250; const B: i8 = 2; const N: u64 = A.div_ceil(B);",
+            "N",
+        )
+        .expect_err("mismatched operand types");
+        assert!(
+            mismatch.message.contains("different integer types"),
+            "{mismatch:?}"
+        );
     }
 }
