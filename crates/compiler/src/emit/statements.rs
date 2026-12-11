@@ -548,6 +548,11 @@ impl<'a> Emitter<'a> {
         {
             ty.base = json_base_for_type(hint)?;
         }
+        let text = if text.is_empty() {
+            "nil".to_owned()
+        } else {
+            text
+        };
         self.line(&format!("local {lua} = {text}"));
         if self.is_chars(&text) {
             self.mark_chars(&lua);
