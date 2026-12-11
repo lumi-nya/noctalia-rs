@@ -37,6 +37,18 @@ impl Ty {
                     return Self::Unknown;
                 };
                 let name = segment.ident.to_string();
+                if matches!(
+                    name.as_str(),
+                    "MutexGuard" | "RwLockReadGuard" | "RwLockWriteGuard"
+                ) && let syn::PathArguments::AngleBracketed(arguments) =
+                    &segment.arguments
+                    && let Some(syn::GenericArgument::Type(inner)) =
+                        arguments.args.iter().find(|arg| {
+                            matches!(arg, syn::GenericArgument::Type(_))
+                        })
+                {
+                    return Self::from_type(inner);
+                }
                 match name.as_str() {
                     "bool" => Self::Bool,
                     "i8" | "i16" | "i32" | "i64" | "i128" | "isize" | "u8"
@@ -506,6 +518,103 @@ pub(super) fn methods(files: &[File]) -> Result<MethodTable, crate::Error> {
     Ok(result)
 }
 
+/// The head name and type arguments of a path type, looking through
+/// references and parentheses.
+fn type_head(ty: &Type) -> Option<(String, Vec<Type>)> {
+    match ty {
+        Type::Reference(reference) => type_head(&reference.elem),
+        Type::Paren(paren) => type_head(&paren.elem),
+        Type::Group(group) => type_head(&group.elem),
+        Type::Path(path) => {
+            let segment = path.path.segments.last()?;
+            let args = match &segment.arguments {
+                syn::PathArguments::AngleBracketed(arguments) => arguments
+                    .args
+                    .iter()
+                    .filter_map(|arg| match arg {
+                        syn::GenericArgument::Type(inner) => {
+                            Some(inner.clone())
+                        }
+                        _ => None,
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            Some((segment.ident.to_string(), args))
+        }
+        _ => None,
+    }
+}
+
+/// The declared type behind a static, a struct field, or a once lock
+/// initializer the signatures prove. Anything else stays unproven.
+fn syn_place_type(
+    expr: &Expr,
+    locals: &HashMap<String, Ty>,
+    signatures: &Signatures,
+) -> Option<Type> {
+    match expr {
+        Expr::Reference(reference) => {
+            syn_place_type(&reference.expr, locals, signatures)
+        }
+        Expr::Paren(paren) => syn_place_type(&paren.expr, locals, signatures),
+        Expr::Group(group) => syn_place_type(&group.expr, locals, signatures),
+        Expr::Unary(unary) if matches!(unary.op, syn::UnOp::Deref(_)) => {
+            syn_place_type(&unary.expr, locals, signatures)
+        }
+        Expr::Path(path) => {
+            let ident = path.path.get_ident()?;
+            if locals.contains_key(&ident.to_string()) {
+                return None;
+            }
+            signatures.statics.get(&ident.to_string()).cloned()
+        }
+        Expr::Field(field) => {
+            let syn::Member::Named(member) = &field.member else {
+                return None;
+            };
+            let class =
+                infer(&field.base, locals, signatures).base()?.to_owned();
+            signatures
+                .fields
+                .get(&class)?
+                .get(&member.to_string())
+                .cloned()
+        }
+        Expr::MethodCall(call)
+            if matches!(call.method.to_string().as_str(), "get_or_init") =>
+        {
+            let ty = syn_place_type(&call.receiver, locals, signatures)?;
+            let (head, args) = type_head(&ty)?;
+            if matches!(head.as_str(), "OnceLock" | "LazyLock") {
+                args.into_iter().next()
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The type a lock guard dereferences to, proven from the lock place type.
+/// A guard is represented as a reference to the wrapped type, matching how
+/// references already infer.
+fn lock_inner_ty(
+    place: &Expr,
+    locals: &HashMap<String, Ty>,
+    signatures: &Signatures,
+) -> Option<Ty> {
+    fn inner_of(ty: &Type) -> Option<Ty> {
+        let (head, args) = type_head(ty)?;
+        match head.as_str() {
+            "Mutex" | "RwLock" => args.first().map(|arg| Ty::from_type(arg)),
+            "OnceLock" | "LazyLock" => args.first().and_then(inner_of),
+            _ => None,
+        }
+    }
+    let ty = syn_place_type(place, locals, signatures)?;
+    inner_of(&ty)
+}
 /// Infers the type of an expression from locals and known signatures.
 pub(super) fn infer(
     expr: &Expr,
@@ -576,6 +685,38 @@ pub(super) fn infer(
                 "clone" | "to_owned" | "unwrap_or_default" | "unwrap_or"
                 | "get" => receiver,
                 "push" | "insert" | "remove" | "clear" => Ty::Void,
+                "lock" | "read" | "write" => {
+                    lock_inner_ty(&call.receiver, locals, signatures)
+                        .map(|inner| Ty::Ref(Box::new(inner)))
+                        .unwrap_or(Ty::Unknown)
+                }
+                "unwrap" | "expect" => {
+                    match infer(&call.receiver, locals, signatures) {
+                        Ty::Ref(inner) => Ty::Ref(inner),
+                        _ => Ty::Unknown,
+                    }
+                }
+                "as_ref" | "as_deref" => {
+                    match syn_place_type(&call.receiver, locals, signatures) {
+                        Some(ty) => match type_head(&ty) {
+                            Some((head, args))
+                                if matches!(
+                                    head.as_str(),
+                                    "Option" | "Result"
+                                ) =>
+                            {
+                                match args.first() {
+                                    Some(inner) => {
+                                        Ty::Ref(Box::new(Ty::from_type(inner)))
+                                    }
+                                    None => Ty::Unknown,
+                                }
+                            }
+                            _ => Ty::Ref(Box::new(Ty::from_type(&ty))),
+                        },
+                        None => Ty::Unknown,
+                    }
+                }
                 _ => Ty::Unknown,
             }
         }
@@ -799,5 +940,40 @@ mod tests {
             _ => None,
         };
         assert_eq!(argument, Some(Ty::Named("u8".to_owned())));
+    }
+
+    #[test]
+    fn infers_fields_through_lock_guards() {
+        let file = syn::parse_file(
+            "use std::sync::{Mutex, MutexGuard}; struct S { name: String } static LOCK: Mutex<S> = Mutex::new(S { name: String::new() }); fn main(guard: MutexGuard<S>) { let a = guard.name.clone(); let b = LOCK.lock().unwrap().name.clone(); }",
+        )
+        .expect("parse");
+        let signatures = Signatures::new(std::slice::from_ref(&file));
+        let Some(function) = file.items.iter().find_map(|item| match item {
+            Item::Fn(item) if item.sig.ident == "main" => Some(item),
+            _ => None,
+        }) else {
+            panic!("no main");
+        };
+        let scope = locals(&function.sig, &function.block, &signatures);
+        assert_eq!(scope.get("a"), Some(&Ty::Str), "{scope:?}");
+        assert_eq!(scope.get("b"), Some(&Ty::Str), "{scope:?}");
+    }
+
+    #[test]
+    fn unknown_field_through_lock_stays_unknown() {
+        let file = syn::parse_file(
+            "use std::sync::Mutex; struct S { name: String } static LOCK: Mutex<S> = Mutex::new(S { name: String::new() }); fn main() { let b = LOCK.lock().unwrap().nope.clone(); }",
+        )
+        .expect("parse");
+        let signatures = Signatures::new(std::slice::from_ref(&file));
+        let Some(function) = file.items.iter().find_map(|item| match item {
+            Item::Fn(item) if item.sig.ident == "main" => Some(item),
+            _ => None,
+        }) else {
+            panic!("no main");
+        };
+        let scope = locals(&function.sig, &function.block, &signatures);
+        assert_eq!(scope.get("b"), Some(&Ty::Unknown), "{scope:?}");
     }
 }

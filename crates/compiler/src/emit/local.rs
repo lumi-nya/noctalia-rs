@@ -630,6 +630,9 @@ impl<'a> Emitter<'a> {
             if kind != StaticKind::Value {
                 self.containers.insert(param.clone(), kind);
             }
+            if let Some(class) = self.declared_class(ty) {
+                self.classes.insert(param.clone(), class);
+            }
             if let Some(width) = shape_from_type(ty) {
                 super::methods::add_param_width(&param, width);
             }

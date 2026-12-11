@@ -117,6 +117,7 @@ impl<'a> Emitter<'a> {
         call: &ExprCall,
     ) -> Result<Vec<Binding>, Error> {
         let params = typed_args(&helper.function);
+        self.binding_classes.clear();
         if params.len() != call.args.len() {
             return Err(Error::at(
                 call.span(),
@@ -129,10 +130,13 @@ impl<'a> Emitter<'a> {
             ));
         }
         let mut bindings = Vec::new();
+        let mut classes = Vec::new();
         for (index, ((pattern, ty), argument)) in
             params.iter().zip(call.args.iter()).enumerate()
         {
             let mut binding = self.binding(pattern, ty, argument)?;
+            let pending = self.pending_class.take();
+            classes.push(self.declared_class(ty).or(pending));
             // Arguments lower in source order, but their texts evaluate
             // later at the parameter locals. Snapshot each earlier
             // argument before a later one can emit statements or mutate
@@ -162,6 +166,7 @@ impl<'a> Emitter<'a> {
             }
             bindings.push(binding);
         }
+        self.binding_classes = classes;
         Ok(bindings)
     }
 
@@ -335,6 +340,7 @@ impl<'a> Emitter<'a> {
         span: proc_macro2::Span,
         bindings: Vec<Binding>,
     ) -> Result<Inlined, Error> {
+        let binding_classes = std::mem::take(&mut self.binding_classes);
         if self.strict()
             && let Some(value) =
                 self.local_call(&helper, mode, span, bindings.clone())?
@@ -372,6 +378,7 @@ impl<'a> Emitter<'a> {
         }
         let check = self.check_inline(&helper, mode, returns, &span)?;
         let saved = self.clone();
+        self.binding_classes = binding_classes;
         match self.inline(&helper, bindings.clone(), mode, returns, check) {
             Ok((text, _)) => {
                 let ty =
@@ -656,6 +663,7 @@ impl<'a> Emitter<'a> {
             .is_some_and(|key| key.ends_with(WRITE_BACK_MARKER));
         let iife = check.needs_iife || nested_with_writebacks;
         let saved_class = self.self_class.clone();
+        let saved_classes = self.classes.clone();
         let temp = (mode == Inline::Value || (mode == Inline::Tail && iife))
             .then(|| self.temp());
         if let Some(name) = &temp {
@@ -728,7 +736,18 @@ impl<'a> Emitter<'a> {
         let mut write_backs = Vec::new();
         let mut string_params = Vec::new();
         let mut renames = Vec::new();
-        for binding in bindings {
+        let binding_classes = std::mem::take(&mut self.binding_classes);
+        let param_classes: Vec<Option<String>> = if helper.class.is_none()
+            && bindings.len() == typed_args(&helper.function).len()
+        {
+            typed_args(&helper.function)
+                .iter()
+                .map(|(_, ty)| self.declared_class(ty))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        for (index, binding) in bindings.into_iter().enumerate() {
             match binding {
                 Binding::Context(name) => {
                     self.push(&name, Ty::CONTEXT);
@@ -751,7 +770,16 @@ impl<'a> Emitter<'a> {
                     if container != StaticKind::Value {
                         self.containers.insert(name.clone(), container);
                     }
-                    if let Some(class) = self.pending_class.take() {
+                    let pending = self.pending_class.take();
+                    let class = if name == "self" {
+                        helper.class.clone()
+                    } else {
+                        None
+                    }
+                    .or_else(|| binding_classes.get(index).cloned().flatten())
+                    .or_else(|| param_classes.get(index).cloned().flatten())
+                    .or(pending);
+                    if let Some(class) = class {
                         self.classes.insert(name.clone(), class);
                     }
                     if let Some(shapes) = self
@@ -790,6 +818,13 @@ impl<'a> Emitter<'a> {
                         name.clone()
                     };
                     let lua_name = self.bind_name(&local_name);
+                    if let Some(class) =
+                        binding_classes.get(index).cloned().flatten().or_else(
+                            || param_classes.get(index).cloned().flatten(),
+                        )
+                    {
+                        self.classes.insert(name.clone(), class);
+                    }
                     self.line(&format!("local {lua_name} = {text}"));
                     if scalar && ty.base == Base::Str {
                         string_params.push((
@@ -1027,6 +1062,7 @@ impl<'a> Emitter<'a> {
                 .collect();
             self.out = kept;
         }
+        self.classes = saved_classes;
         let foreign = helper.module != self.home;
         result.map_err(|error| {
             if foreign {

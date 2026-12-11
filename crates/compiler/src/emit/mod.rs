@@ -108,6 +108,7 @@ impl<'a> Emitter<'a> {
             classes: HashMap::new(),
             self_class: None,
             pending_class: None,
+            binding_classes: Vec::new(),
             pending_null_fields: None,
             null_fields: HashMap::new(),
             tuple_types: HashMap::new(),
@@ -1040,6 +1041,9 @@ pub(crate) struct Emitter<'a> {
     statics: BTreeMap<String, StaticDef>,
     local_statics: LocalStatics,
     classes: HashMap<String, String>,
+    /// Per-binding classes collected while lowering call arguments, aligned
+    /// with the bindings of the next inlined call. Drained by `inline`.
+    binding_classes: Vec<Option<String>>,
     self_class: Option<String>,
     pending_class: Option<String>,
     pending_null_fields: Option<BTreeSet<String>>,

@@ -5,10 +5,10 @@ Run one heavy command at a time per clone. Heavy means cargo, rustc, cargo-tarpa
 Wrap every heavy command in flock on the lock path below. flock blocks until the lock is free, holds it for the whole command, and creates the lock file if it is missing.
 
 ```sh
-flock "$(git rev-parse --path-format=absolute --git-common-dir)/global_flock" -c 'cargo test'
+flock "$(git rev-parse --path-format=absolute --git-common-dir)/global_flock" -c 'CARGO_BUILD_JOBS=2 cargo test'
 ```
 
-Flock heavy work only. Do not run git commands (add, commit, push, status, log), file reads, greps, or other light commands under the flock. If a commit hook runs heavy checks, lock that heavy part directly instead of flocking git itself.
+Flock heavy work only. Do not run git commands (add, commit, push, status, log), file reads, greps, or other light commands under the flock. If a commit hook runs heavy checks, lock that heavy part directly instead of flocking git itself. Cap cargo at `CARGO_BUILD_JOBS=2` inside the flock so one build cannot take all cores and RAM. With `nix develop`, pass the cap inside the flock with `nix develop --command env CARGO_BUILD_JOBS=2 cargo ...`.
 
 All worktrees of one clone share one git common dir, so this path is the same file from every worktree and serializes them against each other. Locking the checked-in `global_flock` in a working tree would not, because each worktree has a separate copy. The checked-in `global_flock` at the repo root is an empty placeholder that names the canonical lock filename. The real lock file lives under the git common dir and flock creates it on first use.
 
