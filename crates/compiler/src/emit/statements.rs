@@ -304,7 +304,10 @@ impl<'a> Emitter<'a> {
         {
             let lua = self.bind_name(&name);
             self.line(&format!("local {lua} = {}", empty_array()));
-            self.push(&name, Ty::OPS);
+            let ty = hint
+                .filter(|hint| !is_ops_vec(hint))
+                .map_or(Ty::OPS, type_hint);
+            self.push(&name, ty);
             self.clear_place_alias(&name);
             return Ok(());
         }

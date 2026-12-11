@@ -243,6 +243,23 @@ impl<'a> Emitter<'a> {
                 };
                 return Ok((text, ty));
             }
+            if self.strict()
+                && args.len() == 1
+                && (name.ends_with("::ByteBuf::new")
+                    || name.ends_with("::ByteBuf::from"))
+            {
+                return self.byte_text_arg(arg(&args, 0, call)?);
+            }
+            if self.strict()
+                && args.len() == 1
+                && (name.ends_with("::Bytes::new")
+                    || name.ends_with("::Bytes::from"))
+            {
+                return self.byte_text_arg(arg(&args, 0, call)?);
+            }
+            if let Some(value) = self.mem_place_call(call, &name, &args)? {
+                return Ok(value);
+            }
             match name.as_str() {
                 name @ ("Some" | "Option::Some")
                     if name == "Some" || self.strict() =>
@@ -305,6 +322,87 @@ impl<'a> Emitter<'a> {
                     if args.len() == 1 =>
                 {
                     return self.utf8_text(arg(&args, 0, call)?, call, true);
+                }
+                kind if matches!(
+                    kind.rsplit("::").nth(1),
+                    Some(
+                        "AtomicBool"
+                            | "AtomicI8"
+                            | "AtomicI16"
+                            | "AtomicI32"
+                            | "AtomicI64"
+                            | "AtomicIsize"
+                            | "AtomicU8"
+                            | "AtomicU16"
+                            | "AtomicU32"
+                            | "AtomicU64"
+                            | "AtomicUsize"
+                    )
+                ) && kind.ends_with("::new")
+                    && args.len() == 1 =>
+                {
+                    return self.expr(arg(&args, 0, call)?);
+                }
+                kind if kind.rsplit("::").nth(1) == Some("char")
+                    && kind.ends_with("::from_u32")
+                    && args.len() == 1 =>
+                {
+                    let (text, _) = self.expr(arg(&args, 0, call)?)?;
+                    return Ok((
+                        format!(
+                            "(function(__cp) if __cp == nil or __cp ~= math.floor(__cp) or __cp < 0 or __cp > 1114111 or (__cp >= 55296 and __cp <= 57343) then return nil end return utf8.char(__cp) end)({text})"
+                        ),
+                        Ty::opt(Base::Str),
+                    ));
+                }
+                kind if kind.rsplit("::").nth(1) == Some("char")
+                    && kind.ends_with("::from_digit")
+                    && args.len() == 2 =>
+                {
+                    let (digit, _) = self.expr(arg(&args, 0, call)?)?;
+                    let (radix, _) = self.expr(arg(&args, 1, call)?)?;
+                    return Ok((
+                        format!(
+                            "(function(__digit, __radix) if __digit == nil or __radix == nil or __digit ~= math.floor(__digit) or __radix ~= math.floor(__radix) or __radix < 2 or __radix > 36 or __digit < 0 or __digit >= __radix then return nil end if __digit < 10 then return string.char(48 + __digit) end return string.char(87 + __digit) end)({digit}, {radix})"
+                        ),
+                        Ty::opt(Base::Str),
+                    ));
+                }
+                kind if kind.rsplit("::").nth(1) == Some("String")
+                    && kind.ends_with("::from_utf8")
+                    && args.len() == 1 =>
+                {
+                    let text = self.byte_string(arg(&args, 0, call)?)?.0;
+                    self.uses_utf8_check = true;
+                    return Ok((
+                        format!("__check_utf8({text})"),
+                        Ty::result(Base::Str),
+                    ));
+                }
+                "Err" => {
+                    let (text, _) = self.expr(arg(&args, 0, call)?)?;
+                    if self.helper_pair
+                        || self.value_helper
+                        || self.helper_result
+                    {
+                        return Ok((
+                            format!("(function() return nil, {text} end)()"),
+                            Ty::result(Base::Value),
+                        ));
+                    }
+                    return Ok((
+                        format!("(function() error({text}) end)()"),
+                        Ty::result(Base::Value),
+                    ));
+                }
+                kind if (kind == "std::process::id"
+                    || kind == "process::id")
+                    && !self.resolves_crate_function(call) =>
+                {
+                    return Err(Error::at(
+                        call.span(),
+                        "`std::process::id` has no API 57 member; the host does not expose a process id",
+                    ));
                 }
                 _ => {}
             }
@@ -528,6 +626,9 @@ impl<'a> Emitter<'a> {
                     "a crate type imported as `Props` cannot be called as Props::new; use its own name",
                 ));
             }
+            if let Some(value) = self.self_associated_call(call, &args)? {
+                return Ok(value);
+            }
             if let Some(value) = self.associated_call(call, &args)? {
                 return Ok(value);
             }
@@ -736,6 +837,25 @@ impl<'a> Emitter<'a> {
             _ => false,
         }
     }
+    /// A byte constructor argument through `as_bytes()` / `to_vec()`
+    /// layers, which are identity on the Luau string.
+    fn byte_text_arg(&mut self, expr: &Expr) -> Result<(String, Ty), Error> {
+        let mut inner = expr;
+        loop {
+            match strip_reference(inner) {
+                Expr::MethodCall(method)
+                    if matches!(
+                        method.method.to_string().as_str(),
+                        "as_bytes" | "into_bytes" | "to_vec"
+                    ) =>
+                {
+                    inner = &method.receiver;
+                }
+                _ => break,
+            }
+        }
+        self.byte_string(inner)
+    }
 
     /// instead of producing an invalid Luau string.
     pub(super) fn byte_string(
@@ -854,6 +974,118 @@ impl<'a> Emitter<'a> {
         self.program
             .resolve_method(&self.module, class, method)
             .is_some()
+    }
+    /// `std::mem::take`, `replace`, and `swap` on a place. The old value
+    /// is staged in a temp, then the place is written through
+    /// `assign_target`, so field and index places keep working.
+    fn mem_place_call(
+        &mut self,
+        call: &ExprCall,
+        name: &str,
+        args: &[&Expr],
+    ) -> Result<OptionalValue, Error> {
+        let mut parts = name.rsplit("::");
+        let method = parts.next().unwrap_or_default();
+        if parts.next() != Some("mem") {
+            return Ok(None);
+        }
+        match method {
+            "take" => {
+                let place = strip_reference(arg(args, 0, call)?);
+                let (text, ty) = self.expr(place)?;
+                let default = Self::mem_default(ty, call.span())?;
+                let taken = self.temp();
+                self.line(&format!("local {taken} = {text}"));
+                self.write_mem_place(place, &default)?;
+                Ok(Some((taken, ty)))
+            }
+            "replace" => {
+                let place = strip_reference(arg(args, 0, call)?);
+                let (new_text, _) = self.expr(arg(args, 1, call)?)?;
+                let (text, ty) = self.expr(place)?;
+                let old = self.temp();
+                self.line(&format!("local {old} = {text}"));
+                self.write_mem_place(place, &new_text)?;
+                Ok(Some((old, ty)))
+            }
+            "swap" => {
+                let first = strip_reference(arg(args, 0, call)?);
+                let second = strip_reference(arg(args, 1, call)?);
+                let (first_text, _) = self.expr(first)?;
+                let (second_text, _) = self.expr(second)?;
+                let first_temp = self.temp();
+                self.line(&format!("local {first_temp} = {first_text}"));
+                let second_temp = self.temp();
+                self.line(&format!("local {second_temp} = {second_text}"));
+                self.write_mem_place(first, &second_temp)?;
+                self.write_mem_place(second, &first_temp)?;
+                Ok(Some((String::new(), Ty::VOID)))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn write_mem_place(
+        &mut self,
+        place: &Expr,
+        value: &str,
+    ) -> Result<(), Error> {
+        let mut is_local = false;
+        let target = self.assign_target(place, &mut is_local)?;
+        self.line(&format!("{target} = {value}"));
+        self.clear_present_target(place);
+        if let Some(root) = place_root(place) {
+            self.invalidate_literal_json_props(&root);
+        }
+        Ok(())
+    }
+
+    fn mem_default(ty: Ty, span: proc_macro2::Span) -> Result<String, Error> {
+        if ty.optional {
+            return Ok("nil".to_owned());
+        }
+        ty.default_literal().map(str::to_owned).ok_or_else(|| {
+            Error::at(
+                span,
+                "`std::mem::take` needs a place whose default value is known in Luau; this type has none",
+            )
+        })
+    }
+
+    /// `Self::method(...)` inside an impl, rewritten with the impl class
+    /// `associated_call` resolves methods by.
+    fn self_associated_call(
+        &mut self,
+        call: &ExprCall,
+        args: &[&Expr],
+    ) -> Result<OptionalValue, Error> {
+        let Expr::Path(path) = &*call.func else {
+            return Ok(None);
+        };
+        let Some(segments) = path_segments(&path.path) else {
+            return Ok(None);
+        };
+        if segments.len() != 2 || segments[0] != "Self" {
+            return Ok(None);
+        }
+        let Some(class) = self.self_class.clone() else {
+            return Ok(None);
+        };
+        let method = &segments[1];
+        let path: syn::Path = syn::parse_str(&format!("{class}::{method}"))
+            .map_err(|error| {
+                Error::at(
+                    call.span(),
+                    format!("invalid associated path: {error}"),
+                )
+            })?;
+        let mut synthetic = call.clone();
+        *synthetic.func = Expr::Path(syn::ExprPath {
+            attrs: Vec::new(),
+            qself: None,
+            path,
+        });
+        self.associated_call(&synthetic, args)
     }
     /// Whether an expression builds a struct value anywhere inside it. A
     /// struct literal has no provable field order in a Luau table, so the

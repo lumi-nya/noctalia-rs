@@ -941,6 +941,33 @@ impl<'a> Emitter<'a> {
                 let path = self.expr(arg(&args, 0, call)?)?.0;
                 self.line(&format!("noctalia.openPath({path})"));
             }
+            "reveal_path" => {
+                let path = self.expr(arg(&args, 0, call)?)?.0;
+                self.line(&format!("noctalia.revealPath({path})"));
+            }
+            "osd" => {
+                let icon = self.expr(arg(&args, 0, call)?)?.0;
+                let value = self.expr(arg(&args, 1, call)?)?.0;
+                let extra = self.option_value(arg(&args, 2, call)?)?;
+                self.line(&format!(
+                    "noctalia.osd.show({icon}, {value}, {extra})"
+                ));
+            }
+            "set_wallpaper" => {
+                let path = self.expr(arg(&args, 0, call)?)?.0;
+                self.line(&format!("noctalia.setWallpaper({path})"));
+            }
+            "set_wallpaper_on" => {
+                let connector = self.expr(arg(&args, 0, call)?)?.0;
+                let path = self.expr(arg(&args, 1, call)?)?.0;
+                self.line(&format!(
+                    "noctalia.setWallpaper({connector}, {path})"
+                ));
+            }
+            "run_in_terminal" => {
+                let command = self.expr(arg(&args, 0, call)?)?.0;
+                self.line(&format!("noctalia.runInTerminal({command})"));
+            }
             "query" => {
                 if self.strict() {
                     self.op_query(call)?;
@@ -1039,6 +1066,11 @@ pub(super) fn op_constructor(name: &str) -> Option<String> {
         "run_callback_with_timeout",
         "run_stream_callback",
         "http_callback",
+        "osd",
+        "set_wallpaper",
+        "set_wallpaper_on",
+        "reveal_path",
+        "run_in_terminal",
     ];
     supported.contains(&variant).then(|| variant.to_owned())
 }

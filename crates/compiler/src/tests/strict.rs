@@ -3088,19 +3088,16 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn strict_string_from_utf8_stays_rejected() {
+fn strict_string_from_utf8_lowers() {
     let handler = r#"
 fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     let text = String::from_utf8(vec![104u8]).unwrap_or_default();
     Ok(vec![Op::log(text)])
 }
 "#;
-    let error =
-        compile_strict_assets(handler, &[]).expect_err("string from_utf8");
-    assert!(
-        error.contains("from_utf8") && error.contains("widget.rs:"),
-        "{error}"
-    );
+    let output = compile_strict_assets(handler, &[])
+        .expect("string from_utf8 lowers through the utf8 check");
+    assert!(output.contains("__check_utf8("), "{output}");
 }
 
 #[test]
