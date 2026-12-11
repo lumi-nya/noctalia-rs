@@ -39,16 +39,16 @@
       "updatedAt": "2026-12-10T19:29:22.192Z"
     },
     "luau_vm_cache_reuse": {
-      "sha": "e195d750c4f117a11e0c8d7abf47a2225d81bf7d",
+      "sha": "0c33b0d540c4b0b82030a2e2b248107f86713be3",
       "method": 1,
-      "medianMs": 0.0015545,
-      "worstMedianMs": 0.001575,
-      "p95Ms": 0.001618,
-      "worstP95Ms": 0.001641,
-      "p99Ms": 0.001656,
-      "worstP99Ms": 0.001666,
+      "medianMs": 0.001372,
+      "worstMedianMs": 0.0013875,
+      "p95Ms": 0.001402,
+      "worstP95Ms": 0.001442,
+      "p99Ms": 0.0014219999999999999,
+      "worstP99Ms": 0.0015129999999999998,
       "budgetMs": 1,
-      "updatedAt": "2026-12-10T10:33:26.118Z"
+      "updatedAt": "2026-12-11T03:08:51.265Z"
     },
     "luau_runtime_dispatch": {
       "sha": "fce37cedb97516cb644e2c7bdf9ddd4be6c3d54e",
@@ -351,16 +351,16 @@
       "updatedAt": "2026-12-10T10:07:12.696Z"
     },
     "plugin_als_brightness_rust": {
-      "sha": "b3ce30f0572f9756ed9f8ebc7dd91d0e08dfe84f",
+      "sha": "0c33b0d540c4b0b82030a2e2b248107f86713be3",
       "method": 1,
-      "medianMs": 0.028840499999999998,
-      "worstMedianMs": 0.029087,
-      "p95Ms": 0.029776,
-      "worstP95Ms": 0.033621000000000005,
-      "p99Ms": 0.038530999999999996,
-      "worstP99Ms": 0.038853,
+      "medianMs": 0.031025999999999995,
+      "worstMedianMs": 0.031320999999999995,
+      "p95Ms": 0.031887,
+      "worstP95Ms": 0.032067,
+      "p99Ms": 0.038707,
+      "worstP99Ms": 0.039628000000000003,
       "budgetMs": 0.5,
-      "updatedAt": "2026-12-10T19:29:22.192Z"
+      "updatedAt": "2026-12-11T03:08:51.265Z"
     },
     "plugin_mihomo_control_luau": {
       "sha": "4dd806a0e77246874b57f9c4a7bddb3230779e94",
