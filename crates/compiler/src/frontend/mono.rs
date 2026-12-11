@@ -1768,6 +1768,8 @@ impl Dispatch<'_> {
                         "get" => {
                             types.get(usize::from(types.len() >= 2)).cloned()
                         }
+                        "iter" if types.len() == 1 => types.into_iter().next(),
+                        "iter" => None,
                         _ => types.into_iter().next(),
                     }
                 }
@@ -2564,5 +2566,13 @@ mod tests {
             "fn state() -> i32 { 1 } fn state() -> i32 { 2 } fn main() { let _ = state(); }",
         );
         assert!(error.message.contains("more than once"), "{error:?}");
+    }
+    #[test]
+    fn a_map_iter_element_map_fails_closed() {
+        let error = lowered_err(
+            "struct NoClone { label: String } fn main() { let entries: HashMap<String, NoClone> = HashMap::new(); let _ = entries.iter().map(Clone::clone).count(); }",
+        );
+        assert!(error.message.contains("Clone::clone"), "{error:?}");
+        assert!(error.line > 0, "{error:?}");
     }
 }
