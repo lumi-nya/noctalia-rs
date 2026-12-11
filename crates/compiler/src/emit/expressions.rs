@@ -1676,6 +1676,214 @@ impl<'a> Emitter<'a> {
         }
     }
 
+    /// The struct class a declared type proves for field access. Lock
+    /// guards and deref wrappers (`Box`, `Rc`, `Arc`) pass through to the
+    /// wrapped struct in their first type argument. Lock values, options,
+    /// results, containers, and undeclared names prove nothing and return
+    /// `None`, so callers keep the unknown field type and fail closed.
+    pub(super) fn declared_class(&self, ty: &Type) -> Option<String> {
+        let (head, args) = type_head(ty)?;
+        let first = args.first();
+        match head.as_str() {
+            "MutexGuard" | "RwLockReadGuard" | "RwLockWriteGuard" | "Box"
+            | "Rc" | "Arc" => first.and_then(|arg| self.declared_class(arg)),
+            "Mutex" | "RwLock" | "OnceLock" | "LazyLock" | "Option"
+            | "Result" | "Vec" | "VecDeque" | "HashMap" | "BTreeMap"
+            | "HashSet" | "BTreeSet" | "LinkedList" | "Cell" | "RefCell"
+            | "String" | "str" | "Path" | "PathBuf" | "OsString" | "OsStr"
+            | "Value" | "bool" | "char" | "f32" | "f64" | "i8" | "i16"
+            | "i32" | "i64" | "i128" | "isize" | "u8" | "u16" | "u32"
+            | "u64" | "u128" | "usize" => None,
+            _ => self.program.struct_def(&self.module, &head).map(|_| head),
+        }
+    }
+
+    /// The declared type behind a place expression, for statics, struct
+    /// fields, and calls whose signatures the program resolves. Anything
+    /// else returns `None` and stays unproven.
+    fn place_type(&self, expr: &Expr) -> Option<Type> {
+        match strip_reference(expr) {
+            Expr::Path(path) => {
+                let segments = path_segments(&path.path)?;
+                if segments.len() == 1 && self.lookup(&segments[0]).is_some() {
+                    return None;
+                }
+                let (_, item) =
+                    self.program.resolve_static(&self.module, &segments)?;
+                Some((*item.ty).clone())
+            }
+            Expr::Field(field) => {
+                let Member::Named(member) = &field.member else {
+                    return None;
+                };
+                let class = self.receiver_class(&field.base)?;
+                let def = self.program.struct_def(&self.module, &class)?;
+                def.fields
+                    .iter()
+                    .find(|(name, _)| name == &member.to_string())
+                    .map(|(_, ty)| ty.clone())
+            }
+            Expr::Unary(unary) if matches!(unary.op, UnOp::Deref(_)) => {
+                self.place_type(&unary.expr)
+            }
+            Expr::Call(call) => {
+                let Expr::Path(path) = &*call.func else {
+                    return None;
+                };
+                let segments = path_segments(&path.path)?;
+                let resolved = self.program.resolve(&self.module, &segments)?;
+                match &resolved.function.sig.output {
+                    syn::ReturnType::Type(_, ty) => Some((**ty).clone()),
+                    syn::ReturnType::Default => None,
+                }
+            }
+            Expr::MethodCall(call)
+                if matches!(
+                    call.method.to_string().as_str(),
+                    "get_or_init"
+                ) =>
+            {
+                let ty = self.place_type(&call.receiver)?;
+                let (head, args) = type_head(&ty)?;
+                if matches!(head.as_str(), "OnceLock" | "LazyLock") {
+                    args.into_iter().next()
+                } else {
+                    None
+                }
+            }
+            Expr::MethodCall(call)
+                if matches!(
+                    call.method.to_string().as_str(),
+                    "as_ref"
+                        | "as_deref"
+                        | "deref"
+                        | "borrow"
+                        | "borrow_mut"
+                        | "as_mut"
+                ) =>
+            {
+                let ty = self.place_type(&call.receiver)?;
+                match type_head(&ty) {
+                    Some((head, args))
+                        if matches!(head.as_str(), "Option" | "Result") =>
+                    {
+                        args.into_iter().next()
+                    }
+                    _ => Some(ty),
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// The wrapped struct type a lock place proves once a guard is taken:
+    /// `Mutex<T>` and `RwLock<T>` prove `T`, and a once or lazy slot of a
+    /// lock proves the lock's contents.
+    fn lock_inner(&self, ty: &Type) -> Option<String> {
+        let (head, args) = type_head(ty)?;
+        match head.as_str() {
+            "Mutex" | "RwLock" => {
+                args.first().and_then(|arg| self.declared_class(arg))
+            }
+            "OnceLock" | "LazyLock" => {
+                args.first().and_then(|arg| self.lock_inner(arg))
+            }
+            _ => None,
+        }
+    }
+
+    fn lock_place_class(&self, place: &Expr) -> Option<String> {
+        let ty = self.place_type(place)?;
+        self.lock_inner(&ty)
+    }
+
+    /// The struct class behind a receiver expression, following plain
+    /// locals, nested fields, derefs, and lock guard chains whose lock
+    /// place and wrapped struct type are both proven. Unproven receivers
+    /// return `None`.
+    pub(super) fn receiver_class(&self, expr: &Expr) -> Option<String> {
+        match strip_reference(expr) {
+            Expr::Path(path) => {
+                let name = path.path.get_ident()?;
+                self.classes.get(&name.to_string()).cloned()
+            }
+            Expr::Field(field) => {
+                let Member::Named(member) = &field.member else {
+                    return None;
+                };
+                let class = self.receiver_class(&field.base)?;
+                let def = self.program.struct_def(&self.module, &class)?;
+                let (_, ty) = def
+                    .fields
+                    .iter()
+                    .find(|(name, _)| name == &member.to_string())?;
+                self.declared_class(ty)
+            }
+            Expr::Unary(unary) if matches!(unary.op, UnOp::Deref(_)) => {
+                self.receiver_class(&unary.expr)
+            }
+            Expr::Struct(item) => {
+                let name = item
+                    .path
+                    .segments
+                    .last()
+                    .map(|segment| segment.ident.to_string())?;
+                self.program.struct_def(&self.module, &name).map(|_| name)
+            }
+            Expr::Call(_) => {
+                let ty = self.place_type(expr)?;
+                self.declared_class(&ty)
+            }
+            Expr::MethodCall(call) => match call.method.to_string().as_str() {
+                "lock" | "read" | "write" => {
+                    self.lock_place_class(&call.receiver)
+                }
+                "unwrap" | "expect" => {
+                    let lock_place = match strip_reference(&call.receiver) {
+                        Expr::MethodCall(inner)
+                            if matches!(
+                                inner.method.to_string().as_str(),
+                                "lock" | "read" | "write"
+                            ) =>
+                        {
+                            &inner.receiver
+                        }
+                        other => other,
+                    };
+                    if let Some(class) = self.lock_place_class(lock_place) {
+                        return Some(class);
+                    }
+                    let ty = self.place_type(&call.receiver)?;
+                    match type_head(&ty) {
+                        Some((head, args))
+                            if matches!(head.as_str(), "Result" | "Option") =>
+                        {
+                            args.first()
+                                .and_then(|arg| self.declared_class(arg))
+                        }
+                        _ => self.declared_class(&ty),
+                    }
+                }
+                "clone" | "to_owned" | "deref" | "borrow" | "borrow_mut" => {
+                    self.receiver_class(&call.receiver)
+                }
+                "as_ref" | "as_deref" | "as_mut" => {
+                    let ty = self.place_type(&call.receiver)?;
+                    match type_head(&ty) {
+                        Some((head, args))
+                            if matches!(head.as_str(), "Option" | "Result") =>
+                        {
+                            args.first()
+                                .and_then(|arg| self.declared_class(arg))
+                        }
+                        _ => self.declared_class(&ty),
+                    }
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
     pub(super) fn field(
         &mut self,
         _expr: &Expr,
@@ -1807,7 +2015,7 @@ impl<'a> Emitter<'a> {
                 _ => (format!("{base}[{}]", quote(&member)), Ty::OPT_VALUE),
             });
         }
-        let class = self.class_of_receiver(&field.base);
+        let class = self.receiver_class(&field.base);
         let declared = class
             .as_deref()
             .and_then(|class| self.program.struct_def(&self.module, class))
@@ -1827,6 +2035,8 @@ impl<'a> Emitter<'a> {
                     .map(|(_, ty)| type_hint(ty))
             })
             .unwrap_or(Ty::OPT_VALUE);
+        self.pending_class =
+            declared.as_ref().and_then(|ty| self.declared_class(ty));
         let text = if is_identifier(&member) && !is_luau_keyword(&member) {
             format!("{base}.{member}")
         } else {
@@ -2859,6 +3069,34 @@ fn block_is_result_pair(block: &syn::Block) -> bool {
     )
 }
 
+/// The head name and type arguments of a path type, looking through
+/// references and parentheses. Tuple and other non-path types prove no
+/// head name.
+pub(super) fn type_head(ty: &Type) -> Option<(String, Vec<Type>)> {
+    match ty {
+        Type::Reference(reference) => type_head(&reference.elem),
+        Type::Paren(paren) => type_head(&paren.elem),
+        Type::Group(group) => type_head(&group.elem),
+        Type::Path(path) => {
+            let segment = path.path.segments.last()?;
+            let args = match &segment.arguments {
+                PathArguments::AngleBracketed(arguments) => arguments
+                    .args
+                    .iter()
+                    .filter_map(|arg| match arg {
+                        syn::GenericArgument::Type(inner) => {
+                            Some(inner.clone())
+                        }
+                        _ => None,
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            Some((segment.ident.to_string(), args))
+        }
+        _ => None,
+    }
+}
 pub(super) fn strip_reference(expr: &Expr) -> &Expr {
     match expr {
         Expr::Reference(reference) => strip_reference(&reference.expr),

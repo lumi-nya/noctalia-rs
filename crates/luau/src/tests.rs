@@ -1577,3 +1577,85 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
         compiled.source
     );
 }
+
+#[test]
+fn strict_lock_guard_field_stores_encode_like_rust() {
+    let handler = r#"
+use std::sync::Mutex;
+struct Inner { active: bool }
+struct S { name: String, inner: Inner, count: i64 }
+static LOCK: Mutex<S> = Mutex::new(S {
+    name: "a".to_owned(),
+    inner: Inner { active: true },
+    count: 7,
+});
+fn render(state: &S, ops: &mut Vec<Op>) {
+    let inner = &state.inner;
+    let mut pushed = Vec::new();
+    pushed.push(state.count);
+    ops.push(Op::log(serde_json::to_string(&pushed).unwrap_or_default()));
+    let arr = json!([state.name.clone()]);
+    ops.push(Op::log(serde_json::to_string(&arr).unwrap_or_default()));
+    let mut map = serde_json::Map::new();
+    map.insert("k".to_owned(), json!(inner.active));
+    ops.push(Op::log(serde_json::to_string(&map).unwrap_or_default()));
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let guard = LOCK.lock().unwrap();
+    let list = vec![json!(guard.name.clone())];
+    let mut ops = Vec::new();
+    ops.push(Op::log(serde_json::to_string(&list)?));
+    render(&guard, &mut ops);
+    let mut idx = json!({});
+    idx["k"] = json!(LOCK.lock().unwrap().name.clone());
+    ops.push(Op::log(serde_json::to_string(&idx)?));
+    Ok(ops)
+}
+"#;
+    let source = format!(
+        "use noctalia_rs::{{Context, Op, Result}};\nuse serde_json::json;\n\n{handler}\n"
+    );
+    let compiled = noctalia_rs_compiler::compile(
+        &source,
+        &noctalia_rs_compiler::Options {
+            handler: "handler",
+            entry: "widget",
+            state_key: "hello.state",
+            kind: noctalia_rs_compiler::EntryKind::Widget,
+            strings: &[],
+            settings: &[],
+            module: "main",
+            modules: &[],
+            native: noctalia_rs_compiler::NativeMode::Deny,
+            strict: Some(noctalia_rs_compiler::StrictOptions {
+                config: "local CONFIG = {}\n",
+                translations: "local LANGUAGES = {}\nlocal TRANSLATIONS = {}\n",
+                assets: &[],
+            }),
+        },
+    )
+    .expect("strict compile");
+    let ctx = context(empty_fixture("update"));
+    let ops = dispatch_strict(&ctx, &[("entry", &compiled.source)])
+        .expect("strict dispatch");
+    let messages: Vec<String> = ops
+        .iter()
+        .filter_map(|op| {
+            let value = serde_json::to_value(op).expect("serialize op");
+            (value["op"] == "log").then(|| {
+                value["message"].as_str().expect("log message").to_owned()
+            })
+        })
+        .collect();
+    let messages: Vec<String> = messages.into_iter().take(5).collect();
+    let array = serde_json::to_string(&json!(["a"])).expect("rust json");
+    let counts = serde_json::to_string(&json!([7])).expect("rust json");
+    let flag = serde_json::to_string(&json!({"k": true})).expect("rust json");
+    let object = serde_json::to_string(&json!({"k": "a"})).expect("rust json");
+    assert_eq!(
+        messages,
+        vec![array.clone(), counts, array, flag, object],
+        "generated:\n{}",
+        compiled.source
+    );
+}

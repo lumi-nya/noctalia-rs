@@ -3221,6 +3221,240 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
+fn strict_lock_guard_field_types_reach_pure_table_stores() {
+    let cases = [
+        (
+            "guard local list literal",
+            r#"
+use std::sync::Mutex;
+struct S { name: String, ready: bool }
+static LOCK: Mutex<S> = Mutex::new(S { name: String::new(), ready: false });
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let guard = LOCK.lock().unwrap();
+    let out = vec![json!(guard.name.clone())];
+    Ok(vec![Op::log(serde_json::to_string(&out)?)])
+}
+"#,
+        ),
+        (
+            "guard local push",
+            r#"
+use std::sync::Mutex;
+struct S { name: String }
+static LOCK: Mutex<S> = Mutex::new(S { name: String::new() });
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let guard = LOCK.lock().unwrap();
+    let mut out = Vec::new();
+    out.push(guard.name.clone());
+    Ok(vec![Op::log(serde_json::to_string(&out)?)])
+}
+"#,
+        ),
+        (
+            "rwlock read guard insert",
+            r#"
+use std::sync::RwLock;
+struct S { count: i64 }
+static LOCK: RwLock<S> = RwLock::new(S { count: 0 });
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let guard = LOCK.read().unwrap();
+    let mut map = serde_json::Map::new();
+    map.insert("count".to_owned(), json!(guard.count));
+    Ok(vec![Op::log(serde_json::to_string(&map)?)])
+}
+"#,
+        ),
+        (
+            "typed param from guard deref",
+            r#"
+use std::sync::Mutex;
+struct S { glyph: String }
+static LOCK: Mutex<S> = Mutex::new(S { glyph: String::new() });
+fn render(state: &S, ops: &mut Vec<Op>) {
+    ops.push(Op::host_call("barWidget", &["setGlyph"], vec![json!(state.glyph.clone())]));
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut ops = Vec::new();
+    render(&LOCK.lock().unwrap(), &mut ops);
+    Ok(ops)
+}
+"#,
+        ),
+        (
+            "field local from typed param",
+            r#"
+struct Inner { active: bool }
+struct Outer { inner: Inner }
+fn render(state: &Outer, ops: &mut Vec<Op>) {
+    let inner = &state.inner;
+    ops.push(Op::host_call("shortcut", &["setActive"], vec![json!(inner.active)]));
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut ops = Vec::new();
+    let state = Outer { inner: Inner { active: true } };
+    render(&state, &mut ops);
+    Ok(ops)
+}
+"#,
+        ),
+        (
+            "nested field on typed param",
+            r#"
+struct Inner { name: String }
+struct Outer { inner: Inner }
+fn render(state: &Outer, ops: &mut Vec<Op>) {
+    let mut argv = Vec::new();
+    argv.push(state.inner.name.clone());
+    ops.push(Op::host_call("noctalia", &["run"], vec![json!(argv)]));
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut ops = Vec::new();
+    let state = Outer { inner: Inner { name: String::new() } };
+    render(&state, &mut ops);
+    Ok(ops)
+}
+"#,
+        ),
+        (
+            "inline lock chain index assignment",
+            r#"
+use std::sync::Mutex;
+struct S { label: String }
+static LOCK: Mutex<S> = Mutex::new(S { label: String::new() });
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut map = json!({});
+    map["label"] = json!(LOCK.lock().unwrap().label.clone());
+    Ok(vec![Op::log(serde_json::to_string(&map)?)])
+}
+"#,
+        ),
+        (
+            "caller class restored after inline",
+            r#"
+struct S { name: String }
+struct Outer { label: String }
+fn render(a: &mut S, ops: &mut Vec<Op>) {
+    ops.push(Op::host_call("x", &["y"], vec![json!(a.name.clone())]));
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut ops = Vec::new();
+    let a = Outer { label: "x".to_owned() };
+    let mut b = S { name: String::new() };
+    render(&mut b, &mut ops);
+    ops.push(Op::host_call("x", &["z"], vec![json!(a.label.clone())]));
+    Ok(ops)
+}
+"#,
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (shape, handler) in cases {
+        match compile_strict_assets(handler, &[]) {
+            Ok(output) => {
+                crate::luau_ast::parse_script(&output, "generated.luau");
+            }
+            Err(error) => failures.push(format!("{shape}: {error}")),
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn strict_unproven_lock_guard_field_types_stay_rejected() {
+    let cases = [
+        (
+            "option field through guard",
+            r#"
+use std::sync::Mutex;
+struct S { name: Option<String> }
+static LOCK: Mutex<S> = Mutex::new(S { name: None });
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let guard = LOCK.lock().unwrap();
+    let out = vec![json!(guard.name.clone())];
+    Ok(vec![Op::log(serde_json::to_string(&out)?)])
+}
+"#,
+        ),
+        (
+            "unknown field through guard",
+            r#"
+use std::sync::Mutex;
+struct S { name: String }
+static LOCK: Mutex<S> = Mutex::new(S { name: String::new() });
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let guard = LOCK.lock().unwrap();
+    let out = vec![json!(guard.nope.clone())];
+    Ok(vec![Op::log(serde_json::to_string(&out)?)])
+}
+"#,
+        ),
+        (
+            "unknown field on typed param",
+            r#"
+struct S { name: String }
+fn render(state: &S, ops: &mut Vec<Op>) {
+    ops.push(Op::host_call("x", &["y"], vec![json!(state.nope.clone())]));
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut ops = Vec::new();
+    let state = S { name: String::new() };
+    render(&state, &mut ops);
+    Ok(ops)
+}
+"#,
+        ),
+        (
+            "missing field binding does not seed the receiver class",
+            r#"
+struct Inner { active: bool }
+struct Outer { inner: Inner }
+fn render(state: &Outer, ops: &mut Vec<Op>) {
+    let bad = state.inner.nope.clone();
+    ops.push(Op::host_call("x", &["y"], vec![json!(bad.active)]));
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut ops = Vec::new();
+    let state = Outer { inner: Inner { active: true } };
+    render(&state, &mut ops);
+    Ok(ops)
+}
+"#,
+        ),
+        (
+            "stale local helper classes do not seed a later method call",
+            r#"
+struct S { name: String }
+struct S2 { code: String }
+struct Outer { label: String }
+impl Outer {
+    fn bad(&self, x: &Outer) -> String {
+        let out = vec![json!(x.code.clone())];
+        serde_json::to_string(&out).unwrap_or_default()
+    }
+}
+fn render(state: &S, other: &S2, ops: &mut Vec<Op>) {
+    ops.push(Op::host_call("x", &["y"], vec![json!(state.name.clone())]));
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut ops = Vec::new();
+    let s = S { name: String::new() };
+    let s2 = S2 { code: String::new() };
+    render(&s, &s2, &mut ops);
+    let outer = Outer { label: String::new() };
+    let _made = outer.bad(&outer);
+    Ok(ops)
+}
+"#,
+        ),
+    ];
+    for (shape, handler) in cases {
+        let error = compile_strict_assets(handler, &[]).expect_err(shape);
+        assert!(error.contains("widget.rs:"), "{shape}: {error}");
+        assert!(error.contains("cannot be stored"), "{shape}: {error}");
+    }
+}
+
+#[test]
 fn strict_unguarded_and_invalidated_option_stores_stay_rejected() {
     let cases = [
         (
