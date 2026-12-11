@@ -517,6 +517,8 @@ impl ItemIndex {
                         .trait_impls
                         .contains(&(declared.clone(), trait_name.to_owned()))
             })
+            || (trait_name == "ToString"
+                && self.proven_trait(from, type_name, "Display"))
     }
 
     fn imports_name(&self, unit: usize, name: &str) -> bool {
@@ -1881,11 +1883,19 @@ impl VisitMut for Resolver<'_> {
                         // Proven and rewritten in mono dispatch, where the
                         // receiver type is known.
                     } else if self.index.declares_type(&first) {
-                        if (last == "default"
-                            && !self
+                        if (match last.as_str() {
+                            "default" => Some("Default"),
+                            "clone" => Some("Clone"),
+                            "to_owned" => Some("ToOwned"),
+                            "to_string" => Some("ToString"),
+                            _ => None,
+                        })
+                        .map(|trait_name| {
+                            !self
                                 .index
-                                .proven_trait(self.unit, &first, "Default"))
-                            || (last != "default" && last != "from_ctx")
+                                .proven_trait(self.unit, &first, trait_name)
+                        })
+                        .unwrap_or(last != "from_ctx")
                         {
                             self.fail(
                                 span,
@@ -3003,6 +3013,29 @@ mod tests {
             "#[derive(Clone)] struct Widget { label: String } fn handler(_ctx: &Context) -> Result<Vec<Op>> { let widget = Widget { label: \"hi\".to_string() }; let copy = Clone::clone(&widget); Ok(vec![Op::log(copy.label)]) }",
         );
         assert!(source.contains("hi"), "{source}");
+    }
+    #[test]
+    fn a_concrete_clone_head_with_a_derived_impl_resolves() {
+        let output = resolved_source(
+            "#[derive(Clone)] struct Widget { label: String } fn main() { let widget = Widget { label: String::new() }; let _ = Widget::clone(&widget); }",
+        );
+        assert!(output.contains("Widget :: clone"), "{output}");
+    }
+
+    #[test]
+    fn a_concrete_clone_head_without_an_impl_fails_closed() {
+        let error = resolve_error(
+            "struct Widget { label: String } fn main() { let widget = Widget { label: String::new() }; let _ = Widget::clone(&widget); }",
+        );
+        assert!(error.message.contains("Widget::clone"), "{error:?}");
+        assert!(error.line > 0 && error.column > 0, "{error:?}");
+    }
+
+    #[test]
+    fn self_to_string_with_a_display_impl_resolves() {
+        report(
+            "struct W; impl core::fmt::Display for W { fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { Ok(()) } } impl W { fn make() -> String { Self::to_string(&W) } } fn main() { let _ = W::make(); }",
+        );
     }
 
     #[test]

@@ -1575,18 +1575,10 @@ fn dispatch_file(
             continue;
         }
         let scope = types::locals(&function.sig, &function.block, signatures);
-        let mut syn_scope = syn_locals(&function.sig);
-        for statement in &function.block.stmts {
-            if let syn::Stmt::Local(local) = statement
-                && let syn::Pat::Type(typed) = &local.pat
-                && let syn::Pat::Ident(ident) = &*typed.pat
-            {
-                syn_scope.insert(ident.ident.to_string(), (*typed.ty).clone());
-            }
-        }
+        let syn_scope = syn_locals(&function.sig);
         let mut dispatcher = Dispatch {
             scope: &scope,
-            syn_scope: &syn_scope,
+            syn_scope,
             signatures,
             method_defs,
             traits,
@@ -1603,7 +1595,7 @@ fn dispatch_file(
 
 struct Dispatch<'a> {
     scope: &'a HashMap<String, Ty>,
-    syn_scope: &'a BTreeMap<String, Type>,
+    syn_scope: BTreeMap<String, Type>,
     signatures: &'a Signatures,
     method_defs: &'a BTreeMap<(String, String), MethodDef>,
     traits: &'a Traits,
@@ -1741,13 +1733,6 @@ impl Dispatch<'_> {
         {
             return Some(class);
         }
-        if let Some(Expr::Closure(closure)) = fallback {
-            return restricted(&types::infer(
-                &closure.body,
-                self.scope,
-                self.signatures,
-            ));
-        }
         if let Some(Expr::Closure(closure)) = fallback
             && let Some(class) = restricted(&types::infer(
                 &closure.body,
@@ -1779,7 +1764,10 @@ impl Dispatch<'_> {
                         })
                         .collect();
                     match pick {
-                        "values" | "get" => types.get(1).cloned(),
+                        "values" => types.get(1).cloned(),
+                        "get" => {
+                            types.get(usize::from(types.len() >= 2)).cloned()
+                        }
                         _ => types.into_iter().next(),
                     }
                 }
@@ -1793,31 +1781,33 @@ impl Dispatch<'_> {
             }
         }
         let empty: BTreeMap<String, syn::ItemFn> = BTreeMap::new();
-        let stripped = strip_reference(receiver);
-        let (base, pick) = match &stripped {
-            Expr::MethodCall(call)
-                if matches!(
-                    call.method.to_string().as_str(),
-                    "iter" | "cloned" | "values" | "keys"
-                ) =>
-            {
-                (
-                    call.receiver.as_ref(),
-                    if call.method == "values" {
-                        "values"
-                    } else {
-                        "iter"
-                    },
-                )
+        let mut current = strip_reference(receiver);
+        let mut pick = "";
+        loop {
+            match &current {
+                Expr::MethodCall(call)
+                    if matches!(
+                        call.method.to_string().as_str(),
+                        "iter" | "cloned" | "values" | "keys" | "get"
+                    ) =>
+                {
+                    pick = match call.method.to_string().as_str() {
+                        "values" => "values",
+                        "get" => "get",
+                        "keys" => "keys",
+                        _ => "iter",
+                    };
+                    current = strip_reference(&call.receiver);
+                    if pick != "iter" {
+                        break;
+                    }
+                }
+                _ => break,
             }
-            Expr::MethodCall(call) if call.method == "get" => {
-                (call.receiver.as_ref(), "get")
-            }
-            _ => (receiver, ""),
-        };
+        }
         let base_ty = infer_syn_type(
-            base,
-            self.syn_scope,
+            &current,
+            &self.syn_scope,
             self.signatures,
             &empty,
             &empty,
@@ -2031,6 +2021,98 @@ impl VisitMut for Dispatch<'_> {
             *node = replacement;
         }
     }
+
+    fn visit_block_mut(&mut self, node: &mut syn::Block) {
+        let saved_scope = self.syn_scope.clone();
+        visit_mut::visit_block_mut(self, node);
+        self.syn_scope = saved_scope;
+    }
+
+    fn visit_local_mut(&mut self, node: &mut syn::Local) {
+        for attr in &mut node.attrs {
+            self.visit_attribute_mut(attr);
+        }
+        if let Some(init) = &mut node.init {
+            self.visit_expr_mut(&mut init.expr);
+            if let Some((_, diverge)) = &mut init.diverge {
+                self.visit_expr_mut(diverge);
+            }
+        }
+        self.visit_pat_mut(&mut node.pat);
+        let (pattern, annotation) = match &node.pat {
+            Pat::Type(typed) => (typed.pat.as_ref(), Some(typed.ty.as_ref())),
+            other => (other, None),
+        };
+        if let Pat::Ident(ident) = pattern {
+            let name = ident.ident.to_string();
+            let ty = annotation.cloned().or_else(|| {
+                node.init.as_ref().and_then(|init| {
+                    let empty: BTreeMap<String, syn::ItemFn> = BTreeMap::new();
+                    infer_syn_type(
+                        &init.expr,
+                        &self.syn_scope,
+                        self.signatures,
+                        &empty,
+                        &empty,
+                    )
+                })
+            });
+            match ty {
+                Some(ty) => {
+                    self.syn_scope.insert(name, ty);
+                }
+                None => {
+                    self.syn_scope.remove(&name);
+                }
+            }
+        } else {
+            let mut names = Vec::new();
+            pattern_names(pattern, &mut names);
+            for name in names {
+                self.syn_scope.remove(&name);
+            }
+        }
+    }
+
+    fn visit_pat_mut(&mut self, node: &mut Pat) {
+        visit_mut::visit_pat_mut(self, node);
+        let mut names = Vec::new();
+        pattern_names(node, &mut names);
+        for name in names {
+            self.syn_scope.remove(&name);
+        }
+    }
+
+    fn visit_arm_mut(&mut self, node: &mut syn::Arm) {
+        let saved_scope = self.syn_scope.clone();
+        visit_mut::visit_arm_mut(self, node);
+        self.syn_scope = saved_scope;
+    }
+
+    fn visit_expr_for_loop_mut(&mut self, node: &mut syn::ExprForLoop) {
+        let saved_scope = self.syn_scope.clone();
+        visit_mut::visit_expr_for_loop_mut(self, node);
+        self.syn_scope = saved_scope;
+    }
+
+    fn visit_expr_closure_mut(&mut self, node: &mut syn::ExprClosure) {
+        let saved_scope = self.syn_scope.clone();
+        visit_mut::visit_expr_closure_mut(self, node);
+        self.syn_scope = saved_scope;
+    }
+
+    fn visit_expr_if_mut(&mut self, node: &mut syn::ExprIf) {
+        let saved_scope = self.syn_scope.clone();
+        visit_mut::visit_expr_if_mut(self, node);
+        self.syn_scope = saved_scope;
+    }
+
+    fn visit_expr_while_mut(&mut self, node: &mut syn::ExprWhile) {
+        let saved_scope = self.syn_scope.clone();
+        visit_mut::visit_expr_while_mut(self, node);
+        self.syn_scope = saved_scope;
+    }
+
     fn visit_macro_mut(&mut self, mac: &mut syn::Macro) {
         if super::visit_vec_elements(self, mac) {
             return;
@@ -2334,6 +2416,38 @@ mod tests {
             "struct W; impl core::fmt::Display for W { fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { Ok(()) } } fn main() { let w = W; let _ = ToString::to_string(&w); }",
         );
         assert!(source.contains("to_string"), "{source}");
+    }
+    #[test]
+    fn a_map_or_else_fallback_does_not_hide_a_custom_element() {
+        let (_, source) = lowered(
+            "#[derive(Clone)] struct Widget { label: String } fn main() { let maybe: Option<Widget> = Some(Widget { label: String::new() }); let _ = maybe.map_or_else(|| Widget { label: \"d\".to_string() }, Clone::clone); }",
+        );
+        assert!(source.contains("__trait_value"), "{source}");
+    }
+
+    #[test]
+    fn a_vec_get_element_map_lowers() {
+        let (_, source) = lowered(
+            "#[derive(Clone)] struct Widget { label: String } fn main() { let widgets: Vec<Widget> = vec![Widget { label: String::new() }]; let _ = widgets.get(0).map(Clone::clone); }",
+        );
+        assert!(source.contains("__trait_value"), "{source}");
+    }
+
+    #[test]
+    fn an_iter_cloned_element_map_lowers() {
+        let (_, source) = lowered(
+            "#[derive(Clone)] struct Widget { label: String } fn main() { let widgets: Vec<Widget> = vec![Widget { label: String::new() }]; let _ = widgets.iter().cloned().map(Clone::clone).count(); }",
+        );
+        assert!(source.contains("__trait_value"), "{source}");
+    }
+
+    #[test]
+    fn a_shadowed_annotation_does_not_prove_the_outer_element() {
+        let error = lowered_err(
+            "#[derive(Clone)] struct Widget { label: String } struct NoClone { label: String } fn main() { let widgets: Vec<Widget> = vec![Widget { label: String::new() }]; { let widgets: Vec<NoClone> = vec![NoClone { label: String::new() }]; let _ = widgets.iter().map(Clone::clone).count(); } }",
+        );
+        assert!(error.message.contains("Clone::clone"), "{error:?}");
+        assert!(error.line > 0, "{error:?}");
     }
     #[test]
     fn a_default_does_not_cover_an_unproven_argument() {
