@@ -1638,3 +1638,210 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
         "{produced:?}\n{generated}"
     );
 }
+
+fn log_message(source: &str) -> String {
+    let produced = ops(source, "update", json!({}));
+    produced
+        .iter()
+        .find(|op| op["op"] == json!("log"))
+        .expect("log op")["message"]
+        .as_str()
+        .expect("log message")
+        .to_owned()
+}
+
+#[test]
+fn strict_char_predicates_and_to_digit_execute() {
+    let source = strict_source(
+        r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let byte = 10u8;
+    Ok(vec![Op::log(format!(
+        "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+        '5'.to_digit(10).unwrap_or(99),
+        'a'.to_digit(16).unwrap_or(99),
+        'A'.to_digit(16).unwrap_or(99),
+        'g'.to_digit(16).unwrap_or(99),
+        'Z'.to_digit(36).unwrap_or(99),
+        'z'.to_digit(36).unwrap_or(99),
+        '!'.is_ascii_punctuation(),
+        ' '.is_ascii_punctuation(),
+        '_'.is_ascii_punctuation(),
+        '\n'.is_ascii_control(),
+        'a'.is_ascii_control(),
+        '\u{7f}'.is_ascii_control(),
+        'a'.is_ascii(),
+        '\u{85}'.is_ascii(),
+        '\u{85}'.is_control(),
+        byte.is_ascii_control()
+    ))])
+}
+"#,
+        EntryKind::Service,
+    );
+    assert_eq!(
+        log_message(&source),
+        "5 10 10 99 35 35 true false true true false true true false true true",
+        "{source}"
+    );
+}
+
+#[test]
+fn strict_number_methods_execute() {
+    let source = strict_source(
+        r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let small: u64 = 5;
+    let wide: u8 = 200;
+    let neg: i64 = -5;
+    let rad_ok = (180.0_f64.to_radians() - 3.141592653589793).abs() < 0.000000001;
+    let pow_ok = 2.0_f64.powf(10.0) == 1024.0;
+    let atan_ok = (1.0_f64.atan2(1.0) * 4.0 - 3.141592653589793).abs() < 0.000000001;
+    Ok(vec![Op::log(format!(
+        "{} {} {} {} {} {} {} {} {} {} {}",
+        rad_ok,
+        pow_ok,
+        atan_ok,
+        (-0.0_f64).is_sign_negative(),
+        (0.0_f64).is_sign_negative(),
+        (-1.5_f64).is_sign_negative(),
+        small.checked_sub(3).unwrap_or(99),
+        small.checked_sub(10).is_none(),
+        neg.checked_mul(3).unwrap_or(0),
+        wide.wrapping_mul(33),
+        wide.checked_mul(33).is_none()
+    ))])
+}
+"#,
+        EntryKind::Service,
+    );
+    assert_eq!(
+        log_message(&source),
+        "true true true true false true 2 true -15 200 true",
+        "{source}"
+    );
+}
+
+#[test]
+fn strict_result_err_and_ok_execute() {
+    let source = strict_source(
+        r#"
+fn bad() -> Result<i64, String> {
+    return Err("boom".to_owned())
+}
+fn good() -> Result<i64, String> {
+    return Ok(41)
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    Ok(vec![Op::log(format!(
+        "{} {} {} {}",
+        bad().err().unwrap_or_default(),
+        bad().ok().unwrap_or(7),
+        good().err().unwrap_or_default(),
+        good().ok().unwrap_or(7)
+    ))])
+}
+"#,
+        EntryKind::Service,
+    );
+    assert_eq!(log_message(&source), "boom 7  41", "{source}");
+}
+
+#[test]
+fn strict_iterator_sum_count_and_collect_string_execute() {
+    let source = strict_source(
+        r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let nums = vec![1, 2, 3, 4];
+    let total: i64 = nums.iter().sum();
+    let floats = vec![1.5, 2.5];
+    let ftotal: f64 = floats.iter().sum();
+    let prefix = "abc123".chars().take_while(|c| c.is_ascii_alphabetic()).collect::<String>();
+    let digits = "123abc".bytes().take_while(|b| b.is_ascii_digit()).count();
+    let picked = "a1b2".chars().filter(|c| c.is_ascii_digit()).collect::<String>();
+    let ftotal_ok = ftotal == 4.0;
+    Ok(vec![Op::log(format!(
+        "{} {} {} {} {}",
+        total,
+        ftotal_ok,
+        prefix,
+        digits,
+        picked
+    ))])
+}
+"#,
+        EntryKind::Service,
+    );
+    assert_eq!(log_message(&source), "10 true abc 3 12", "{source}");
+}
+
+#[test]
+fn strict_find_map_and_rposition_execute() {
+    let source = strict_source(
+        r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let values = vec![0, 5, 0, 7];
+    let found = values.iter().find_map(|v| if *v > 0 { Some(*v) } else { None }).unwrap_or(99);
+    let last = values.iter().rposition(|v| *v == 0).unwrap_or(99);
+    let missing = values.iter().find_map(|v| if *v > 100 { Some(*v) } else { None::<i64> }).unwrap_or(42);
+    let sliced = "a.b.".as_bytes().iter().rposition(|b| *b == b'.').unwrap_or(99);
+    let reversed = values.iter().rev().rposition(|v| *v == 5).unwrap_or(99);
+    Ok(vec![Op::log(format!("{} {} {} {} {}", found, last, missing, sliced, reversed))])
+}
+"#,
+        EntryKind::Service,
+    );
+    assert_eq!(log_message(&source), "5 2 42 3 2", "{source}");
+}
+
+#[test]
+fn strict_iterator_adaptors_as_values_execute() {
+    let source = strict_source(
+        r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let left = vec![1, 2, 3];
+    let right = vec![10, 20];
+    let mut total = 0;
+    for (a, b) in left.iter().zip(right.iter()) {
+        total += a + b;
+    }
+    let mut taken = 0;
+    for v in vec![1, 2, 3, 4].into_iter().take(2) {
+        taken += v;
+    }
+    let mut chained = 0;
+    for v in left.iter().chain(right.iter()) {
+        chained += v;
+    }
+    let filtered: i64 = left
+        .iter()
+        .filter_map(|v| if *v > 1 { Some(*v * 10) } else { None })
+        .sum();
+    let nested = vec![vec![1, 2], vec![3]];
+    let mut flat = 0;
+    for v in nested.iter().flatten() {
+        flat += v;
+    }
+    Ok(vec![Op::log(format!("{} {} {} {} {}", total, taken, chained, filtered, flat))])
+}
+"#,
+        EntryKind::Service,
+    );
+    assert_eq!(log_message(&source), "33 3 36 50 6", "{source}");
+}
+
+#[test]
+fn strict_math_random_below_executes() {
+    let source = strict_source(
+        r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    ctx.math_randomseed(42);
+    let first = ctx.math_random_below(10).unwrap_or(0);
+    let none = ctx.math_random_below(0).is_none();
+    Ok(vec![Op::log(format!("{} {}", first >= 1 && first <= 10, none))])
+}
+"#,
+        EntryKind::Service,
+    );
+    assert_eq!(log_message(&source), "true true", "{source}");
+}

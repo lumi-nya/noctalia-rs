@@ -247,7 +247,7 @@ impl<'a> Emitter<'a> {
                     _ => false,
                 },
                 "enumerate" | "zip" => true,
-                "rev" | "take_while" | "skip_while" | "flat_map" => {
+                "rev" | "take_while" | "skip_while" | "flat_map" | "chain" => {
                     self.pair_source(&call.receiver)
                 }
                 "map" | "filter" | "filter_map" | "take" | "skip"
@@ -258,6 +258,55 @@ impl<'a> Emitter<'a> {
             },
             _ => false,
         }
+    }
+
+    /// Whether this expression is already an iterator source or adaptor
+    /// chain, as opposed to an `Option` or `Result` value. This keeps
+    /// `Option::map` and friends on the combinator path.
+    fn adaptor_shaped(&self, expr: &Expr) -> bool {
+        match strip_reference(expr) {
+            Expr::MethodCall(call) => match call.method.to_string().as_str() {
+                "iter" | "into_iter" | "values" | "keys" | "chars"
+                | "bytes" | "lines" | "split" | "split_whitespace"
+                | "splitn" | "match_indices" | "rsplit" => true,
+                "map" | "filter" | "filter_map" | "flat_map" | "take"
+                | "skip" | "take_while" | "skip_while" | "zip" | "chain"
+                | "enumerate" | "rev" | "flatten" | "copied" | "cloned" => {
+                    self.adaptor_shaped(&call.receiver)
+                }
+                _ => false,
+            },
+            Expr::Range(_) | Expr::Array(_) => true,
+            Expr::Macro(mac) => macro_name(mac) == "vec",
+            _ => false,
+        }
+    }
+
+    fn adaptor_value(
+        &mut self,
+        call: &ExprMethodCall,
+    ) -> Result<OptionalValue, Error> {
+        if !(call.method == "map"
+            || call.method == "filter"
+            || call.method == "filter_map"
+            || call.method == "flat_map"
+            || call.method == "take_while"
+            || call.method == "skip_while"
+            || call.method == "zip"
+            || call.method == "chain"
+            || call.method == "enumerate"
+            || call.method == "rev")
+            || !self.adaptor_shaped(&call.receiver)
+        {
+            return Ok(None);
+        }
+        let expr = Expr::MethodCall(call.clone());
+        if Self::adaptor_has_callback(&expr) {
+            return Ok(None);
+        }
+        let pair = self.pair_source(&expr);
+        let table = self.materialize_iter(&expr, pair)?;
+        Ok(Some((table, Ty::LIST)))
     }
 
     fn has_deferred_callback(expr: &Expr) -> bool {
@@ -276,6 +325,7 @@ impl<'a> Emitter<'a> {
                 | "zip"
                 | "rev"
                 | "enumerate"
+                | "chain"
         ) || Self::has_deferred_callback(&call.receiver)
     }
     fn done_names(&self) -> Vec<String> {
@@ -373,7 +423,9 @@ impl<'a> Emitter<'a> {
                 }
                 "map" | "filter" | "filter_map" | "take" | "skip"
                 | "flatten" | "copied" | "cloned" | "rev" | "take_while"
-                | "skip_while" | "flat_map" => self.pair_types(&call.receiver),
+                | "skip_while" | "flat_map" | "chain" => {
+                    self.pair_types(&call.receiver)
+                }
                 "iter" | "into_iter" => {
                     if let Expr::Path(path) = strip_reference(&call.receiver)
                         && let Some(name) = path.path.get_ident()
@@ -424,6 +476,58 @@ impl<'a> Emitter<'a> {
             }
             "map_err" => {
                 return Ok(Some((receiver.to_owned(), ty)));
+            }
+            "err" if ty.result => {
+                let multi_return = match strip_reference(&call.receiver) {
+                    Expr::Call(_) => true,
+                    Expr::MethodCall(inner) => {
+                        inner.method == "parse"
+                            || inner.method.to_string().ends_with("_result")
+                    }
+                    _ => false,
+                };
+                if !multi_return {
+                    return Err(Error::at(
+                        call.method.span(),
+                        "err() needs a call returning a Result pair; a stored Result binds only its value in Luau, so its error is not available",
+                    ));
+                }
+                let value = self.temp();
+                let error = self.temp();
+                self.line(&format!("local {value}, {error} = {receiver}"));
+                let error_ty = match strip_reference(&call.receiver) {
+                    Expr::MethodCall(inner) if inner.method == "parse" => {
+                        Ty::OPT_STR
+                    }
+                    Expr::Call(inner) => self
+                        .helper(inner)
+                        .and_then(|helper| match &helper.function.sig.output {
+                            syn::ReturnType::Type(_, ret_ty) => {
+                                let Type::Path(path) = &**ret_ty else {
+                                    return None;
+                                };
+                                let segment = path.path.segments.last()?;
+                                let syn::PathArguments::AngleBracketed(args) =
+                                    &segment.arguments
+                                else {
+                                    return None;
+                                };
+                                let err_ty = args.args.iter().nth(1)?;
+                                let syn::GenericArgument::Type(err_ty) = err_ty
+                                else {
+                                    return None;
+                                };
+                                let mut hinted = type_hint(err_ty);
+                                hinted.optional = true;
+                                hinted.result = false;
+                                Some(hinted)
+                            }
+                            syn::ReturnType::Default => None,
+                        })
+                        .unwrap_or(Ty::OPT_VALUE),
+                    _ => Ty::OPT_VALUE,
+                };
+                return Ok(Some((error, error_ty)));
             }
             "get_or_init" | "get_or_try_init"
                 if is_identifier(receiver)
@@ -633,10 +737,11 @@ impl<'a> Emitter<'a> {
         Ok(None)
     }
 
-    /// Whether `expr` is an iterator shape whose reverse search order and
-    /// 0-based index this emitter can prove: a plain slice, byte, or char
-    /// iterator, a range, or those under `rev`, `copied`, or `cloned`.
-    /// Adaptors with callbacks, and pair iterators `pair_source` can prove, stay unsupported.
+    /// Whether `expr` is an iterator shape whose reverse search order
+    /// and 0-based index this emitter can prove: a plain slice, byte, or
+    /// char iterator, a range, or those under `rev`, `copied`, or
+    /// `cloned`. Callback adaptors and pair iterators stay unsupported,
+    /// because their predicate call order cannot match Rust.
     fn rposition_receiver_proven(&self, expr: &Expr) -> bool {
         if self.pair_source(expr) {
             return false;
@@ -654,6 +759,22 @@ impl<'a> Emitter<'a> {
         }
     }
 
+    pub(super) fn adaptor_has_callback(expr: &Expr) -> bool {
+        let Expr::MethodCall(call) = strip_reference(expr) else {
+            return false;
+        };
+        match call.method.to_string().as_str() {
+            "map" | "filter" | "filter_map" | "flat_map" | "take_while"
+            | "skip_while" => true,
+            "zip" | "chain" => {
+                Self::adaptor_has_callback(&call.receiver)
+                    || call.args.first().is_some_and(Self::adaptor_has_callback)
+            }
+            "enumerate" | "rev" | "take" | "skip" | "flatten" | "copied"
+            | "cloned" => Self::adaptor_has_callback(&call.receiver),
+            _ => false,
+        }
+    }
     /// Iterator terminal calls that fold a collection into one value.
     fn aggregate_method(
         &mut self,
@@ -670,6 +791,7 @@ impl<'a> Emitter<'a> {
                     | "for_each"
                     | "find"
                     | "position"
+                    | "find_map"
                     | "rposition"
             )
         {
@@ -706,7 +828,38 @@ impl<'a> Emitter<'a> {
             return Ok(Some((result, Ty::OPT_VALUE)));
         }
         let Some(closure) = args.first().copied() else {
+            if method == "sum" {
+                let result = self.temp();
+                self.line(&format!("local {result} = 0"));
+                let body = |emitter: &mut Self,
+                            value: &str|
+                 -> Result<(), Error> {
+                    emitter.line(&format!("{result} = {result} + ({value})"));
+                    Ok(())
+                };
+                self.emit_iter(&call.receiver, false, &body)?;
+                let ty = if self.expr_element_ty(&call.receiver).base
+                    == Base::Float
+                {
+                    Ty::FLOAT
+                } else {
+                    Ty::INT
+                };
+                return Ok(Some((result, ty)));
+            }
             if method == "count" {
+                if self.adaptor_shaped(&call.receiver) {
+                    let result = self.temp();
+                    self.line(&format!("local {result} = 0"));
+                    let body = |emitter: &mut Self,
+                                _value: &str|
+                     -> Result<(), Error> {
+                        emitter.line(&format!("{result} = {result} + 1"));
+                        Ok(())
+                    };
+                    self.emit_iter(&call.receiver, false, &body)?;
+                    return Ok(Some((result, Ty::INT)));
+                }
                 let (receiver, _) = self.expr(&call.receiver)?;
                 return Ok(Some((format!("#{receiver}"), Ty::INT)));
             }
@@ -765,10 +918,39 @@ impl<'a> Emitter<'a> {
             };
             return Ok(Some((result, ty)));
         }
-        if method == "rposition" {
-            if !matches!(closure, Expr::Closure(_))
-                || !self.rposition_receiver_proven(&call.receiver)
-            {
+        if matches!(method.as_str(), "find_map" | "rposition")
+            && matches!(closure, Expr::Closure(_))
+        {
+            if method == "find_map" {
+                let result = self.temp();
+                let done = self.temp();
+                self.line(&format!("local {result}, {done} = nil, false"));
+                let body =
+                    |emitter: &mut Self, value: &str| -> Result<(), Error> {
+                        let (text, _) = emitter.invoke_arg(
+                            closure,
+                            std::slice::from_ref(&value.to_owned()),
+                        )?;
+                        if text.is_empty() {
+                            return Ok(());
+                        }
+                        let mapped = emitter.temp();
+                        emitter.line(&format!("local {mapped} = ({text})"));
+                        emitter.line(&format!("if {mapped} ~= nil then"));
+                        emitter.indent = emitter.indent.saturating_add(1);
+                        emitter.line(&format!("{result} = {mapped}"));
+                        emitter.line(&format!("{done} = true"));
+                        emitter.line("break");
+                        emitter.indent = emitter.indent.saturating_sub(1);
+                        emitter.line("end");
+                        Ok(())
+                    };
+                self.with_done(Some(done.clone()), |emitter| {
+                    emitter.emit_iter(&call.receiver, false, &body)
+                })?;
+                return Ok(Some((result, Ty::OPT_VALUE)));
+            }
+            if !self.rposition_receiver_proven(&call.receiver) {
                 return Ok(None);
             }
             let table = self.materialize_iter(&call.receiver, false)?;
@@ -790,6 +972,9 @@ impl<'a> Emitter<'a> {
             self.indent = self.indent.saturating_sub(1);
             self.line("end");
             return Ok(Some((result, Ty::OPT_INT)));
+        }
+        if matches!(method.as_str(), "find_map" | "rposition") {
+            return Ok(None);
         }
         if matches!(method.as_str(), "find" | "position") {
             return Ok(None);
@@ -865,6 +1050,9 @@ impl<'a> Emitter<'a> {
             Ok(())
         };
         self.emit_iter(&method.receiver, false, &insert)?;
+        if turbofish_type(method.turbofish.as_ref()).base == Base::Str {
+            return Ok(Some((format!("table.concat({result})"), Ty::STR)));
+        }
         Ok(Some((result, Ty::LIST)))
     }
 
@@ -1135,6 +1323,27 @@ impl<'a> Emitter<'a> {
                         Ok(())
                     };
                     return self.emit_iter(&call.receiver, pair, &inner);
+                }
+                "chain" => {
+                    let args = call.args.iter().collect::<Vec<_>>();
+                    let right = arg(&args, 0, call)?;
+                    if Self::has_deferred_callback(&call.receiver)
+                        || Self::has_deferred_callback(right)
+                    {
+                        return Err(Error::at(
+                            call.method.span(),
+                            "chain() after a callback adaptor has no faithful Luau execution order",
+                        ));
+                    }
+                    let combined =
+                        self.materialize_iter(&call.receiver, pair)?;
+                    let other = self.materialize_iter(right, pair)?;
+                    let index = self.temp();
+                    self.line(&format!(
+                        "for {index} = 1, #{other} do {combined}[#{combined} + 1] = {other}[{index}] end"
+                    ));
+                    return self
+                        .emit_table(&combined, false, false, None, body);
                 }
                 "zip" => {
                     let args = call.args.iter().collect::<Vec<_>>();
@@ -1604,6 +1813,9 @@ impl<'a> Emitter<'a> {
             return Ok(value);
         }
         if let Some(value) = self.aggregate_method(call)? {
+            return Ok(value);
+        }
+        if let Some(value) = self.adaptor_value(call)? {
             return Ok(value);
         }
         let method = call.method.to_string();
@@ -2156,10 +2368,24 @@ impl<'a> Emitter<'a> {
                 let seed = self.expr(arg(args, 0, call)?)?.0;
                 Ok((format!("math.randomseed({seed})"), Ty::VOID))
             }
+            "math_random_below" => {
+                let upper = self.expr(arg(args, 0, call)?)?.0;
+                Ok((
+                    format!(
+                        "(function() local __upper = {upper}; if __upper <= 0 then return nil end; return math.random(__upper) end)()"
+                    ),
+                    Ty::OPT_INT,
+                ))
+            }
             "math_random_range" => {
                 let min = self.expr(arg(args, 0, call)?)?.0;
                 let max = self.expr(arg(args, 1, call)?)?.0;
-                Ok((format!("math.random({min}, {max})"), Ty::FLOAT))
+                Ok((
+                    format!(
+                        "(function() local __low, __high = {min}, {max}; if __low > __high then return nil end; return math.random(__low, __high) end)()"
+                    ),
+                    Ty::OPT_INT,
+                ))
             }
             "trp" => {
                 let key = self.expr(arg(args, 0, call)?)?.0;
