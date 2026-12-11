@@ -17,21 +17,21 @@ fn literal_pattern(expr: &Expr) -> Option<String> {
 /// and an empty last part. Luau `string.split(s, "")` drops the empties.
 pub(super) fn empty_split(receiver: &str) -> String {
     format!(
-        "(function() local __s = {receiver}; local __out = {{ \"\" }}; for __pos, __code in utf8.codes(__s) do __out[#__out + 1] = utf8.char(__code) end; __out[#__out + 1] = \"\"; return __out end)()"
+        "(function() local __s = {receiver}; local __out = {{ \"\" }}; for __pos, __code in utf8.codes(__s) do __out[#__out + 1] = utf8.char(__code) end; __out[#__out + 1] = \"\"; __out.__next = 1; return __out end)()"
     )
 }
 
 /// Rust `bytes()` yields byte numbers, not one-character strings.
 pub(crate) fn byte_table(receiver: &str) -> String {
     format!(
-        "(function() local __s = {receiver}; local __out = {{}}; for __i = 1, #__s do __out[__i] = string.byte(__s, __i) end; return __out end)()"
+        "(function() local __s = {receiver}; local __out = {{}}; for __i = 1, #__s do __out[__i] = string.byte(__s, __i) end; __out.__next = 1; return __out end)()"
     )
 }
 
 /// Rust `chars()` yields one string per Unicode scalar, not per byte.
 pub(crate) fn char_table(receiver: &str) -> String {
     format!(
-        "(function() local __s = {receiver}; local __out = {{}}; for __pos, __code in utf8.codes(__s) do __out[#__out + 1] = utf8.char(__code) end; return __out end)()"
+        "(function() local __s = {receiver}; local __out = {{}}; for __pos, __code in utf8.codes(__s) do __out[#__out + 1] = utf8.char(__code) end; __out.__next = 1; return __out end)()"
     )
 }
 fn codepoint_predicate(receiver: &str, predicate: &str) -> String {
@@ -54,6 +54,42 @@ fn ascii_predicate(
         )
     }
 }
+
+fn char_is_whitespace_arg(expr: &Expr) -> bool {
+    let Expr::Path(path) = strip_reference(expr) else {
+        return false;
+    };
+    let Some(segments) = path_segments(&path.path) else {
+        return false;
+    };
+    segments.len() >= 2
+        && segments[segments.len() - 2] == "char"
+        && segments.last().is_some_and(|last| last == "is_whitespace")
+}
+
+/// `char::is_whitespace` is the Unicode White_Space property, so trim by
+/// codepoint. A Luau pattern class cannot hold the multibyte members.
+fn unicode_ws_trim(receiver: &str, trim_start: bool, trim_end: bool) -> String {
+    let start_scan = if trim_start {
+        "while __i <= __j and __ws(__codes[__i]) do __i = __i + 1 end; "
+    } else {
+        ""
+    };
+    let end_scan = if trim_end {
+        "while __j >= __i and __ws(__codes[__j]) do __j = __j - 1 end; "
+    } else {
+        ""
+    };
+    format!(
+        "(function() local __s = {receiver}; local __starts = {{}}; local __codes = {{}}; for __pos, __code in utf8.codes(__s) do __starts[#__starts + 1] = __pos; __codes[#__codes + 1] = __code end; local __ws = function(__code) return (__code == 9 or (__code >= 10 and __code <= 13) or __code == 32 or __code == 133 or __code == 160 or __code == 5760 or (__code >= 8192 and __code <= 8202) or __code == 8232 or __code == 8233 or __code == 8239 or __code == 8287 or __code == 12288) end; local __i, __j = 1, #__codes; {start_scan}{end_scan}if __i > __j then return \"\" end; return string.sub(__s, __starts[__i], (__starts[__j + 1] or (#__s + 1)) - 1) end)()"
+    )
+}
+
+fn inclusive_split(receiver: &str, separator: &str) -> String {
+    format!(
+        "(function() local __s, __sep = {receiver}, {separator}; local __out = {{}}; if __sep == \"\" then __out[1] = \"\"; for __pos, __code in utf8.codes(__s) do __out[#__out + 1] = utf8.char(__code) end; __out.__next = 1; return __out end; local __start = 1; while true do local __at = string.find(__s, __sep, __start, true); if not __at then if __start <= #__s then __out[#__out + 1] = string.sub(__s, __start) end; break end; local __stop = __at + #__sep - 1; __out[#__out + 1] = string.sub(__s, __start, __stop); __start = __stop + 1 end; __out.__next = 1; return __out end)()"
+    )
+}
 impl<'a> Emitter<'a> {
     pub(super) fn string_method(
         &mut self,
@@ -74,7 +110,7 @@ impl<'a> Emitter<'a> {
             }
             "find" if !matches!(args.first(), Some(Expr::Closure(_))) => {
                 let needle = self.expr(arg(args, 0, call)?)?.0;
-                if !matches!(ty.base, Base::Str | Base::Text) {
+                if !ty.is_string() && ty.base != Base::Value {
                     return Err(Error::at(
                         call.method.span(),
                         "find() needs a string receiver",
@@ -98,7 +134,7 @@ impl<'a> Emitter<'a> {
             )),
             "rfind" => {
                 let needle = self.expr(arg(args, 0, call)?)?.0;
-                if !matches!(ty.base, Base::Str | Base::Text) {
+                if !ty.is_string() && ty.base != Base::Value {
                     return Err(Error::at(
                         call.method.span(),
                         "rfind() needs a string receiver",
@@ -113,7 +149,7 @@ impl<'a> Emitter<'a> {
             }
             "split_once" => {
                 let separator = self.expr(arg(args, 0, call)?)?.0;
-                if !matches!(ty.base, Base::Str | Base::Text) {
+                if !ty.is_string() && ty.base != Base::Value {
                     return Err(Error::at(
                         call.method.span(),
                         "split_once() needs a string receiver",
@@ -121,14 +157,14 @@ impl<'a> Emitter<'a> {
                 }
                 Ok((
                     format!(
-                        "(function() local __s = {receiver}; local __at = string.find(__s, {separator}, 1, true); if not __at then return nil end; return {{ string.sub(__s, 1, __at - 1), string.sub(__s, __at + #{separator}) }} end)()"
+                        "(function() local __s, __sep = {receiver}, {separator}; local __at = string.find(__s, __sep, 1, true); if not __at then return nil end; return {{ string.sub(__s, 1, __at - 1), string.sub(__s, __at + #__sep) }} end)()"
                     ),
                     Ty::opt(Base::List),
                 ))
             }
             "rsplit" => {
                 let separator = self.expr(arg(args, 0, call)?)?.0;
-                if !matches!(ty.base, Base::Str | Base::Text) {
+                if !ty.is_string() && ty.base != Base::Value {
                     return Err(Error::at(
                         call.method.span(),
                         "rsplit() needs a string receiver",
@@ -270,12 +306,25 @@ impl<'a> Emitter<'a> {
                     Ty::OPT_INT,
                 ))
             }
-            "is_char_boundary" => Err(Error::at(
-                call.method.span(),
-                format!(
-                    "`{method}` has no Luau equivalent and is not supported by the Luau compiler"
-                ),
-            )),
+            "is_char_boundary" => {
+                if !ty.is_string() && ty.base != Base::Value {
+                    return Err(Error::at(
+                        call.method.span(),
+                        "`is_char_boundary` needs a string receiver and is not supported by the Luau compiler for other receivers",
+                    ));
+                }
+                let index = self.expr(arg(args, 0, call)?)?.0;
+                let start = call.method.span().start();
+                Ok((
+                    format!(
+                        "(function() local __s, __n = {receiver}, math.floor({index}); if __n < 0 or __n > #__s then error(\"{}.rs:{}:{}: byte index out of bounds\") end; if __n == #__s then return true end; local __b = string.byte(__s, __n + 1); return not (__b >= 128 and __b <= 191) end)()",
+                        self.module,
+                        start.line,
+                        start.column + 1,
+                    ),
+                    Ty::BOOL,
+                ))
+            }
             "to_string_lossy" | "display" => Ok((receiver.to_owned(), Ty::STR)),
             "strip_prefix" => {
                 let prefix = self.expr(arg(args, 0, call)?)?.0;
@@ -292,6 +341,14 @@ impl<'a> Emitter<'a> {
             }
             "trim_matches" | "trim_start_matches" | "trim_end_matches" => {
                 let argument = arg(args, 0, call)?;
+                if char_is_whitespace_arg(argument) {
+                    let trimmed = unicode_ws_trim(
+                        receiver,
+                        method != "trim_end_matches",
+                        method != "trim_start_matches",
+                    );
+                    return Ok(Some((trimmed, Ty::STR)));
+                }
                 let pattern = self.char_class(argument, call)?;
                 let leading = quote(&format!("^{pattern}+"));
                 let trailing = quote(&format!("{pattern}+$"));
@@ -586,6 +643,32 @@ impl<'a> Emitter<'a> {
                 ),
                 Ty::INT,
             )),
+            "split_at" if ty.is_string() || ty.base == Base::Value => {
+                let index = self.expr(arg(args, 0, call)?)?.0;
+                let start = call.method.span().start();
+                Ok((
+                    format!(
+                        "(function() local __s, __n = {receiver}, math.floor({index}); if __n < 0 or __n > #__s then error(\"{}.rs:{}:{}: byte index out of bounds\") end; if __n ~= #__s then local __b = string.byte(__s, __n + 1); if __b >= 128 and __b <= 191 then error(\"{}.rs:{}:{}: not a char boundary\") end end; return {{ string.sub(__s, 1, __n), string.sub(__s, __n + 1) }} end)()",
+                        self.module,
+                        start.line,
+                        start.column + 1,
+                        self.module,
+                        start.line,
+                        start.column + 1,
+                    ),
+                    Ty::STRING_LIST,
+                ))
+            }
+            "split_inclusive" if ty.is_string() || ty.base == Base::Value => {
+                if matches!(args.first(), Some(Expr::Closure(_))) {
+                    return Err(Error::at(
+                        call.method.span(),
+                        "split_inclusive() needs a string separator",
+                    ));
+                }
+                let separator = self.expr(arg(args, 0, call)?)?.0;
+                Ok((inclusive_split(receiver, &separator), Ty::LIST))
+            }
             _ => return Ok(None),
         };
         Ok(Some(value?))

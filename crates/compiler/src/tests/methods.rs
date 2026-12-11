@@ -269,8 +269,8 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 "#;
     let compiled = compile_ok(handler, "handler", EntryKind::Service);
     assert!(
-        compiled.source.contains("__t1[__t4]")
-            && compiled.source.contains("__t1.__next = __t4"),
+        compiled.source.contains("__t1[__t5]")
+            && compiled.source.contains("__t1.__next = __t5 + 1"),
         "{}",
         compiled.source
     );
@@ -437,7 +437,7 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
-fn bails_on_char_boundary_and_char_indices() {
+fn compiles_char_boundary_and_char_indices() {
     let boundary = r#"
 fn handler(ctx: &Context) -> Result<Vec<Op>> {
     let text = ctx.payload_str("text").unwrap_or_default();
@@ -445,15 +445,12 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(format!("{inside}"))])
 }
 "#;
-    let error =
-        compile(&source(boundary), &options("handler", EntryKind::Service))
-            .expect_err("bails");
+    let compiled = compile_ok(&source(boundary), "handler", EntryKind::Service);
     assert!(
-        error.message.contains("is_char_boundary"),
+        compiled.source.contains("string.byte(__s, __n + 1)"),
         "{}",
-        error.message
+        compiled.source
     );
-
     let indices = r#"
 fn handler(ctx: &Context) -> Result<Vec<Op>> {
     let text = ctx.payload_str("text").unwrap_or_default();

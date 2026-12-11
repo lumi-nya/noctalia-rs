@@ -279,18 +279,16 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
         let _ = index;
         let _ = value;
     }
-    Ok(Vec::new())
+    Ok(vec![Op::log(format!("{}", counts.len()))])
 }
 "#;
-    let error =
-        compile(&source(enumerated), &options("handler", EntryKind::Service))
-            .expect_err("bails");
+    let compiled =
+        compile_ok(&source(enumerated), "handler", EntryKind::Service);
     assert!(
-        error.message.contains("needs a list, not a map"),
+        compiled.source.contains("table.sort(__keys"),
         "{}",
-        error.message
+        compiled.source
     );
-    assert!(error.line > 0 && error.column > 0);
 }
 
 #[test]

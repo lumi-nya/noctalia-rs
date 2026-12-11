@@ -265,17 +265,19 @@ impl<'a> Emitter<'a> {
     /// `Option::map` and friends on the combinator path.
     fn adaptor_shaped(&self, expr: &Expr) -> bool {
         match strip_reference(expr) {
-            Expr::MethodCall(call) => match call.method.to_string().as_str() {
-                "iter" | "into_iter" | "values" | "keys" | "chars"
-                | "bytes" | "lines" | "split" | "split_whitespace"
-                | "splitn" | "match_indices" | "rsplit" => true,
-                "map" | "filter" | "filter_map" | "flat_map" | "take"
-                | "skip" | "take_while" | "skip_while" | "zip" | "chain"
-                | "enumerate" | "rev" | "flatten" | "copied" | "cloned" => {
-                    self.adaptor_shaped(&call.receiver)
+            Expr::MethodCall(call) => {
+                match call.method.to_string().as_str() {
+                    "iter" | "into_iter" | "values" | "keys" | "chars"
+                    | "bytes" | "lines" | "split" | "split_whitespace"
+                    | "splitn" | "match_indices" | "rsplit"
+                    | "split_inclusive" => true,
+                    "map" | "filter" | "filter_map" | "flat_map" | "take"
+                    | "skip" | "take_while" | "skip_while" | "zip"
+                    | "chain" | "enumerate" | "rev" | "flatten" | "copied"
+                    | "cloned" => self.adaptor_shaped(&call.receiver),
+                    _ => false,
                 }
-                _ => false,
-            },
+            }
             Expr::Range(_) | Expr::Array(_) => true,
             Expr::Macro(mac) => macro_name(mac) == "vec",
             _ => false,
@@ -374,6 +376,7 @@ impl<'a> Emitter<'a> {
             emitter.line(&format!("table.insert({table}, {value})"));
             Ok(())
         })?;
+        self.line(&format!("{table}.__next = 1"));
         Ok(table)
     }
     fn expr_element_ty(&self, expr: &Expr) -> Ty {
@@ -1143,7 +1146,7 @@ impl<'a> Emitter<'a> {
                     };
                     return self.emit_iter(&call.receiver, pair, &inner);
                 }
-                "splitn" | "match_indices" => {
+                "splitn" | "match_indices" | "split_inclusive" => {
                     let args = call.args.iter().collect::<Vec<_>>();
                     let (text, ty) = self.expr(&call.receiver)?;
                     let (list, _) = self

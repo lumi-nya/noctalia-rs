@@ -554,9 +554,28 @@ impl<'a> Emitter<'a> {
             "values" if matches!(ty.base, Base::Value | Base::Table) => {
                 let values = self.temp();
                 self.line(&format!(
-                    "local {values} = (function() local __keys = {{}} for __key in pairs({receiver}) do __keys[#__keys + 1] = __key end table.sort(__keys, function(a, b) return tostring(a) < tostring(b) end) local __out = {{}} for __index, __key in ipairs(__keys) do __out[__index] = {receiver}[__key] end return __out end)()"
+                    "local {values} = (function() local __keys = {{}} for __key in pairs({receiver}) do __keys[#__keys + 1] = __key end table.sort(__keys, function(a, b) return tostring(a) < tostring(b) end) local __out = {{}} for __index, __key in ipairs(__keys) do __out[__index] = {receiver}[__key] end __out.__next = 1; return __out end)()"
                 ));
                 Ok((values, Ty::LIST))
+            }
+            "iter" | "into_iter"
+                if matches!(ty.base, Base::List | Base::Value) =>
+            {
+                Ok((
+                    format!(
+                        "(function() local __src = {receiver}; if type(__src) ~= \"table\" or #__src == 0 then return __src end; local __out = {{}}; for __i = 1, #__src do __out[__i] = __src[__i] end; __out.__next = 1; return __out end)()"
+                    ),
+                    ty,
+                ))
+            }
+            "iter" | "into_iter" if ty.base == Base::Table => Ok((
+                format!(
+                    "(function() local __src = {receiver}; local __keys = {{}}; for __key in pairs(__src) do __keys[#__keys + 1] = __key end; table.sort(__keys, function(a, b) return tostring(a) < tostring(b) end); local __out = {{}}; for __i = 1, #__keys do __out[__i] = {{ __keys[__i], __src[__keys[__i]] }} end; __out.__next = 1; return __out end)()"
+                ),
+                Ty::LIST,
+            )),
+            "iter" | "into_iter" if ty.base == Base::Bytes => {
+                Ok((super::string::byte_table(receiver), Ty::LIST))
             }
             "iter" | "into_iter" | "values" => Ok((receiver.to_owned(), ty)),
             "next" => {
@@ -565,23 +584,36 @@ impl<'a> Emitter<'a> {
                 let receiver = staged.clone();
                 let value = self.temp();
                 let meta = self.temp();
-                let cursor = self.temp();
+                let mark = self.temp();
+                let index = self.temp();
                 self.line(&format!("local {meta} = getmetatable({receiver})"));
                 self.line(&format!(
-                    "local {cursor} = ((type({meta}) == \"table\" and {meta}.{CURSOR_MARKER} ~= nil and {meta}.{CURSOR_MARKER}) or (type({meta}) == \"table\" and {meta}.{ARRAY_MARKER} and 0) or {receiver}.__next or 0) + 1"
+                    "local {mark} = type({meta}) == \"table\" and {meta}.{CURSOR_MARKER} or nil"
                 ));
-                self.line(&format!("local {value} = {receiver}[{cursor}]"));
+                self.line(&format!("local {index}"));
+                self.line(&format!("if {mark} ~= nil then"));
+                self.indent = self.indent.saturating_add(1);
+                self.line(&format!("{index} = {mark} + 1"));
+                self.indent = self.indent.saturating_sub(1);
+                self.line("else");
+                self.indent = self.indent.saturating_add(1);
+                self.line(&format!("{index} = {receiver}.__next or 1"));
+                self.indent = self.indent.saturating_sub(1);
+                self.line("end");
+                self.line(&format!("local {value} = {receiver}[{index}]"));
                 self.line(&format!("if {value} ~= nil then"));
                 self.indent = self.indent.saturating_add(1);
                 self.line(&format!(
                     "if type({meta}) == \"table\" and {meta}.{CURSOR_MARKER} ~= nil then"
                 ));
                 self.indent = self.indent.saturating_add(1);
-                self.line(&format!("{meta}.{CURSOR_MARKER} = {cursor}"));
+                self.line(&format!("{meta}.{CURSOR_MARKER} = {index}"));
                 self.indent = self.indent.saturating_sub(1);
-                self.line(&format!("elseif {receiver}.__next ~= nil then"));
+                self.line("else");
                 self.indent = self.indent.saturating_add(1);
-                self.line(&format!("{receiver}.__next = {cursor}"));
+                self.line(&format!(
+                    "if {receiver}.__next ~= nil then {receiver}.__next = {index} + 1 end"
+                ));
                 self.indent = self.indent.saturating_sub(1);
                 self.line("end");
                 self.indent = self.indent.saturating_sub(1);
