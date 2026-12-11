@@ -394,9 +394,10 @@ fn parse_tokens(
                 if separator.is_some() {
                     at = at.saturating_add(1);
                 }
-                let once = match trees.get(at) {
-                    Some(token) if is_punct(token, '+') => true,
-                    Some(token) if is_punct(token, '*') => false,
+                let (once, at_most_one) = match trees.get(at) {
+                    Some(token) if is_punct(token, '+') => (true, false),
+                    Some(token) if is_punct(token, '*') => (false, false),
+                    Some(token) if is_punct(token, '?') => (false, true),
                     _ => {
                         return Err(Error::at(
                             span,
@@ -409,7 +410,7 @@ fn parse_tokens(
                     pattern: inner,
                     separator: separator.cloned(),
                     once,
-                    at_most_one: false,
+                    at_most_one,
                 });
             }
             TokenTree::Ident(name) => {
@@ -1382,6 +1383,13 @@ mod tests {
     fn a_zero_or_one_repetition_matches_zero_and_one() {
         let output = expand(
             "macro_rules! maybe { ($($x:literal)?) => { vec![$($x),*] }; } fn main() { let _ = maybe!(); let _ = maybe!(7); }",
+        );
+        assert!(output.contains("vec ! [7]"), "{output}");
+    }
+    #[test]
+    fn a_separated_zero_or_one_repetition_expands() {
+        let output = expand(
+            "macro_rules! maybe { ($($x:literal),?) => { vec![$($x),*] }; } fn main() { let _ = maybe!(); let _ = maybe!(7); }",
         );
         assert!(output.contains("vec ! [7]"), "{output}");
     }

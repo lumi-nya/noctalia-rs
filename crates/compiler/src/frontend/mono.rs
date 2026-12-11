@@ -1571,9 +1571,22 @@ fn dispatch_file(
         let Item::Fn(function) = item else {
             continue;
         };
+        if !function.sig.generics.params.is_empty() {
+            continue;
+        }
         let scope = types::locals(&function.sig, &function.block, signatures);
+        let mut syn_scope = syn_locals(&function.sig);
+        for statement in &function.block.stmts {
+            if let syn::Stmt::Local(local) = statement
+                && let syn::Pat::Type(typed) = &local.pat
+                && let syn::Pat::Ident(ident) = &*typed.pat
+            {
+                syn_scope.insert(ident.ident.to_string(), (*typed.ty).clone());
+            }
+        }
         let mut dispatcher = Dispatch {
             scope: &scope,
+            syn_scope: &syn_scope,
             signatures,
             method_defs,
             traits,
@@ -1590,6 +1603,7 @@ fn dispatch_file(
 
 struct Dispatch<'a> {
     scope: &'a HashMap<String, Ty>,
+    syn_scope: &'a BTreeMap<String, Type>,
     signatures: &'a Signatures,
     method_defs: &'a BTreeMap<(String, String), MethodDef>,
     traits: &'a Traits,
@@ -1734,7 +1748,82 @@ impl Dispatch<'_> {
                 self.signatures,
             ));
         }
-        None
+        if let Some(Expr::Closure(closure)) = fallback
+            && let Some(class) = restricted(&types::infer(
+                &closure.body,
+                self.scope,
+                self.signatures,
+            ))
+        {
+            return Some(class);
+        }
+        self.element_class_syn(receiver)
+    }
+
+    fn element_class_syn(&self, receiver: &Expr) -> Option<String> {
+        fn element_of(ty: &Type, pick: &str) -> Option<Type> {
+            match strip_ref_type(ty) {
+                Type::Path(path) => {
+                    let segment = path.path.segments.last()?;
+                    let syn::PathArguments::AngleBracketed(args) =
+                        &segment.arguments
+                    else {
+                        return None;
+                    };
+                    let types: Vec<Type> = args
+                        .args
+                        .iter()
+                        .filter_map(|arg| match arg {
+                            GenericArgument::Type(ty) => Some(ty.clone()),
+                            _ => None,
+                        })
+                        .collect();
+                    match pick {
+                        "values" | "get" => types.get(1).cloned(),
+                        _ => types.into_iter().next(),
+                    }
+                }
+                Type::Slice(slice) if !pick.is_empty() => {
+                    Some((*slice.elem).clone())
+                }
+                Type::Array(array) if !pick.is_empty() => {
+                    Some((*array.elem).clone())
+                }
+                _ => None,
+            }
+        }
+        let empty: BTreeMap<String, syn::ItemFn> = BTreeMap::new();
+        let stripped = strip_reference(receiver);
+        let (base, pick) = match &stripped {
+            Expr::MethodCall(call)
+                if matches!(
+                    call.method.to_string().as_str(),
+                    "iter" | "cloned" | "values" | "keys"
+                ) =>
+            {
+                (
+                    call.receiver.as_ref(),
+                    if call.method == "values" {
+                        "values"
+                    } else {
+                        "iter"
+                    },
+                )
+            }
+            Expr::MethodCall(call) if call.method == "get" => {
+                (call.receiver.as_ref(), "get")
+            }
+            _ => (receiver, ""),
+        };
+        let base_ty = infer_syn_type(
+            base,
+            self.syn_scope,
+            self.signatures,
+            &empty,
+            &empty,
+        )?;
+        let element = element_of(&base_ty, pick)?;
+        type_class_name(&element)
     }
 
     fn dispatch(&mut self, call: &syn::ExprMethodCall) -> Option<Expr> {
@@ -2202,6 +2291,49 @@ mod tests {
         assert_eq!(report.specializations.len(), 2, "{report:?}");
         assert!(source.contains("Vec < i32 >"), "{source}");
         assert!(source.contains("Vec < String >"), "{source}");
+    }
+    #[test]
+    fn a_generic_clone_call_lowers_through_its_specialization() {
+        let (report, source) = lowered(
+            "fn dup<T: Clone>(v: &T) -> usize { let _ = Clone::clone(v); 1 } fn main() { let _ = dup(&1i32); }",
+        );
+        assert_eq!(report.specializations.len(), 1, "{report:?}");
+        assert!(source.contains("__mono_dup_1"), "{source}");
+        assert!(source.contains("v . clone ()"), "{source}");
+    }
+
+    #[test]
+    fn a_generic_clone_call_without_a_proven_impl_fails_closed() {
+        let error = lowered_err(
+            "struct W; fn dup<T: Clone>(v: &T) -> usize { let _ = Clone::clone(v); 1 } fn main() { let w = W; let _ = dup(&w); }",
+        );
+        assert!(error.message.contains("Clone"), "{error:?}");
+        assert!(error.line > 0, "{error:?}");
+    }
+
+    #[test]
+    fn a_generic_fn_value_clone_lowers_through_its_specialization() {
+        let (report, source) = lowered(
+            "fn first<T>(values: &Vec<T>) -> usize { values.iter().map(Clone::clone).count() } fn main() { let _ = first(&vec![1i32]); }",
+        );
+        assert_eq!(report.specializations.len(), 1, "{report:?}");
+        assert!(source.contains("__trait_value"), "{source}");
+    }
+
+    #[test]
+    fn a_derived_clone_element_map_lowers_from_an_annotation() {
+        let (_, source) = lowered(
+            "#[derive(Clone)] struct Widget { label: String } fn main() { let widgets: Vec<Widget> = vec![Widget { label: String::new() }]; let _ = widgets.iter().map(Clone::clone).count(); }",
+        );
+        assert!(source.contains("__trait_value"), "{source}");
+    }
+
+    #[test]
+    fn a_display_impl_proves_to_string() {
+        let (_, source) = lowered(
+            "struct W; impl core::fmt::Display for W { fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result { Ok(()) } } fn main() { let w = W; let _ = ToString::to_string(&w); }",
+        );
+        assert!(source.contains("to_string"), "{source}");
     }
     #[test]
     fn a_default_does_not_cover_an_unproven_argument() {

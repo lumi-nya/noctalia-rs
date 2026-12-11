@@ -1086,7 +1086,7 @@ impl ItemIndex {
     }
 }
 
-fn derive_traits(attrs: &[syn::Attribute]) -> Vec<String> {
+pub(super) fn derive_traits(attrs: &[syn::Attribute]) -> Vec<String> {
     let mut found = Vec::new();
     for attr in attrs {
         if !attr.path().is_ident("derive") {
@@ -1403,9 +1403,16 @@ impl Resolver<'_> {
                 }
             }
             Ok(None) => {
-                if segments[1] == "default"
-                    && self.index.proven_trait(self.unit, &last_name, "Default")
-                {
+                if (match segments[1].as_str() {
+                    "default" => Some("Default"),
+                    "clone" => Some("Clone"),
+                    "to_owned" => Some("ToOwned"),
+                    "to_string" => Some("ToString"),
+                    _ => None,
+                })
+                .is_some_and(|trait_name| {
+                    self.index.proven_trait(self.unit, &last_name, trait_name)
+                }) {
                     let declared =
                         match self.index.type_binding(self.unit, &last_name, 0)
                         {
@@ -1852,11 +1859,17 @@ impl VisitMut for Resolver<'_> {
                         || self.index.imports_name(self.unit, &first)
                     {
                         // Prelude and imported library types are gated downstream.
-                    } else if last == "default"
-                        && self
-                            .generic_bounds
-                            .contains(&(first.clone(), "Default".to_owned()))
-                    {
+                    } else if (match last.as_str() {
+                        "default" => Some("Default"),
+                        "clone" => Some("Clone"),
+                        "to_owned" => Some("ToOwned"),
+                        "to_string" => Some("ToString"),
+                        _ => None,
+                    })
+                    .is_some_and(|trait_name| {
+                        self.generic_bounds
+                            .contains(&(first.clone(), trait_name.to_owned()))
+                    }) {
                         // Proven at specialization time in mono, where the
                         // concrete type and its Default impl are both known.
                     } else if matches!(

@@ -315,11 +315,11 @@ impl Traits {
                 let derived_owner = match item {
                     Item::Struct(item) => Some((
                         item.ident.to_string(),
-                        derive_traits(&item.attrs),
+                        super::names::derive_traits(&item.attrs),
                     )),
                     Item::Enum(item) => Some((
                         item.ident.to_string(),
-                        derive_traits(&item.attrs),
+                        super::names::derive_traits(&item.attrs),
                     )),
                     _ => None,
                 };
@@ -338,6 +338,17 @@ impl Traits {
     /// True only when an explicit trait impl, a derive, or a known std impl
     /// proves `trait_name` for `class`. Nothing is guessed from a bound.
     pub(super) fn proven(&self, class: &str, trait_name: &str) -> bool {
+        self.impls
+            .contains(&(class.to_owned(), trait_name.to_owned()))
+            || self
+                .derived
+                .get(class)
+                .is_some_and(|traits| traits.contains(trait_name))
+            || std_proven(class, trait_name)
+            || (trait_name == "ToString" && self.proven_one(class, "Display"))
+    }
+
+    fn proven_one(&self, class: &str, trait_name: &str) -> bool {
         self.impls
             .contains(&(class.to_owned(), trait_name.to_owned()))
             || self
@@ -429,7 +440,7 @@ pub(super) fn std_proven(class: &str, trait_name: &str) -> bool {
                         | "Value"
                 )
         }
-        "ToString" => {
+        "ToString" | "Display" => {
             primitive
                 || matches!(
                     class,
@@ -444,22 +455,6 @@ pub(super) fn std_proven(class: &str, trait_name: &str) -> bool {
         }
         _ => false,
     }
-}
-
-fn derive_traits(attrs: &[syn::Attribute]) -> Vec<String> {
-    let mut found = Vec::new();
-    for attr in attrs {
-        if !attr.path().is_ident("derive") {
-            continue;
-        }
-        let _ = attr.parse_nested_meta(|meta| {
-            if let Some(last) = meta.path.segments.last() {
-                found.push(last.ident.to_string());
-            }
-            Ok(())
-        });
-    }
-    found
 }
 
 /// All inherent and trait impl methods, keyed by `(receiver, method)`.
