@@ -217,7 +217,11 @@ impl<'a> Emitter<'a> {
                     format!(
                         "(string.sub({value}, -#{suffix_local}) == {suffix_local} and string.sub({value}, 1, #{value} - #{suffix_local}) or nil)"
                     ),
-                    Ty::OPT_STR,
+                    if ty.base == Base::Bytes {
+                        Ty::opt(Base::Bytes)
+                    } else {
+                        Ty::OPT_STR
+                    },
                 ))
             }
             "is_ascii_uppercase" => Ok((
@@ -348,7 +352,11 @@ impl<'a> Emitter<'a> {
                     format!(
                         "(string.sub({value}, 1, #{prefix_local}) == {prefix_local} and string.sub({value}, #{prefix_local} + 1) or nil)"
                     ),
-                    Ty::OPT_STR,
+                    if ty.base == Base::Bytes {
+                        Ty::opt(Base::Bytes)
+                    } else {
+                        Ty::OPT_STR
+                    },
                 ))
             }
             "trim_matches" | "trim_start_matches" | "trim_end_matches" => {

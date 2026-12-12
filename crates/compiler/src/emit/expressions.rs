@@ -952,10 +952,7 @@ impl<'a> Emitter<'a> {
                 Ok((quote(&value.value().to_string()), Ty::STR))
             }
             Lit::Byte(value) => Ok((value.value().to_string(), Ty::INT)),
-            Lit::ByteStr(value) => Err(Error::at(
-                value.span(),
-                "byte strings are not supported by the Luau compiler",
-            )),
+            Lit::ByteStr(value) => Ok((quote_bytes(&value.value()), Ty::BYTES)),
             other => Err(Error::at(other.span(), "unsupported literal")),
         }
     }

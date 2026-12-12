@@ -24,7 +24,8 @@ use crate::events;
 use crate::program::{Program, typed_args};
 use crate::{
     Error, NativeFn, NativeMode, NativeParam, NativeParamKind, NativePass,
-    StrictOptions, is_context, is_identifier, is_luau_keyword, quote, sanitize,
+    StrictOptions, is_context, is_identifier, is_luau_keyword, quote,
+    quote_bytes, sanitize,
 };
 
 mod batch;

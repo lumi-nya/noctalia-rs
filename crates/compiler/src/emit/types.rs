@@ -218,9 +218,7 @@ pub(super) fn constant(expr: &Expr) -> Option<(String, Ty)> {
             Lit::Str(value) => (quote(&value.value()), Ty::STR),
             Lit::Char(value) => (quote(&value.value().to_string()), Ty::STR),
             Lit::Byte(value) => (value.value().to_string(), Ty::INT),
-            Lit::ByteStr(value) => {
-                (quote(&String::from_utf8_lossy(&value.value())), Ty::STR)
-            }
+            Lit::ByteStr(value) => (quote_bytes(&value.value()), Ty::BYTES),
             Lit::Int(value) => (value.base10_digits().to_owned(), Ty::INT),
             Lit::Float(value) => (value.base10_digits().to_owned(), Ty::FLOAT),
             Lit::Bool(value) => (
