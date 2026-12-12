@@ -356,6 +356,33 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
+fn host_start_in_a_condition_inside_an_inlined_helper_stays_rejected_in_auto() {
+    let handler = r#"
+fn configure(ctx: &Context, ops: &mut Vec<Op>) {
+    if !ctx.run_stream_start(json!(["tail"]), "stream") {
+        ops.push(Op::log("failed"));
+    }
+}
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let mut ops = Vec::new();
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        configure(ctx, &mut ops);
+    });
+    Ok(ops)
+}
+"#;
+    let error =
+        compile(&source(handler), &options("handler", EntryKind::Service))
+            .expect_err("condition use inside a helper bails in auto");
+    assert!(
+        error.message.contains("must be discarded"),
+        "{}",
+        error.message
+    );
+}
+
+#[test]
 fn compiles_character_sets_and_slices() {
     let handler = r#"
 fn is_space(ch: char) -> bool {

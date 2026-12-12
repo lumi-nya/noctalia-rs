@@ -152,6 +152,41 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
+fn compiles_osd_wallpaper_reveal_and_terminal_ops() {
+    let handler = r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let _ = ctx.now_ms;
+    Ok(vec![
+        Op::osd("music", "value", None),
+        Op::osd("music", "value", Some(json!({ "timeout": 3 }))),
+        Op::set_wallpaper("/wall.png"),
+        Op::set_wallpaper_on("DP-1", "/wall.png"),
+        Op::reveal_path("/file"),
+        Op::run_in_terminal("htop"),
+    ])
+}
+"#;
+    let compiled = compile_ok(handler, "handler", EntryKind::Service);
+    for needle in [
+        "noctalia.osd.show(\"music\", \"value\", nil)",
+        "noctalia.osd.show(\"music\", \"value\", { timeout = 3 })",
+        "noctalia.setWallpaper(\"/wall.png\")",
+        "noctalia.setWallpaper(\"DP-1\", \"/wall.png\")",
+        "noctalia.revealPath(\"/file\")",
+        "noctalia.runInTerminal(\"htop\")",
+    ] {
+        assert!(
+            compiled.source.contains(needle),
+            "missing {needle}\n{}",
+            compiled.source
+        );
+    }
+    let strict = compile_strict(handler).expect("strict ops compile");
+    assert!(strict.contains("noctalia.osd.show("), "{strict}");
+    assert!(strict.contains("noctalia.runInTerminal("), "{strict}");
+}
+
+#[test]
 fn orders_mapped_payload_params_like_the_callback() {
     let handler = r#"
 fn handler(ctx: &Context) -> Result<Vec<Op>> {

@@ -2529,7 +2529,7 @@ impl<'a> Emitter<'a> {
                 Ok((format!("({value})"), Ty::BOOL))
             }
             "run_async_start" | "run_stream_start" | "http_start" => {
-                if !self.in_statement {
+                if !self.in_statement || (self.condition_depth > 0 && !self.value_needed) {
                     return Err(Error::at(
                         call.method.span(),
                         format!(
