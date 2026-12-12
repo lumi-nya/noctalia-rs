@@ -226,3 +226,69 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
         "{error:?}"
     );
 }
+
+#[test]
+fn strict_mut_method_byte_slice_param_get_range_unwrap_or_runs() {
+    let handler = r#"
+struct Scan { first: bool }
+impl Scan {
+    fn line_bytes(&mut self, raw: &[u8], ascii: bool) -> String {
+        let line = match raw.last() {
+            Some(b'\r') => raw.get(..raw.len().saturating_sub(1)).unwrap_or(&[]),
+            _ => raw,
+        };
+        if ascii {
+            self.first = false;
+        }
+        format!("{}:{}:{}", line.len(), line.first().copied().unwrap_or(0), line.last().copied().unwrap_or(0))
+    }
+}
+fn feed_line(scan: &mut Scan, line: &[u8]) -> String {
+    scan.line_bytes(line, true)
+}
+fn scan_bytes(bytes: &[u8]) -> String {
+    let mut scan = Scan { first: true };
+    feed_line(&mut scan, bytes)
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let cr_hit = scan_bytes("abc\r".as_bytes());
+    let plain = scan_bytes("abc".as_bytes());
+    let saturating_zero = scan_bytes("\r".as_bytes());
+    let empty = scan_bytes("".as_bytes());
+    let one = scan_bytes("a\r".as_bytes());
+    Ok(vec![Op::log(format!("{cr_hit}|{plain}|{saturating_zero}|{empty}|{one}"))])
+}
+"#;
+    let source = strict_source(handler, EntryKind::Service);
+    luau_parses(&source);
+    let values = message(&ops(&source, "update", json!({})));
+    assert!(
+        !values.is_empty()
+            && values
+                .iter()
+                .all(|value| value == "3:97:99|3:97:99|0:0:0|0:0:0|1:97:97"),
+        "{values:?}"
+    );
+}
+
+#[test]
+fn strict_method_unproven_value_param_slice_get_still_fails_closed() {
+    let handler = r#"
+struct Scan { first: bool }
+impl Scan {
+    fn head_len(&mut self, text: Box<str>) -> usize {
+        text.get(..1).unwrap_or("").len()
+    }
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut scan = Scan { first: true };
+    let value = scan.head_len(Box::new("aéx".to_owned()));
+    Ok(vec![Op::log(format!("{value}"))])
+}
+"#;
+    let error = try_strict_source(handler).expect_err("compile must fail");
+    assert!(
+        error.line > 0 && error.message.contains("unsupported expression"),
+        "{error:?}"
+    );
+}
