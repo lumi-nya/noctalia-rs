@@ -747,15 +747,25 @@ impl<'a> Emitter<'a> {
         } else {
             Vec::new()
         };
-        let param_byte_slices: Vec<bool> =
-            if bindings.len() == typed_args(&helper.function).len() {
-                typed_args(&helper.function)
-                    .iter()
-                    .map(|(_, ty)| super::declared_byte_slice_type(ty))
-                    .collect()
-            } else {
-                Vec::new()
-            };
+        // Keyed by parameter name, not binding index: method calls
+        // prepend a synthetic `self` binding, so binding positions sit
+        // one past `typed_args` positions and a length gate drops every
+        // mark. `typed_args` excludes the receiver, so a method's `raw`
+        // parameter never matched its mark and `get(range)` on it fell
+        // through as unsupported.
+        let param_byte_slices: HashMap<String, bool> =
+            typed_args(&helper.function)
+                .iter()
+                .filter_map(|(pattern, ty)| {
+                    let Pat::Ident(pattern) = pattern else {
+                        return None;
+                    };
+                    Some((
+                        pattern.ident.to_string(),
+                        super::declared_byte_slice_type(ty),
+                    ))
+                })
+                .collect();
         for (index, binding) in bindings.into_iter().enumerate() {
             match binding {
                 Binding::Context(name) => {
@@ -801,7 +811,7 @@ impl<'a> Emitter<'a> {
                         self.tuple_expr_shapes.insert(name.clone(), shapes);
                     }
                     self.push(&name, ty);
-                    if param_byte_slices.get(index).copied().unwrap_or(false) {
+                    if param_byte_slices.get(&name).copied().unwrap_or(false) {
                         self.mark_byte_slice_proven(&name, true);
                     }
                     self.clear_place_alias(&name);
