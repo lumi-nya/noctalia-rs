@@ -835,7 +835,10 @@ impl<'a> Emitter<'a> {
                             || param_classes.get(index).cloned().flatten(),
                         )
                     {
-                        self.classes.insert(name.clone(), class);
+                        self.classes.insert(name.clone(), class.clone());
+                        if local_name != name {
+                            self.classes.insert(local_name.clone(), class);
+                        }
                     }
                     self.line(&format!("local {lua_name} = {text}"));
                     if scalar && ty.base == Base::Str {

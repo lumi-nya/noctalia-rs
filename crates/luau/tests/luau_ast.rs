@@ -92,3 +92,137 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     let values = message(&ops(&source, "update", json!({})));
     assert!(values.iter().any(|value| value == "[]"), "{values:?}");
 }
+
+fn try_strict_source(
+    handler: &str,
+) -> Result<String, noctalia_rs_compiler::Error> {
+    OptionsBuilder::new("strict")
+        .state_key("strict.state")
+        .kind(EntryKind::Service)
+        .strict(CONFIG)
+        .try_compile(handler)
+        .map(|compiled| compiled.source)
+}
+
+#[test]
+fn strict_mut_method_on_same_name_forwarded_receiver_runs_and_mutates() {
+    let handler = r#"
+struct Scan<'a> { name: Option<&'a str>, first: bool, level: usize }
+impl<'a> Scan<'a> {
+    fn new(name: Option<&'a str>) -> Self {
+        Self { name, first: true, level: 0 }
+    }
+    fn line_bytes(&mut self, raw: &str) -> usize {
+        if self.first {
+            self.first = false;
+            self.level = 7;
+        }
+        raw.len()
+    }
+}
+fn feed_line(scan: &mut Scan<'_>, raw: &str) -> usize {
+    scan.line_bytes(raw)
+}
+fn process(scan: &mut Scan<'_>, raw: &str) -> usize {
+    let out = feed_line(scan, raw);
+    out + 1
+}
+fn handle(scan: &mut Scan<'_>, raw: &str) -> usize {
+    let out = process(scan, raw);
+    out + 1
+}
+fn scan_bytes(raw: &str) -> String {
+    let mut scan = Scan::new(Some("x"));
+    let value = handle(&mut scan, raw);
+    format!("{value}:{}:{}", scan.first, scan.level)
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let value = scan_bytes("abc");
+    Ok(vec![Op::log(value)])
+}
+"#;
+    let source = strict_source(handler, EntryKind::Service);
+    luau_parses(&source);
+    let values = message(&ops(&source, "update", json!({})));
+    assert!(
+        !values.is_empty() && values.iter().all(|value| value == "5:false:7"),
+        "{values:?}"
+    );
+}
+
+#[test]
+fn strict_mut_method_tail_on_same_name_receiver_runs_and_mutates() {
+    let handler = r#"
+struct Counter { n: usize }
+impl Counter {
+    fn bump(&mut self, x: usize) -> usize {
+        self.n += x;
+        self.n
+    }
+}
+fn feed(counter: &mut Counter, x: usize) -> usize {
+    counter.bump(x)
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut counter = Counter { n: 1 };
+    let value = feed(&mut counter, 2);
+    Ok(vec![Op::log(format!("{value}:{}", counter.n))])
+}
+"#;
+    let source = strict_source(handler, EntryKind::Service);
+    luau_parses(&source);
+    let values = message(&ops(&source, "update", json!({})));
+    assert!(
+        !values.is_empty() && values.iter().all(|value| value == "3:3"),
+        "{values:?}"
+    );
+}
+
+#[test]
+fn strict_method_on_unproven_receiver_still_fails_closed() {
+    let handler = r#"
+struct Counter { n: usize }
+impl Counter {
+    fn bump(&mut self) -> usize {
+        self.n
+    }
+}
+fn make() -> Counter {
+    Counter { n: 1 }
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let value = make().bump();
+    Ok(vec![Op::log(format!("{value}"))])
+}
+"#;
+    let error = try_strict_source(handler).expect_err("compile must fail");
+    assert!(
+        error.message.contains("method `bump` is not supported"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn strict_unknown_method_on_proven_receiver_still_fails_closed() {
+    let handler = r#"
+struct Counter { n: usize }
+impl Counter {
+    fn bump(&mut self) -> usize {
+        self.n
+    }
+}
+fn feed(counter: &mut Counter) -> usize {
+    counter.nope()
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let mut counter = Counter { n: 1 };
+    let value = feed(&mut counter);
+    Ok(vec![Op::log(format!("{value}"))])
+}
+"#;
+    let error = try_strict_source(handler).expect_err("compile must fail");
+    assert!(
+        error.message.contains("method `nope` is not supported"),
+        "{error:?}"
+    );
+}
