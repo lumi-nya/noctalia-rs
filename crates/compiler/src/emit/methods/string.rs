@@ -67,9 +67,14 @@ fn char_is_whitespace_arg(expr: &Expr) -> bool {
         && segments.last().is_some_and(|last| last == "is_whitespace")
 }
 
-/// `char::is_whitespace` is the Unicode White_Space property, so trim by
-/// codepoint. A Luau pattern class cannot hold the multibyte members.
-fn unicode_ws_trim(receiver: &str, trim_start: bool, trim_end: bool) -> String {
+/// Trim by a predicate over Unicode codepoints (`__code`). A Luau pattern
+/// class cannot hold the multibyte members of a Unicode predicate.
+fn predicate_trim(
+    receiver: &str,
+    predicate: &str,
+    trim_start: bool,
+    trim_end: bool,
+) -> String {
     let start_scan = if trim_start {
         "while __i <= __j and __ws(__codes[__i]) do __i = __i + 1 end; "
     } else {
@@ -81,10 +86,17 @@ fn unicode_ws_trim(receiver: &str, trim_start: bool, trim_end: bool) -> String {
         ""
     };
     format!(
-        "(function() local __s = {receiver}; local __starts = {{}}; local __codes = {{}}; for __pos, __code in utf8.codes(__s) do __starts[#__starts + 1] = __pos; __codes[#__codes + 1] = __code end; local __ws = function(__code) return (__code == 9 or (__code >= 10 and __code <= 13) or __code == 32 or __code == 133 or __code == 160 or __code == 5760 or (__code >= 8192 and __code <= 8202) or __code == 8232 or __code == 8233 or __code == 8239 or __code == 8287 or __code == 12288) end; local __i, __j = 1, #__codes; {start_scan}{end_scan}if __i > __j then return \"\" end; return string.sub(__s, __starts[__i], (__starts[__j + 1] or (#__s + 1)) - 1) end)()"
+        "(function() local __s = {receiver}; local __starts = {{}}; local __codes = {{}}; for __pos, __code in utf8.codes(__s) do __starts[#__starts + 1] = __pos; __codes[#__codes + 1] = __code end; local __ws = function(__code) return {predicate} end; local __i, __j = 1, #__codes; {start_scan}{end_scan}if __i > __j then return \"\" end; return string.sub(__s, __starts[__i], (__starts[__j + 1] or (#__s + 1)) - 1) end)()"
     )
 }
 
+pub(super) const WS_CODE_PREDICATE: &str = "(__code == 9 or (__code >= 10 and __code <= 13) or __code == 32 or __code == 133 or __code == 160 or __code == 5760 or (__code >= 8192 and __code <= 8202) or __code == 8232 or __code == 8233 or __code == 8239 or __code == 8287 or __code == 12288)";
+
+/// `char::is_whitespace` is the Unicode White_Space property, so trim by
+/// codepoint. A Luau pattern class cannot hold the multibyte members.
+fn unicode_ws_trim(receiver: &str, trim_start: bool, trim_end: bool) -> String {
+    predicate_trim(receiver, WS_CODE_PREDICATE, trim_start, trim_end)
+}
 fn inclusive_split(receiver: &str, separator: &str) -> String {
     format!(
         "(function() local __s, __sep = {receiver}, {separator}; local __out = {{}}; if __sep == \"\" then __out[1] = \"\"; for __pos, __code in utf8.codes(__s) do __out[#__out + 1] = utf8.char(__code) end; __out.__next = 1; return __out end; local __start = 1; while true do local __at = string.find(__s, __sep, __start, true); if not __at then if __start <= #__s then __out[#__out + 1] = string.sub(__s, __start) end; break end; local __stop = __at + #__sep - 1; __out[#__out + 1] = string.sub(__s, __start, __stop); __start = __stop + 1 end; __out.__next = 1; return __out end)()"
@@ -348,6 +360,24 @@ impl<'a> Emitter<'a> {
                         method != "trim_start_matches",
                     );
                     return Ok(Some((trimmed, Ty::STR)));
+                }
+                if let Some(predicate) = self.trim_predicate(argument) {
+                    let trimmed = predicate_trim(
+                        receiver,
+                        &predicate,
+                        method != "trim_end_matches",
+                        method != "trim_start_matches",
+                    );
+                    return Ok(Some((trimmed, Ty::STR)));
+                }
+                if matches!(
+                    strip_reference(argument),
+                    Expr::Closure(_) | Expr::Path(_)
+                ) {
+                    return Err(Error::at(
+                        call.method.span(),
+                        "expected a string or char literal argument",
+                    ));
                 }
                 let pattern = self.char_class(argument, call)?;
                 let leading = quote(&format!("^{pattern}+"));

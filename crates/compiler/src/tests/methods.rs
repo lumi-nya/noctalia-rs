@@ -414,7 +414,62 @@ fn bails_on_character_sets_it_cannot_read() {
     let handler = r#"
 fn handler(ctx: &Context) -> Result<Vec<Op>> {
     let text = ctx.payload_str("text").unwrap_or_default();
-    let unknown = text.trim_matches(|c: char| c == 'a' && c != 'b');
+    let needle = 'a';
+    let unknown = text.trim_matches(|c: char| c == needle);
+    Ok(vec![Op::log(unknown)])
+}
+"#;
+    let error =
+        compile(&source(handler), &options("handler", EntryKind::Service))
+            .expect_err("bails");
+    assert!(
+        error.message.contains("string or char literal"),
+        "{}",
+        error.message
+    );
+}
+
+#[test]
+fn bails_on_trim_predicates_it_cannot_prove() {
+    let handler = r#"
+fn tricky(c: char) -> bool {
+    let hit = c == 'a';
+    hit
+}
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let text = ctx.payload_str("text").unwrap_or_default();
+    let unknown = text.trim_matches(tricky);
+    Ok(vec![Op::log(unknown)])
+}
+"#;
+    let error =
+        compile(&source(handler), &options("handler", EntryKind::Service))
+            .expect_err("bails");
+    assert!(
+        error.message.contains("string or char literal"),
+        "{}",
+        error.message
+    );
+    let handler = r#"
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let text = ctx.payload_str("text").unwrap_or_default();
+    let unknown = text.trim_matches(|c: char| c.is_whitespace() || c.is_digit(16));
+    Ok(vec![Op::log(unknown)])
+}
+"#;
+    let error =
+        compile(&source(handler), &options("handler", EntryKind::Service))
+            .expect_err("bails");
+    assert!(
+        error.message.contains("string or char literal"),
+        "{}",
+        error.message
+    );
+    let handler = r#"
+const LETTER: char = 'a';
+fn handler(ctx: &Context) -> Result<Vec<Op>> {
+    let text = ctx.payload_str("text").unwrap_or_default();
+    let unknown = text.trim_matches(|LETTER: char| LETTER == LETTER);
     Ok(vec![Op::log(unknown)])
 }
 "#;
