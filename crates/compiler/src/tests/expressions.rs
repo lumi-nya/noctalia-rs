@@ -202,10 +202,19 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     Ok(vec![Op::log(format!("{marker}{label}"))])
 }
 "#;
-    let error =
+    let compiled =
         compile(&source(handler), &options("handler", EntryKind::Service))
-            .expect_err("byte string");
-    assert!(error.message.contains("byte strings"), "{}", error.message);
+            .expect("byte literals");
+    assert!(
+        compiled.source.contains("local marker = 35"),
+        "{}",
+        compiled.source
+    );
+    assert!(
+        compiled.source.contains("local label = \"ready\""),
+        "{}",
+        compiled.source
+    );
 }
 
 #[test]

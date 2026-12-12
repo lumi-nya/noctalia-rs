@@ -1921,6 +1921,93 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
+fn strict_byte_string_literals_execute_exact_bytes() {
+    let source = strict_source(
+        r#"
+use noctalia_rs::Bytes;
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let empty: &[u8] = b"";
+    let plain: &[u8] = b"hello";
+    let bom: &[u8] = b"\xef\xbb\xbf";
+    let high: &[u8] = b"\xff\x80\x00a";
+    let quoted: &[u8] = b"\"\\";
+    let escaped: &[u8] = b"a\nb\r\t\0\x41\'";
+    let bom_ok = bom == Bytes::new(vec![239u8, 187, 191]).as_bytes();
+    let high_ok = high == Bytes::new(vec![255u8, 128, 0, 97]).as_bytes();
+    let quoted_ok = quoted == Bytes::new(vec![34u8, 92]).as_bytes();
+    let escaped_ok = escaped == Bytes::new(vec![97u8, 10, 98, 13, 9, 0, 65, 39]).as_bytes();
+    let mut line: &[u8] = b"\xef\xbb\xbfhi";
+    line = line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(line);
+    let plain_line: &[u8] = b"hi";
+    let kept = plain_line.strip_prefix(b"\xef\xbb\xbf").unwrap_or(plain_line);
+    let direct = b"\xff\x80\x00a";
+    let mut total = 0u32;
+    for byte in direct.iter() {
+        total += u32::from(*byte);
+    }
+    let rest = b"\xef\xbb\xbfhi".strip_prefix(b"\xef\xbb\xbf").unwrap_or(b"");
+    let mut rest_total = 0u32;
+    for byte in rest.iter() {
+        rest_total += u32::from(*byte);
+    }
+    Ok(vec![Op::log(format!(
+        "{} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+        empty.len(),
+        plain.len(),
+        bom.len(),
+        high.len(),
+        quoted.len(),
+        escaped.len(),
+        bom_ok,
+        high_ok,
+        quoted_ok,
+        escaped_ok,
+        line.len(),
+        kept.len(),
+        direct[0],
+        direct[2],
+        total,
+        rest[0],
+        rest_total
+    ))])
+}
+"#,
+        EntryKind::Service,
+    );
+    assert_eq!(
+        log_message(&source),
+        "0 5 3 4 2 8 true true true true 2 2 255 0 480 104 209",
+        "{source}"
+    );
+}
+
+#[test]
+fn strict_raw_byte_string_literals_execute_exact_bytes() {
+    let source = strict_source(
+        r###"
+use noctalia_rs::Bytes;
+
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let raw: &[u8] = br#"a"\b"#;
+    let hashed: &[u8] = br##"x"#y"##;
+    let raw_ok = raw == Bytes::new(vec![97u8, 34, 92, 98]).as_bytes();
+    let hashed_ok = hashed == Bytes::new(vec![120u8, 34, 35, 121]).as_bytes();
+    Ok(vec![Op::log(format!(
+        "{} {} {} {}",
+        raw.len(),
+        hashed.len(),
+        raw_ok,
+        hashed_ok
+    ))])
+}
+"###,
+        EntryKind::Service,
+    );
+    assert_eq!(log_message(&source), "4 4 true true", "{source}");
+}
+
+#[test]
 fn strict_rfind_on_a_strip_prefix_rest_execute() {
     let source = strict_source(
         r#"

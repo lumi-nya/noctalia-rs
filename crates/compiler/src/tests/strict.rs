@@ -39,6 +39,23 @@ fn handler(ctx: &Context) -> Result<Vec<Op>> {
 }
 
 #[test]
+fn strict_rejects_a_byte_string_with_an_unmappable_escape() {
+    let handler = r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let bytes: &[u8] = b"\u{61}";
+    Ok(vec![Op::log(format!("{}", bytes.len()))])
+}
+"#;
+    let error = compile_strict_assets(handler, &[])
+        .expect_err("unicode escape in byte string");
+    assert!(error.contains("main:6:"), "{error}");
+    assert!(
+        error.contains("cannot parse string into token stream"),
+        "{error}"
+    );
+}
+
+#[test]
 fn strict_whole_config_and_translations_use_the_build_tables() {
     let handler = r#"
 fn handler(ctx: &Context) -> Result<Vec<Op>> {
