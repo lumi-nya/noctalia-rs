@@ -15,16 +15,16 @@
       "updatedAt": "2026-11-23T00:53:41.071Z"
     },
     "spool_dispatch": {
-      "sha": "4dd806a0e77246874b57f9c4a7bddb3230779e94",
+      "sha": "65529342252d6fb0a9a5d730cfa613bdb84b396f",
       "method": 1,
-      "medianMs": 0.04029649999999999,
-      "worstMedianMs": 0.0412005,
-      "p95Ms": 0.056013,
-      "worstP95Ms": 0.061315,
-      "p99Ms": 0.116065,
-      "worstP99Ms": 0.129212,
+      "medianMs": 0.051602,
+      "worstMedianMs": 0.052118,
+      "p95Ms": 0.06309500000000001,
+      "worstP95Ms": 0.077476,
+      "p99Ms": 0.088984,
+      "worstP99Ms": 0.092389,
       "budgetMs": 10,
-      "updatedAt": "2026-12-10T06:53:25.494Z"
+      "updatedAt": "2026-12-12T03:41:05.749Z"
     },
     "luau_vm_creation": {
       "sha": "b3ce30f0572f9756ed9f8ebc7dd91d0e08dfe84f",
@@ -291,16 +291,16 @@
       "updatedAt": "2026-12-10T14:15:54.320Z"
     },
     "plugin_color_picker_luau": {
-      "sha": "0c512970bed670d88dbe424be422467900a3e4d3",
+      "sha": "65529342252d6fb0a9a5d730cfa613bdb84b396f",
       "method": 1,
-      "medianMs": 0.35250400000000004,
-      "worstMedianMs": 0.355222,
-      "p95Ms": 0.361796,
-      "worstP95Ms": 0.38857200000000003,
-      "p99Ms": 0.366927,
-      "worstP99Ms": 0.40612400000000004,
+      "medianMs": 0.5070245,
+      "worstMedianMs": 0.5125310000000001,
+      "p95Ms": 0.5202660000000001,
+      "worstP95Ms": 0.541775,
+      "p99Ms": 0.527649,
+      "worstP99Ms": 0.572793,
       "budgetMs": 3,
-      "updatedAt": "2026-12-11T10:20:27.668Z"
+      "updatedAt": "2026-12-12T03:41:05.749Z"
     },
     "plugin_color_picker_rust": {
       "sha": "610fa8fadecf0144af04350350d7d448211a432f",
@@ -327,16 +327,16 @@
       "updatedAt": "2026-12-12T03:18:17.234Z"
     },
     "plugin_vietnamese_lunar_calendar_rust": {
-      "sha": "a6b3220d410316cc04ed9a857899730a00c4be8f",
+      "sha": "65529342252d6fb0a9a5d730cfa613bdb84b396f",
       "method": 1,
-      "medianMs": 0.23721249999999997,
-      "worstMedianMs": 0.238159,
-      "p95Ms": 0.24561800000000003,
-      "worstP95Ms": 0.298447,
-      "p99Ms": 0.24777300000000002,
-      "worstP99Ms": 0.30903700000000006,
+      "medianMs": 0.2036995,
+      "worstMedianMs": 0.20873750000000002,
+      "p95Ms": 0.21411499999999997,
+      "worstP95Ms": 0.223428,
+      "p99Ms": 0.22234500000000001,
+      "worstP99Ms": 0.2353,
       "budgetMs": 10,
-      "updatedAt": "2026-12-11T13:48:18.384Z"
+      "updatedAt": "2026-12-12T03:41:05.749Z"
     },
     "plugin_als_brightness_luau": {
       "sha": "9b5bdf930c8ac33397f63ccc5ec159c542ca897d",
@@ -375,16 +375,16 @@
       "updatedAt": "2026-12-10T06:53:25.494Z"
     },
     "plugin_mihomo_control_rust": {
-      "sha": "fce37cedb97516cb644e2c7bdf9ddd4be6c3d54e",
+      "sha": "65529342252d6fb0a9a5d730cfa613bdb84b396f",
       "method": 1,
-      "medianMs": 0.6080565,
-      "worstMedianMs": 0.611778,
-      "p95Ms": 0.619658,
-      "worstP95Ms": 0.723601,
-      "p99Ms": 0.6346560000000001,
-      "worstP99Ms": 0.741034,
+      "medianMs": 0.42958399999999997,
+      "worstMedianMs": 0.4321475,
+      "p95Ms": 0.44207399999999997,
+      "worstP95Ms": 0.447334,
+      "p99Ms": 0.447167,
+      "worstP99Ms": 0.456755,
       "budgetMs": 4,
-      "updatedAt": "2026-12-11T00:55:01.057Z"
+      "updatedAt": "2026-12-12T03:41:05.749Z"
     },
     "plugin_file_search_luau": {
       "sha": "b9023bd72fa3c714f8412ab4d878ffdbf6a6062e",
@@ -411,16 +411,16 @@
       "updatedAt": "2026-12-10T19:29:22.192Z"
     },
     "generated_hello_bar_handwritten": {
-      "sha": "fce37cedb97516cb644e2c7bdf9ddd4be6c3d54e",
+      "sha": "65529342252d6fb0a9a5d730cfa613bdb84b396f",
       "method": 1,
-      "medianMs": 0.001263,
-      "worstMedianMs": 0.0012774999999999998,
-      "p95Ms": 0.001322,
-      "worstP95Ms": 0.0013430000000000002,
-      "p99Ms": 0.001333,
-      "worstP99Ms": 0.0013830000000000001,
+      "medianMs": 0.0010409999999999998,
+      "worstMedianMs": 0.0010595,
+      "p95Ms": 0.0010860000000000002,
+      "worstP95Ms": 0.0010979999999999998,
+      "p99Ms": 0.0011220000000000002,
+      "worstP99Ms": 0.0011560000000000001,
       "budgetMs": 0.1,
-      "updatedAt": "2026-12-11T00:55:01.057Z"
+      "updatedAt": "2026-12-12T03:41:05.749Z"
     },
     "generated_hello_bar_compiled": {
       "sha": "610fa8fadecf0144af04350350d7d448211a432f",
