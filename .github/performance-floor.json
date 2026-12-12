@@ -219,16 +219,16 @@
       "updatedAt": "2026-11-23T21:12:02.373Z"
     },
     "callback_dispatch_luau": {
-      "sha": "fce37cedb97516cb644e2c7bdf9ddd4be6c3d54e",
+      "sha": "8ed008347a05dae28b213b34fefc94b30d2a4fc3",
       "method": 1,
-      "medianMs": 0.001493,
-      "worstMedianMs": 0.0015030000000000002,
-      "p95Ms": 0.0015329999999999999,
+      "medianMs": 0.001473,
+      "worstMedianMs": 0.001493,
+      "p95Ms": 0.001523,
       "worstP95Ms": 0.001553,
-      "p99Ms": 0.001573,
-      "worstP99Ms": 0.001623,
+      "p99Ms": 0.001553,
+      "worstP99Ms": 0.001653,
       "budgetMs": 5,
-      "updatedAt": "2026-12-11T00:55:01.057Z"
+      "updatedAt": "2026-12-12T10:31:20.543Z"
     },
     "callback_dispatch_rust": {
       "sha": "d79b39ea5e3bedf6b733584e5e130229ddedae2c",
@@ -315,16 +315,16 @@
       "updatedAt": "2026-12-12T04:19:57.341Z"
     },
     "plugin_vietnamese_lunar_calendar_luau": {
-      "sha": "4a4cef898bfaeb785e27b044ceb34d1c613a4cdf",
+      "sha": "8ed008347a05dae28b213b34fefc94b30d2a4fc3",
       "method": 1,
-      "medianMs": 6.653118,
-      "worstMedianMs": 6.7203305,
-      "p95Ms": 6.738378,
-      "worstP95Ms": 6.79641,
-      "p99Ms": 6.768528999999999,
-      "worstP99Ms": 6.831938,
+      "medianMs": 6.7633915,
+      "worstMedianMs": 6.7748975,
+      "p95Ms": 6.86137,
+      "worstP95Ms": 7.883446000000001,
+      "p99Ms": 6.925528999999999,
+      "worstP99Ms": 7.940753,
       "budgetMs": 60,
-      "updatedAt": "2026-12-12T09:19:43.034Z"
+      "updatedAt": "2026-12-12T10:31:20.543Z"
     },
     "plugin_vietnamese_lunar_calendar_rust": {
       "sha": "4a4cef898bfaeb785e27b044ceb34d1c613a4cdf",
