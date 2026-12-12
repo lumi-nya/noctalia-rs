@@ -2273,3 +2273,136 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
     );
     assert_eq!(log_message(&source), "éxé;é\u{a0}x ; é;;", "{source}");
 }
+
+#[test]
+fn strict_trim_matches_contains_const_closure_execute() {
+    let source = strict_source(
+        r#"
+const LUA_WS: [char; 6] = [' ', '\t', '\n', '\u{b}', '\u{c}', '\r'];
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let both = " \t\x0bex\u{b} ".trim_matches(|c: char| LUA_WS.contains(&c));
+    let head = "\n\u{c}é ".trim_start_matches(|c: char| LUA_WS.contains(&c));
+    let tail = " é\r\n".trim_end_matches(|c: char| LUA_WS.contains(&c));
+    let empty = "".trim_matches(|c: char| LUA_WS.contains(&c));
+    let all = " \t\n".trim_matches(|c: char| LUA_WS.contains(&c));
+    Ok(vec![Op::log(format!("{both};{head};{tail};{empty};{all}"))])
+}
+"#,
+        EntryKind::Service,
+    );
+    assert_eq!(log_message(&source), "ex;é ; é;;", "{source}");
+}
+
+#[test]
+fn strict_trim_matches_contains_multibyte_const_execute() {
+    let source = strict_source(
+        r#"
+const EDGE: [char; 3] = ['é', ' ', '\t'];
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let v = "ééxé ".trim_matches(|c: char| EDGE.contains(&c));
+    let sliced = "ééxé ".trim_matches(|c: char| EDGE[..].contains(&c));
+    Ok(vec![Op::log(format!("{v};{sliced}"))])
+}
+"#,
+        EntryKind::Service,
+    );
+    assert_eq!(log_message(&source), "x;x", "{source}");
+}
+
+#[test]
+fn strict_trim_matches_whitespace_and_newline_closure_execute() {
+    let source = strict_source(
+        r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let head = " \t\u{a0}x\n y".trim_start_matches(|ch: char| ch.is_whitespace() && ch != '\n');
+    let stopped = "\n\u{a0}x".trim_start_matches(|ch: char| ch.is_whitespace() && ch != '\n');
+    let empty = "".trim_start_matches(|ch: char| ch.is_whitespace() && ch != '\n');
+    let all = " \u{2003}".trim_start_matches(|ch: char| ch.is_whitespace() && ch != '\n');
+    Ok(vec![Op::log(format!("{head};{stopped};{empty};{all}"))])
+}
+"#,
+        EntryKind::Service,
+    );
+    assert_eq!(log_message(&source), "x\n y;\n\u{a0}x;;", "{source}");
+}
+
+#[test]
+fn strict_trim_matches_equality_chain_closure_execute() {
+    let source = strict_source(
+        r#"
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let v = " \t\né12 \r\x0c".trim_matches(|c: char| c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\x0b' || c == '\x0c');
+    let empty = "".trim_matches(|c: char| c == ' ');
+    let all = "   ".trim_matches(|c: char| c == ' ');
+    let long = "aaabzrr".trim_matches(|c: char| c == 'a' || c == 'b' || c == 'c' || c == 'd' || c == 'e' || c == 'f' || c == 'g' || c == 'h' || c == 'i' || c == 'j' || c == 'k' || c == 'l' || c == 'm' || c == 'n' || c == 'o' || c == 'p' || c == 'q' || c == 'r');
+    Ok(vec![Op::log(format!("{v};{empty};{all};{long}"))])
+}
+"#,
+        EntryKind::Service,
+    );
+    assert_eq!(log_message(&source), "é12;;;z", "{source}");
+}
+
+#[test]
+fn strict_trim_matches_named_predicates_execute() {
+    let source = strict_source(
+        r#"
+fn is_lua_space(character: char) -> bool {
+    matches!(character, ' ' | '\t' | '\n' | '\u{000b}' | '\u{000c}' | '\r')
+}
+fn is_space(c: char) -> bool {
+    c.is_ascii_whitespace()
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let named = " \téx\t ".trim_matches(is_lua_space);
+    let named_closure = " \n\tx ".trim_start_matches(|character: char| is_lua_space(character) && character != '\n');
+    let space_named = "  é  ".trim_matches(is_space);
+    let space_or_punct = ",.;éx! ".trim_start_matches(|c: char| is_space(c) || matches!(c, ',' | ';' | ':' | '.' | '!' | '?'));
+    let empty = "".trim_matches(is_lua_space);
+    let all = " \t".trim_matches(is_space);
+    Ok(vec![Op::log(format!("{named};{named_closure};{space_named};{space_or_punct};{empty};{all}"))])
+}
+"#,
+        EntryKind::Service,
+    );
+    assert_eq!(log_message(&source), "éx;\n\tx ;é;éx! ;;", "{source}");
+}
+
+#[test]
+fn strict_trim_matches_negated_named_call_execute() {
+    let source = strict_source(
+        r#"
+fn email_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '%' | '+' | '-')
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let v = "!!a@bé!!".trim_matches(|c: char| !email_char(c) && c != '@');
+    let empty = "".trim_matches(|c: char| !email_char(c) && c != '@');
+    let all = "!!".trim_matches(|c: char| !email_char(c) && c != '@');
+    Ok(vec![Op::log(format!("{v};{empty};{all}"))])
+}
+"#,
+        EntryKind::Service,
+    );
+    assert_eq!(log_message(&source), "a@b;;", "{source}");
+}
+
+#[test]
+fn strict_trim_matches_named_predicate_ignores_call_site_shadow() {
+    let source = strict_source(
+        r#"
+const EDGE: [char; 2] = [' ', '\t'];
+fn is_edge(c: char) -> bool {
+    EDGE.contains(&c)
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let EDGE = "shadow";
+    let v = " é ".trim_matches(is_edge);
+    let digits = "121a212".trim_matches(|c: char| c.is_digit(10));
+    Ok(vec![Op::log(format!("{v};{digits};{EDGE}"))])
+}
+"#,
+        EntryKind::Service,
+    );
+    assert_eq!(log_message(&source), "é;a;shadow", "{source}");
+}

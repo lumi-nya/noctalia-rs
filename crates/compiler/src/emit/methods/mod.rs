@@ -3012,6 +3012,374 @@ impl<'a> Emitter<'a> {
         }
     }
 
+    /// A trim predicate as a Luau boolean expression over `__code`, when the
+    /// predicate shape is proven: a closure or named `char -> bool` function
+    /// built only from char tests on its parameter, equality against char
+    /// literals, `contains` on a proven constant char set, and boolean
+    /// combinations of those. Captures and statement bodies stay rejected.
+    pub(super) fn trim_predicate(&mut self, expr: &Expr) -> Option<String> {
+        let module = self.module.clone();
+        match predicate_strip(expr) {
+            Expr::Closure(closure) => {
+                if closure.inputs.len() != 1 {
+                    return None;
+                }
+                let param = predicate_pat_ident(&closure.inputs[0])?;
+                self.predicate_expr(&closure.body, &param, &module, 0, true)
+            }
+            Expr::Path(path) => {
+                let segments = path_segments(&path.path)?;
+                if segments.len() >= 2 && segments[segments.len() - 2] == "char"
+                {
+                    return char_code_predicate(segments.last()?)
+                        .map(str::to_owned);
+                }
+                let resolved = self.program.resolve(&module, &segments)?;
+                let function = resolved.function.clone();
+                let resolved_module = resolved.module.clone();
+                self.named_trim_predicate(&function, &resolved_module, 0)
+            }
+            _ => None,
+        }
+    }
+
+    fn named_trim_predicate(
+        &mut self,
+        function: &ItemFn,
+        module: &str,
+        depth: usize,
+    ) -> Option<String> {
+        if depth > 16 || function.sig.inputs.len() != 1 {
+            return None;
+        }
+        let param = predicate_fn_param(&function.sig.inputs[0])?;
+        match &function.sig.output {
+            syn::ReturnType::Type(_, ty) if type_text(ty) == "bool" => {}
+            _ => return None,
+        }
+        let body = predicate_single_expr(&function.block)?;
+        self.predicate_expr(body, &param, module, depth, false)
+    }
+
+    fn predicate_expr(
+        &mut self,
+        expr: &Expr,
+        param: &str,
+        module: &str,
+        depth: usize,
+        captures: bool,
+    ) -> Option<String> {
+        if depth > 16 {
+            return None;
+        }
+        match predicate_strip(expr) {
+            Expr::Block(block) => {
+                let body = predicate_single_expr(&block.block)?;
+                self.predicate_expr(body, param, module, depth, captures)
+            }
+            Expr::Return(ret) => self.predicate_expr(
+                ret.expr.as_deref()?,
+                param,
+                module,
+                depth,
+                captures,
+            ),
+            Expr::Unary(unary) if matches!(unary.op, UnOp::Not(_)) => {
+                let inner = self.predicate_expr(
+                    &unary.expr,
+                    param,
+                    module,
+                    depth,
+                    captures,
+                )?;
+                Some(format!("(not ({inner}))"))
+            }
+            Expr::Binary(binary) => match binary.op {
+                BinOp::And(_) | BinOp::Or(_) => {
+                    let left = self.predicate_expr(
+                        &binary.left,
+                        param,
+                        module,
+                        depth,
+                        captures,
+                    )?;
+                    let right = self.predicate_expr(
+                        &binary.right,
+                        param,
+                        module,
+                        depth,
+                        captures,
+                    )?;
+                    let op = if matches!(binary.op, BinOp::And(_)) {
+                        "and"
+                    } else {
+                        "or"
+                    };
+                    Some(format!("({left} {op} {right})"))
+                }
+                BinOp::Eq(_) | BinOp::Ne(_) => {
+                    let literal = if predicate_is_param(&binary.left, param) {
+                        self.predicate_char_literal(
+                            &binary.right,
+                            module,
+                            param,
+                            captures,
+                        )
+                    } else if predicate_is_param(&binary.right, param) {
+                        self.predicate_char_literal(
+                            &binary.left,
+                            module,
+                            param,
+                            captures,
+                        )
+                    } else {
+                        None
+                    }?;
+                    let op = if matches!(binary.op, BinOp::Eq(_)) {
+                        "=="
+                    } else {
+                        "~="
+                    };
+                    Some(format!("(__code {op} {})", literal as u32))
+                }
+                _ => None,
+            },
+            Expr::MethodCall(call) => {
+                let method = call.method.to_string();
+                if predicate_is_param(&call.receiver, param)
+                    && call.args.is_empty()
+                {
+                    return char_code_predicate(&method).map(str::to_owned);
+                }
+                if method == "contains"
+                    && call.args.len() == 1
+                    && predicate_is_param(&call.args[0], param)
+                {
+                    let chars = self.predicate_const_value(
+                        &call.receiver,
+                        module,
+                        0,
+                        param,
+                        captures,
+                    )?;
+                    return Some(code_eq_predicate(&chars));
+                }
+                if method == "is_digit"
+                    && predicate_is_param(&call.receiver, param)
+                    && call.args.len() == 1
+                    && matches!(
+                        predicate_strip(&call.args[0]),
+                        Expr::Lit(ExprLit {
+                            lit: Lit::Int(value),
+                            ..
+                        }) if value.base10_digits() == "10"
+                    )
+                {
+                    return char_code_predicate("is_ascii_digit")
+                        .map(str::to_owned);
+                }
+                None
+            }
+            Expr::Call(call) => {
+                if call.args.len() != 1
+                    || !predicate_is_param(&call.args[0], param)
+                {
+                    return None;
+                }
+                let Expr::Path(func) = predicate_strip(&call.func) else {
+                    return None;
+                };
+                let segments = path_segments(&func.path)?;
+                if segments.len() >= 2 && segments[segments.len() - 2] == "char"
+                {
+                    return char_code_predicate(segments.last()?)
+                        .map(str::to_owned);
+                }
+                let resolved = self.program.resolve(module, &segments)?;
+                let function = resolved.function.clone();
+                let resolved_module = resolved.module.clone();
+                self.named_trim_predicate(
+                    &function,
+                    &resolved_module,
+                    depth + 1,
+                )
+            }
+            Expr::Macro(mac) if macro_name(mac) == "matches" => {
+                let parsed: MatchesArgs =
+                    syn::parse2(mac.mac.tokens.clone()).ok()?;
+                if parsed.guard.is_some()
+                    || !predicate_is_param(&parsed.expr, param)
+                {
+                    return None;
+                }
+                let mut found: Vec<char> = Vec::new();
+                if !self.predicate_pattern_chars(
+                    &parsed.pat,
+                    module,
+                    param,
+                    captures,
+                    &mut found,
+                ) {
+                    return None;
+                }
+                let chars: String = found.iter().collect();
+                Some(code_eq_predicate(&chars))
+            }
+            _ => None,
+        }
+    }
+
+    fn predicate_char_literal(
+        &self,
+        expr: &Expr,
+        module: &str,
+        param: &str,
+        captures: bool,
+    ) -> Option<char> {
+        match predicate_strip(expr) {
+            Expr::Lit(ExprLit {
+                lit: Lit::Char(value),
+                ..
+            }) => Some(value.value()),
+            Expr::Path(path) => {
+                let segments = path_segments(&path.path)?;
+                if segments.len() == 1
+                    && (segments[0] == param
+                        || (captures && self.lookup(&segments[0]).is_some()))
+                {
+                    return None;
+                }
+                let value = self.program.resolve_constant(module, &segments)?;
+                match predicate_strip(value) {
+                    Expr::Lit(ExprLit {
+                        lit: Lit::Char(value),
+                        ..
+                    }) => Some(value.value()),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn predicate_const_value(
+        &mut self,
+        expr: &Expr,
+        module: &str,
+        depth: usize,
+        param: &str,
+        captures: bool,
+    ) -> Option<String> {
+        if depth > 8 {
+            return None;
+        }
+        match predicate_strip(expr) {
+            Expr::Index(index) => match predicate_strip(&index.index) {
+                Expr::Range(range)
+                    if range.start.is_none() && range.end.is_none() =>
+                {
+                    self.predicate_const_value(
+                        &index.expr,
+                        module,
+                        depth + 1,
+                        param,
+                        captures,
+                    )
+                }
+                _ => None,
+            },
+            Expr::Path(path) => {
+                let segments = path_segments(&path.path)?;
+                if segments.len() == 1
+                    && (segments[0] == param
+                        || (captures && self.lookup(&segments[0]).is_some()))
+                {
+                    return None;
+                }
+                let value =
+                    self.program.resolve_constant(module, &segments)?.clone();
+                self.predicate_const_value(
+                    &value,
+                    module,
+                    depth + 1,
+                    param,
+                    captures,
+                )
+            }
+            Expr::Array(array) => {
+                let mut chars = String::new();
+                for item in &array.elems {
+                    chars.push(self.predicate_char_literal(
+                        item, module, param, captures,
+                    )?);
+                }
+                Some(chars)
+            }
+            Expr::Lit(ExprLit {
+                lit: Lit::Str(value),
+                ..
+            }) => Some(value.value()),
+            Expr::Lit(ExprLit {
+                lit: Lit::Char(value),
+                ..
+            }) => Some(value.value().to_string()),
+            _ => None,
+        }
+    }
+
+    fn predicate_pattern_chars(
+        &self,
+        pattern: &Pat,
+        module: &str,
+        param: &str,
+        captures: bool,
+        out: &mut Vec<char>,
+    ) -> bool {
+        match pattern {
+            Pat::Or(or) => {
+                for case in &or.cases {
+                    if !self.predicate_pattern_chars(
+                        case, module, param, captures, out,
+                    ) {
+                        return false;
+                    }
+                }
+                true
+            }
+            Pat::Paren(paren) => self.predicate_pattern_chars(
+                &paren.pat, module, param, captures, out,
+            ),
+            Pat::Lit(lit) => match &lit.lit {
+                Lit::Char(value) => {
+                    out.push(value.value());
+                    true
+                }
+                Lit::Str(value) => {
+                    out.extend(value.value().chars());
+                    true
+                }
+                _ => false,
+            },
+            Pat::Path(path) => {
+                let expr = Expr::Path(syn::ExprPath {
+                    attrs: Vec::new(),
+                    qself: None,
+                    path: path.path.clone(),
+                });
+                match self
+                    .predicate_char_literal(&expr, module, param, captures)
+                {
+                    Some(character) => {
+                        out.push(character);
+                        true
+                    }
+                    None => false,
+                }
+            }
+            _ => false,
+        }
+    }
+
     /// A path or format argument. Values of unknown type are coerced the same
     /// way `Host` does, so a config field can be passed where a string is
     /// expected.
@@ -3332,6 +3700,98 @@ fn has_flatten_adaptor(expr: &Expr) -> bool {
     };
     matches!(call.method.to_string().as_str(), "flatten" | "flat_map")
         || has_flatten_adaptor(&call.receiver)
+}
+
+fn predicate_strip(mut expr: &Expr) -> &Expr {
+    loop {
+        match expr {
+            Expr::Reference(reference) => expr = &reference.expr,
+            Expr::Paren(paren) => expr = &paren.expr,
+            Expr::Group(group) => expr = &group.expr,
+            Expr::Unary(unary) if matches!(unary.op, UnOp::Deref(_)) => {
+                expr = &unary.expr
+            }
+            _ => return expr,
+        }
+    }
+}
+
+fn predicate_is_param(expr: &Expr, param: &str) -> bool {
+    let Expr::Path(path) = predicate_strip(expr) else {
+        return false;
+    };
+    path.qself.is_none()
+        && path_segments(&path.path)
+            .is_some_and(|segments| segments.len() == 1 && segments[0] == param)
+}
+
+fn predicate_pat_ident(pat: &Pat) -> Option<String> {
+    match pat {
+        Pat::Type(typed) => predicate_pat_ident(&typed.pat),
+        Pat::Ident(pattern) => Some(pattern.ident.to_string()),
+        _ => None,
+    }
+}
+
+fn predicate_fn_param(arg: &syn::FnArg) -> Option<String> {
+    let syn::FnArg::Typed(typed) = arg else {
+        return None;
+    };
+    predicate_pat_ident(&typed.pat)
+}
+
+fn predicate_single_expr(block: &syn::Block) -> Option<&Expr> {
+    match block.stmts.as_slice() {
+        [Stmt::Expr(expr, _)] => Some(expr),
+        _ => None,
+    }
+}
+
+/// The codepoint test for a `char` method, over `__code`.
+fn char_code_predicate(method: &str) -> Option<&'static str> {
+    Some(match method {
+        "is_whitespace" => string::WS_CODE_PREDICATE,
+        "is_ascii_whitespace" => {
+            "(__code == 32 or (__code >= 9 and __code <= 13))"
+        }
+        "is_ascii_digit" => "(__code >= 48 and __code <= 57)",
+        "is_ascii_alphabetic" => {
+            "((__code >= 65 and __code <= 90) or (__code >= 97 and __code <= 122))"
+        }
+        "is_ascii_alphanumeric" => {
+            "((__code >= 65 and __code <= 90) or (__code >= 97 and __code <= 122) or (__code >= 48 and __code <= 57))"
+        }
+        "is_ascii_uppercase" => "(__code >= 65 and __code <= 90)",
+        "is_ascii_lowercase" => "(__code >= 97 and __code <= 122)",
+        "is_ascii_hexdigit" => {
+            "((__code >= 48 and __code <= 57) or (__code >= 65 and __code <= 70) or (__code >= 97 and __code <= 102))"
+        }
+        "is_ascii_control" => "(__code < 32 or __code == 127)",
+        "is_control" => "(__code < 32 or (__code >= 127 and __code <= 159))",
+        "is_ascii_punctuation" => {
+            "((__code >= 33 and __code <= 47) or (__code >= 58 and __code <= 64) or (__code >= 91 and __code <= 96) or (__code >= 123 and __code <= 126))"
+        }
+        "is_ascii_graphic" => "(__code >= 33 and __code <= 126)",
+        "is_ascii" => "(__code <= 127)",
+        _ => return None,
+    })
+}
+
+fn code_eq_predicate(chars: &str) -> String {
+    let mut seen: Vec<char> = Vec::new();
+    for character in chars.chars() {
+        if !seen.contains(&character) {
+            seen.push(character);
+        }
+    }
+    if seen.is_empty() {
+        return "false".to_owned();
+    }
+    let parts: Vec<String> = seen
+        .iter()
+        .map(|character| format!("__code == {}", *character as u32))
+        .collect();
+    format!("({})", parts.join(" or "))
 }
 
 /// Every character an or-pattern of literals matches.
