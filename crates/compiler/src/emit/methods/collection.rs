@@ -20,6 +20,12 @@ const BYTE_MUTATORS: &[&str] = &[
 ];
 
 #[derive(Clone, Copy)]
+pub(super) enum SliceMiss {
+    Empty,
+    Nil,
+}
+
+#[derive(Clone, Copy)]
 enum SliceKind {
     Text,
     List,
@@ -153,11 +159,12 @@ impl<'a> Emitter<'a> {
         ))
     }
 
-    /// `recv.get(range).unwrap_or(<empty slice>)` with Rust slice semantics:
-    /// a miss (out of bounds, inverted range, or a non-char-boundary on text)
-    /// yields the empty slice in the receiver representation, a hit yields
-    /// the subslice. Only string, text, byte, list, and value receivers whose
-    /// runtime shape decides string versus table semantics are proven here.
+    /// `recv.get(range)` and `recv.get(range).unwrap_or(<empty slice>)`
+    /// with Rust slice semantics: a miss (out of bounds, inverted range, or
+    /// a non-char-boundary on text) yields nil or the empty slice in the
+    /// receiver representation, a hit yields the subslice. Only string,
+    /// text, byte, list, and value receivers whose runtime shape decides
+    /// string versus table semantics are proven here.
     /// Char boundaries are checked only for text receivers. The value kind
     /// is gated to bindings proven byte slices at declaration, because
     /// `&[u8]` parameters type as value while text holders share that type.
@@ -165,6 +172,7 @@ impl<'a> Emitter<'a> {
         &mut self,
         get_call: &ExprMethodCall,
         range: &syn::ExprRange,
+        miss: SliceMiss,
     ) -> Result<OptionalValue, Error> {
         // Probe the receiver type on a clone so bail paths emit nothing on
         // this emitter and the generic path cannot run the receiver twice.
@@ -224,8 +232,16 @@ impl<'a> Emitter<'a> {
             "local __hi = __end; if __hi == nil then __hi = __len end;"
         };
         let length_miss = "__start < 0 or __hi < 0 or __start > __len or __hi > __len or __start > __hi";
-        let text_miss = "\"\"";
-        let list_miss = "{}";
+        let text_miss = if matches!(miss, SliceMiss::Nil) {
+            "nil"
+        } else {
+            "\"\""
+        };
+        let list_miss = if matches!(miss, SliceMiss::Nil) {
+            "nil"
+        } else {
+            "{}"
+        };
         let boundary_check = if boundary {
             format!(
                 "local __bnd = function(__p) return __p == 0 or __p == __len or string.byte(__recv, __p + 1) < 128 or string.byte(__recv, __p + 1) >= 192 end; if not __bnd(__start) or not __bnd(__hi) then return {text_miss} end; "
@@ -248,7 +264,7 @@ impl<'a> Emitter<'a> {
             "(function(__recv, __start, __end) local __len = #__recv; {hi_init} {body} end)({receiver}, {start}, {end})"
         );
         let mut ty = recv_ty;
-        ty.optional = false;
+        ty.optional = matches!(miss, SliceMiss::Nil);
         ty.result = false;
         if matches!(kind, SliceKind::Value) {
             // Proven byte-slice bindings hold bytes, so consumers such as
@@ -257,6 +273,7 @@ impl<'a> Emitter<'a> {
                 bytes: true,
                 ..Ty::BYTES
             };
+            ty.optional = matches!(miss, SliceMiss::Nil);
         }
         Ok(Some((text, ty)))
     }
@@ -287,7 +304,30 @@ impl<'a> Emitter<'a> {
         if self.class_of_receiver(&get_call.receiver).is_some() {
             return Ok(None);
         }
-        self.slice_get_range(get_call, range)
+        self.slice_get_range(get_call, range, SliceMiss::Empty)
+    }
+
+    /// Plain `recv.get(range)` as an Option: a miss is nil, so let-else,
+    /// if-let, and other Option bindings take their None path, and a hit
+    /// keeps the subslice (including an empty slice at the end). Class
+    /// receivers and unproven value receivers bail to the generic path,
+    /// which rejects the range instead of guessing.
+    pub(super) fn plain_slice_get_method(
+        &mut self,
+        call: &ExprMethodCall,
+        method: &str,
+        args: &[&Expr],
+    ) -> Result<OptionalValue, Error> {
+        if method != "get" || args.len() != 1 {
+            return Ok(None);
+        }
+        let Expr::Range(range) = strip_reference(args[0]) else {
+            return Ok(None);
+        };
+        if self.class_of_receiver(&call.receiver).is_some() {
+            return Ok(None);
+        }
+        self.slice_get_range(call, range, SliceMiss::Nil)
     }
     pub(super) fn collection_method(
         &mut self,

@@ -466,3 +466,62 @@ fn handler(_ctx: &Context) -> Result<Vec<Op>> {
         .expect("dispatch strict");
     assert_eq!(rust_ops(actual), rust_ops(expected));
 }
+
+#[test]
+fn strict_plain_slice_get_range_runs_at_runtime() {
+    let script = compile_handler(
+        r#"
+fn byte_range(chunk: &[u8], start: usize, end: usize) -> String {
+    let Some(line) = chunk.get(start..end) else { return "none".to_owned(); };
+    format!("some:{}:{}:{}", line.len(), line.first().copied().unwrap_or(0), line.last().copied().unwrap_or(0))
+}
+fn byte_closed(chunk: &[u8], start: usize, end: usize) -> String {
+    let Some(rest) = chunk.get(start..=end) else { return "none".to_owned(); };
+    format!("some:{}:{}:{}", rest.len(), rest.first().copied().unwrap_or(0), rest.last().copied().unwrap_or(0))
+}
+fn byte_to_max(chunk: &[u8]) -> String {
+    let Some(rest) = chunk.get(1..=usize::MAX) else { return "none".to_owned(); };
+    format!("some:{}:{}:{}", rest.len(), rest.first().copied().unwrap_or(0), rest.last().copied().unwrap_or(0))
+}
+fn text_range(text: &str, start: usize, end: usize) -> String {
+    let Some(part) = text.get(start..end) else { return "none".to_owned(); };
+    format!("some:{}:{}", part.len(), part)
+}
+fn list_range(values: &Vec<u8>, start: usize) -> usize {
+    if let Some(rest) = values.get(start..) { rest.len() } else { 999 }
+}
+fn handler(_ctx: &Context) -> Result<Vec<Op>> {
+    let bytes = "abcde".as_bytes();
+    let hit = byte_range(bytes, 1, 4);
+    let miss = byte_range(bytes, 1, 99);
+    let inverted = byte_range(bytes, 4, 2);
+    let empty_end = byte_range(bytes, 5, 5);
+    let empty_mid = byte_range(bytes, 2, 2);
+    let to_max = byte_to_max("aéx".as_bytes());
+    let closed_hit = byte_closed(bytes, 1, 3);
+    let closed_miss = byte_closed(bytes, 3, 99);
+    let text_hit = text_range("aéx", 1, 3);
+    let text_mid_start = text_range("aéx", 2, 3);
+    let text_mid_end = text_range("aéx", 1, 2);
+    let text_past_end = text_range("aéx", 0, 99);
+    let text_empty_end = text_range("aéx", 4, 4);
+    let values = vec![97u8, 98, 99];
+    let list_hit = list_range(&values, 1);
+    let list_miss = list_range(&values, 99);
+    let list_empty_end = list_range(&values, 3);
+    Ok(vec![Op::log(format!(
+        "{hit}|{miss}|{inverted}|{empty_end}|{empty_mid}|{to_max}|{closed_hit}|{closed_miss}|{text_hit}|{text_mid_start}|{text_mid_end}|{text_past_end}|{text_empty_end}|{list_hit}:{list_miss}:{list_empty_end}"
+    ))])
+}
+"#,
+        true,
+    );
+    let expected = vec![
+        Op::log("some:3:98:100|none|none|some:0:0:0|some:0:0:0|some:3:195:120|some:3:98:100|none|some:2:é|none|none|none|some:0:|2:999:0".to_owned()),
+        Op::log("some:3:98:100|none|none|some:0:0:0|some:0:0:0|some:3:195:120|some:3:98:100|none|some:2:é|none|none|none|some:0:|2:999:0".to_owned()),
+    ];
+    let ctx = context("typed", "render", json!({ "source": "update" }));
+    let actual = noctalia_rs_luau::dispatch_strict(&ctx, &[("typed", &script)])
+        .expect("dispatch strict");
+    assert_eq!(rust_ops(actual), rust_ops(expected));
+}
