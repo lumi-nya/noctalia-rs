@@ -78,13 +78,6 @@
           }
         );
 
-        mkHook = name: entry: {
-          enable = true;
-          inherit name entry;
-          language = "system";
-          pass_filenames = false;
-        };
-
         hooks = git-hooks.lib.${system}.run {
           src = ./.;
 
@@ -112,15 +105,6 @@
             check-symlinks.enable = true;
             trim-trailing-whitespace.enable = true;
             shellcheck.enable = true;
-
-            rustfmt = mkHook "rustfmt" "nix build .#checks.${system}.fmt --no-link --print-build-logs";
-            clippy = mkHook "clippy" "nix build .#checks.${system}.clippy --no-link --print-build-logs";
-            tarpaulin = mkHook "tarpaulin" "nix build .#checks.${system}.tarpaulin --no-link --print-build-logs";
-
-            cargo-nextest =
-              mkHook
-              "cargo nextest"
-              "nix build .#checks.${system}.nextest --no-link --print-build-logs";
           };
         };
         binCargoPath = ./example/Cargo.toml;
