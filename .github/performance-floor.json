@@ -519,16 +519,16 @@
       "updatedAt": "2026-12-12T03:18:17.234Z"
     },
     "native_cache_hit": {
-      "sha": "4a4cef898bfaeb785e27b044ceb34d1c613a4cdf",
+      "sha": "fb15fc15dd62488910a24ee752e1e95efa51e6cf",
       "method": 1,
-      "medianMs": 0.039414000000000005,
-      "worstMedianMs": 0.0399905,
-      "p95Ms": 0.047041,
-      "worstP95Ms": 0.050997,
-      "p99Ms": 0.051298,
-      "worstP99Ms": 0.07383100000000001,
+      "medianMs": 0.049993499999999996,
+      "worstMedianMs": 0.0531785,
+      "p95Ms": 0.064906,
+      "worstP95Ms": 0.06820999999999999,
+      "p99Ms": 0.081209,
+      "worstP99Ms": 0.097934,
       "budgetMs": 20,
-      "updatedAt": "2026-12-12T09:19:43.034Z"
+      "updatedAt": "2026-12-16T13:43:57.662Z"
     },
     "native_cache_miss": {
       "sha": "abe692b09ca75cb0a9e0e3e7b37cd221eed448b6",
