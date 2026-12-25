@@ -534,10 +534,9 @@ fn execute(plugin: &Plugin, args: &[String]) -> Result<()> {
 }
 
 fn decode(raw: Option<&String>) -> Value {
-    raw.map_or_else(
-        || Value::Null,
-        |value| serde_json::from_str(value).unwrap_or_default(),
-    )
+    raw.map_or(Value::Null, |value| {
+        serde_json::from_str(value).unwrap_or_default()
+    })
 }
 
 fn serve(plugin: &Plugin, data_dir: &Path, spool_dir: &Path) -> Result<()> {
