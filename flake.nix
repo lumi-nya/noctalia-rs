@@ -10,11 +10,6 @@
       url = "github:oxalica/rust-overlay";
       inputs.nixpkgs.follows = "nixpkgs";
     };
-
-    git-hooks = {
-      url = "github:cachix/git-hooks.nix";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
   };
 
   outputs = {
@@ -23,7 +18,6 @@
     crane,
     flake-utils,
     rust-overlay,
-    git-hooks,
     ...
   }:
     flake-utils.lib.eachDefaultSystem (
@@ -78,35 +72,6 @@
           }
         );
 
-        hooks = git-hooks.lib.${system}.run {
-          src = ./.;
-
-          hooks = {
-            alejandra.enable = true;
-            deadnix.enable = true;
-            flake-checker.enable = true;
-            gitlint.enable = true;
-            check-merge-conflicts.enable = true;
-            forbid-new-submodules.enable = true;
-            check-json.enable = true;
-            lychee.enable = true;
-            comrak = {
-              enable = true;
-              # PR templates carry checkbox syntax the formatter escapes.
-              excludes = ["^\\.forgejo/"];
-            };
-            ripsecrets.enable = true;
-            typos.enable = true;
-            check-toml.enable = true;
-            check-yaml.enable = true;
-            check-executables-have-shebangs.enable = true;
-            check-shebang-scripts-are-executable.enable = true;
-            check-added-large-files.enable = true;
-            check-symlinks.enable = true;
-            trim-trailing-whitespace.enable = true;
-            shellcheck.enable = true;
-          };
-        };
         binCargoPath = ./example/Cargo.toml;
         cargoToml = builtins.fromTOML (builtins.readFile binCargoPath);
         binName = cargoToml.package.name;
@@ -123,8 +88,6 @@
         };
 
         checks = {
-          pre-commit = hooks;
-
           build = package;
 
           clippy = craneLib.cargoClippy (
@@ -164,20 +127,16 @@
           checks = self.checks.${system};
           inputsFrom = [package];
 
-          packages = with pkgs;
-            [
-              rustToolchain
-              pkg-config
-              cargo-nextest
-              cargo-watch
-              cargo-tarpaulin
-              bacon
-            ]
-            ++ hooks.enabledPackages;
+          packages = with pkgs; [
+            rustToolchain
+            pkg-config
+            cargo-nextest
+            cargo-watch
+            cargo-tarpaulin
+            bacon
+          ];
 
           RUST_BACKTRACE = "1";
-
-          inherit (hooks) shellHook;
         };
       }
     );

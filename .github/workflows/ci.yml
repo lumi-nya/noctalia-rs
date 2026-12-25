@@ -37,6 +37,82 @@ jobs:
           node-version: 22
       - run: node --test .github/scripts/*.test.cjs
 
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: cachix/install-nix-action@v32
+      - name: Lint
+        run: |
+          nix shell --inputs-from . \
+            nixpkgs#alejandra \
+            nixpkgs#comrak \
+            nixpkgs#deadnix \
+            nixpkgs#flake-checker \
+            nixpkgs#lychee \
+            nixpkgs#python3Packages.pre-commit-hooks \
+            nixpkgs#ripsecrets \
+            nixpkgs#shellcheck \
+            nixpkgs#typos \
+            -c bash -euo pipefail <<'SH'
+          set -euo pipefail
+
+          mapfile -d '' -t files < <(git ls-files -z)
+          mapfile -d '' -t nix_files < <(git ls-files -z '*.nix')
+          mapfile -d '' -t json_files < <(git ls-files -z '*.json')
+          mapfile -d '' -t toml_files < <(git ls-files -z '*.toml')
+          mapfile -d '' -t yaml_files < <(git ls-files -z '*.yml' '*.yaml')
+          mapfile -d '' -t markdown_files < <(git ls-files -z '*.md' ':!.forgejo/*')
+          mapfile -d '' -t shell_files < <(git ls-files -z '*.sh' '*.bash' '*.zsh' '.envrc')
+
+          alejandra --check "${nix_files[@]}"
+          deadnix --fail "${nix_files[@]}"
+          flake-checker -f --no-telemetry \
+            --condition "supportedRefs.contains(gitRef) && owner == 'NixOS'"
+
+          check-json "${json_files[@]}"
+          check-toml "${toml_files[@]}"
+          check-yaml --multi "${yaml_files[@]}"
+          check-merge-conflict --assume-in-merge "${files[@]}"
+
+          mapfile -t executables < <(git ls-files -s | awk '$1 == "100755" { print $4 }')
+          if ((${#executables[@]})); then
+            check-executables-have-shebangs "${executables[@]}"
+          fi
+          check-shebang-scripts-are-executable "${files[@]}"
+          check-symlinks "${files[@]}"
+          check-added-large-files --enforce-all "${files[@]}"
+          if git ls-files -s | awk '$1 == "160000" { found = 1 } END { exit !found }'; then
+            echo 'Submodules are not allowed.' >&2
+            exit 1
+          fi
+
+          ripsecrets --strict-ignore "${files[@]}"
+          typos --force-exclude --config _typos.toml "${files[@]}"
+          if ((${#shell_files[@]})); then
+            shellcheck "${shell_files[@]}"
+          fi
+
+          lychee --config lychee.toml --no-progress --format compact .
+          comrak --inplace "${markdown_files[@]}"
+          trailing-whitespace-fixer "${files[@]}"
+          git diff --exit-code
+          SH
+      - name: Lint commits
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          nix shell --inputs-from . nixpkgs#gitlint -c bash -euo pipefail <<'SH'
+          mapfile -t commits < <(git rev-list --no-merges "$BASE_SHA..HEAD")
+          for commit in "${commits[@]}"; do
+            gitlint --commit "$commit"
+          done
+          SH
+
   coverage:
     name: Coverage (70% minimum)
     runs-on: ubuntu-latest
