@@ -1,8 +1,8 @@
 use super::*;
 
-impl<'a> Emitter<'a> {
-    pub(super) fn value_method(
-        &mut self,
+impl Runtime {
+    pub(crate) fn value_method_rt<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
         call: &ExprMethodCall,
         method: &str,
         args: &[&Expr],
@@ -16,8 +16,11 @@ impl<'a> Emitter<'a> {
                 Ok((format!("(json.encode({receiver}))"), Ty::STR))
             }
             "as_object_mut" => {
-                let test =
-                    object_test(receiver, ty, &mut self.uses_array_shape);
+                let test = object_test(
+                    receiver,
+                    ty,
+                    &mut emitter_ref.uses_array_shape,
+                );
                 Ok((test, Ty::OPT_VALUE))
             }
             "entry" => Err(Error::at(
@@ -28,7 +31,7 @@ impl<'a> Emitter<'a> {
                 Ok((receiver.to_owned(), Ty::TEXT))
             }
             "as_str" if ty.base == Base::Bytes => {
-                self.uses_utf8_check = true;
+                emitter_ref.uses_utf8_check = true;
                 Ok((
                     format!(
                         "(function() local __value, __error = __check_utf8({receiver}); if __error ~= nil then return nil end; return __value end)()"
@@ -51,7 +54,7 @@ impl<'a> Emitter<'a> {
                 Ok((receiver.to_owned(), Ty::OPT_LIST))
             }
             "as_array" | "as_array_mut" => {
-                self.uses_array_shape = true;
+                emitter_ref.uses_array_shape = true;
                 Ok((
                     format!("(is_array({receiver}) and {receiver} or nil)"),
                     Ty::OPT_LIST,
@@ -59,15 +62,18 @@ impl<'a> Emitter<'a> {
             }
             "is_null" => Ok((format!("({receiver} == nil)"), Ty::BOOL)),
             "as_object" => {
-                let test =
-                    object_test(receiver, ty, &mut self.uses_array_shape);
+                let test = object_test(
+                    receiver,
+                    ty,
+                    &mut emitter_ref.uses_array_shape,
+                );
                 Ok((test, Ty::OPT_VALUE))
             }
             "is_array" => match ty.base {
                 Base::List => Ok(("true".to_owned(), Ty::BOOL)),
                 Base::Table => Ok(("false".to_owned(), Ty::BOOL)),
                 _ => {
-                    self.uses_array_shape = true;
+                    emitter_ref.uses_array_shape = true;
                     Ok((format!("is_array({receiver})"), Ty::BOOL))
                 }
             },
@@ -75,7 +81,7 @@ impl<'a> Emitter<'a> {
                 Base::List => Ok(("false".to_owned(), Ty::BOOL)),
                 Base::Table => Ok(("true".to_owned(), Ty::BOOL)),
                 _ => {
-                    self.uses_array_shape = true;
+                    emitter_ref.uses_array_shape = true;
                     Ok((
                         format!(
                             "(type({receiver}) == \"table\" and not is_array({receiver}))"
@@ -102,7 +108,7 @@ impl<'a> Emitter<'a> {
                 Ok((format!("(type({receiver}) == \"boolean\")"), Ty::BOOL))
             }
             "len" if matches!(ty.base, Base::Value | Base::Table) => {
-                self.uses_count_keys = true;
+                emitter_ref.uses_count_keys = true;
                 Ok((
                     format!(
                         "(function(__value) if type(__value) == \"string\" then return #__value end return count_keys(__value) end)({receiver})"
@@ -111,7 +117,8 @@ impl<'a> Emitter<'a> {
                 ))
             }
             "contains_key" => {
-                let (key, key_ty) = self.expr(arg(args, 0, call)?)?;
+                let (key, key_ty) =
+                    Runtime::expr(emitter_ref, arg(args, 0, call)?)?;
                 if ty.base != Base::Table && key_ty.base == Base::Int {
                     Ok((format!("({receiver}[({key}) + 1] ~= nil)"), Ty::BOOL))
                 } else {
@@ -129,24 +136,31 @@ impl<'a> Emitter<'a> {
                         "take() needs a variable, field or index to clear",
                     ));
                 }
-                if !self.statement_free_place(target) {
+                if !Runtime::statement_free_place(emitter_ref, target) {
                     return Err(Error::at(
                         call.method.span(),
                         "take() needs a variable, field or index to clear",
                     ));
                 }
-                let value = self.temp();
-                self.line(&format!("local {value} = {receiver}"));
+                let value = Runtime::temp(emitter_ref);
+                Runtime::line(
+                    emitter_ref,
+                    &format!("local {value} = {receiver}"),
+                );
                 let mut is_local = false;
-                let target = self.assign_target(target, &mut is_local)?;
-                self.line(&format!("{target} = nil"));
+                let target =
+                    Runtime::assign_target(emitter_ref, target, &mut is_local)?;
+                Runtime::line(emitter_ref, &format!("{target} = nil"));
                 Ok((value, Ty::new(ty.base)))
             }
             "keys" => {
-                let keys = self.temp();
-                self.line(&format!(
-                    "local {keys} = (function() local __keys = {{}} for __key in pairs({receiver}) do __keys[#__keys + 1] = __key end table.sort(__keys, function(a, b) return tostring(a) < tostring(b) end) setmetatable(__keys, {{ {CURSOR_MARKER} = 0 }}) return __keys end)()"
-                ));
+                let keys = Runtime::temp(emitter_ref);
+                Runtime::line(
+                    emitter_ref,
+                    &format!(
+                        "local {keys} = (function() local __keys = {{}} for __key in pairs({receiver}) do __keys[#__keys + 1] = __key end table.sort(__keys, function(a, b) return tostring(a) < tostring(b) end) setmetatable(__keys, {{ {CURSOR_MARKER} = 0 }}) return __keys end)()"
+                    ),
+                );
                 Ok((keys, Ty::STRING_LIST))
             }
             _ => return Ok(None),

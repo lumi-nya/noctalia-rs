@@ -1,6 +1,6 @@
 use super::ast::{
-    Block, Branch, Expr, ExprKind, Function, Script, Span, Stmt, StmtKind,
-    TableField, TableFieldKind,
+    Block, Expr, ExprKind, FieldMeta, Function, Script, Span, Stmt, StmtKind,
+    TableField,
 };
 
 pub(crate) fn parse_script(source: &str, file: &str) -> Script {
@@ -574,14 +574,14 @@ impl<'a> Parser<'a> {
                 return Err(());
             }
             let body = self.parse_block(&["elseif", "else", "end"])?;
-            branches.push(Branch {
-                span: self.span(branch_start, self.pos),
-                keyword: keyword.clone(),
+            branches.push((
+                self.span(branch_start, self.pos),
+                keyword.clone(),
                 lead,
                 condition,
                 tail,
                 body,
-            });
+            ));
             if !self.consume_word("elseif") {
                 break;
             }
@@ -1336,22 +1336,25 @@ impl<'a> Parser<'a> {
                 return Err(());
             }
             let start = self.pos;
-            let kind = if let Some(name) = self.try_named_field() {
-                TableFieldKind::Named(name, self.parse_expr()?)
-            } else if self.consume_exact("[") {
-                let key = self.parse_expr()?;
-                let _ = self.skip_spaces();
-                if !self.consume_exact("]") {
-                    return Err(());
+            let name = self.try_named_field();
+            let (key, value) = if name.is_none() {
+                if self.consume_exact("[") {
+                    let key = self.parse_expr()?;
+                    let _ = self.skip_spaces();
+                    if !self.consume_exact("]") {
+                        return Err(());
+                    }
+                    let _ = self.skip_spaces();
+                    if !self.consume_exact("=") {
+                        return Err(());
+                    }
+                    let _ = self.skip_spaces();
+                    (Some(key), Some(self.parse_expr()?))
+                } else {
+                    (None, Some(self.parse_expr()?))
                 }
-                let _ = self.skip_spaces();
-                if !self.consume_exact("=") {
-                    return Err(());
-                }
-                let _ = self.skip_spaces();
-                TableFieldKind::Keyed(key, self.parse_expr()?)
             } else {
-                TableFieldKind::Positional(self.parse_expr()?)
+                (None, Some(self.parse_expr()?))
             };
             let text = self.slice(start, self.pos);
             let separator_start = self.pos;
@@ -1362,13 +1365,20 @@ impl<'a> Parser<'a> {
                 } else {
                     String::new()
                 };
-            fields.push(TableField {
+            let meta = FieldMeta {
                 span: self.span(start, self.pos),
-                kind,
                 leading,
                 separator: separator.clone(),
                 original: Some(text),
-            });
+            };
+            let value = value.unwrap_or_else(|| unreachable!());
+            let field = match (name, key) {
+                (Some(name), None) => TableField::Named { meta, name, value },
+                (None, Some(key)) => TableField::Keyed { meta, key, value },
+                (None, None) => TableField::Positional { meta, value },
+                (Some(_), Some(_)) => unreachable!(),
+            };
+            fields.push(field);
             if !separator.is_empty() {
                 continue;
             }

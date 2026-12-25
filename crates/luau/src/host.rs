@@ -253,8 +253,8 @@ fn build_templates(ctx: &Context, keys: &[String]) -> HashMap<String, String> {
 }
 
 pub struct Host {
-    pub snapshot: Snapshot,
-    pub collector: Collector,
+    snapshot: Snapshot,
+    collector: Collector,
     translations: Translations,
     strict: bool,
     responses: Mutex<HashMap<String, String>>,
@@ -311,12 +311,74 @@ impl Host {
     pub fn take_response(&self, path: &str) -> Option<String> {
         crate::locked(&self.responses).remove(path)
     }
-
     pub fn update(&self, ctx: &Context) {
         self.snapshot.update(ctx);
         self.translations.update(ctx);
     }
 
+    pub fn emit(&self, op: Op) {
+        self.collector.emit(op);
+    }
+
+    pub fn take_ops(&self) -> Vec<Op> {
+        self.collector.take_ops()
+    }
+
+    pub fn callback_id(&self) -> String {
+        self.collector.callback_id()
+    }
+
+    pub fn register_callback(&self, function: &mlua::Function) -> String {
+        self.collector.register(function)
+    }
+
+    pub fn callback_function(&self, id: &str) -> Option<mlua::Function> {
+        self.collector.function(id)
+    }
+
+    pub fn with_payload<R>(&self, f: impl FnOnce(&Value) -> R) -> R {
+        self.snapshot.with_payload(f)
+    }
+
+    pub fn with_config<R>(&self, key: &str, f: impl FnOnce(&Value) -> R) -> R {
+        self.snapshot.with_config(key, f)
+    }
+
+    pub fn with_state<R>(
+        &self,
+        key: &str,
+        f: impl FnOnce(Option<&Value>) -> R,
+    ) -> R {
+        self.snapshot.with_state(key, f)
+    }
+
+    pub fn with_setting<R>(&self, key: &str, f: impl FnOnce(&Value) -> R) -> R {
+        self.snapshot.with_setting(key, f)
+    }
+
+    pub fn with_color<R>(&self, role: &str, f: impl FnOnce(&Value) -> R) -> R {
+        self.snapshot.with_color(role, f)
+    }
+
+    pub fn with_host_path<R>(
+        &self,
+        path: &str,
+        f: impl FnOnce(&Value) -> R,
+    ) -> R {
+        self.snapshot.with_host_path(path, f)
+    }
+
+    pub fn setting(&self, key: &str) -> Value {
+        self.snapshot.setting(key)
+    }
+
+    pub fn now_ms(&self) -> i64 {
+        self.snapshot.now_ms()
+    }
+
+    pub fn data_dir(&self) -> PathBuf {
+        self.snapshot.data_dir()
+    }
     pub fn tr(&self, key: &str, params: &[(String, String)]) -> String {
         self.translations.render(key, params)
     }

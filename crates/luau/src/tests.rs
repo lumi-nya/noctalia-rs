@@ -1,6 +1,5 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::callback::{callback_args, callback_for_event};
 use crate::dispatch;
@@ -544,14 +543,13 @@ fn callback_mapping_covers_host_events() {
         &[],
     );
     assert_eq!(
-        host.snapshot
-            .with_payload(|payload| callback_args(payload, "onClick")
-                .iter()
-                .map(|value| (*value).clone())
-                .collect::<Vec<_>>()),
+        host.with_payload(|payload| callback_args(payload, "onClick")
+            .iter()
+            .map(|value| (*value).clone())
+            .collect::<Vec<_>>()),
         vec![json!(1), json!(2)]
     );
-    host.snapshot.update(&context(Fixture {
+    host.update(&context(Fixture {
         event: "update",
         payload: json!({ "key": "name", "value": "Rust" }),
         config: json!({}),
@@ -559,16 +557,13 @@ fn callback_mapping_covers_host_events() {
         host: json!({}),
     }));
     assert_eq!(
-        host.snapshot.with_payload(|payload| callback_args(
-            payload,
-            "onConfigChanged"
-        )
-        .iter()
-        .map(|value| (*value).clone())
-        .collect::<Vec<_>>()),
+        host.with_payload(|payload| callback_args(payload, "onConfigChanged")
+            .iter()
+            .map(|value| (*value).clone())
+            .collect::<Vec<_>>()),
         vec![json!("name"), json!("Rust")]
     );
-    host.snapshot.update(&context(Fixture {
+    host.update(&context(Fixture {
         event: "update",
         payload: json!({ "text": "query" }),
         config: json!({}),
@@ -576,11 +571,10 @@ fn callback_mapping_covers_host_events() {
         host: json!({}),
     }));
     assert_eq!(
-        host.snapshot
-            .with_payload(|payload| callback_args(payload, "onQuery")
-                .iter()
-                .map(|value| (*value).clone())
-                .collect::<Vec<_>>()),
+        host.with_payload(|payload| callback_args(payload, "onQuery")
+            .iter()
+            .map(|value| (*value).clone())
+            .collect::<Vec<_>>()),
         vec![json!("query")]
     );
 }
@@ -852,27 +846,31 @@ fn bridged_requests_resend_the_fixed_host_after_a_rejected_request() {
 const OFFICIAL_CALLBACKS: &str =
     include_str!("../../lib/tests/fixtures/callbacks.txt");
 
-struct QueryDir(PathBuf);
+struct QueryDir(tempfile::TempDir);
 
 impl QueryDir {
     fn new() -> Self {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("time")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("noctalia-query-{nanos}"));
-        fs::create_dir_all(root.join(".noctalia-rs/spool")).expect("spool");
-        fs::create_dir_all(root.join(".noctalia-rs/query")).expect("query");
+        let root = tempfile::Builder::new()
+            .prefix("noctalia-query-")
+            .tempdir()
+            .expect("temp dir");
+        fs::create_dir_all(root.path().join(".noctalia-rs/spool"))
+            .expect("spool");
+        fs::create_dir_all(root.path().join(".noctalia-rs/query"))
+            .expect("query");
         Self(root)
     }
 
-    fn path(&self) -> &PathBuf {
-        &self.0
+    fn path(&self) -> &Path {
+        self.0.path()
     }
 
     fn respond(&self, id: &str, value: Value) {
         let body = json!({ "ok": true, "value": value });
-        let path = self.0.join(".noctalia-rs/query").join(format!("{id}.json"));
+        let path = self
+            .path()
+            .join(".noctalia-rs/query")
+            .join(format!("{id}.json"));
         fs::write(path, body.to_string()).expect("response");
     }
 
@@ -882,12 +880,6 @@ impl QueryDir {
         for (index, value) in values.into_iter().enumerate() {
             self.respond(&format!("noctalia_rs_luau_{}", index + 1), value);
         }
-    }
-}
-
-impl Drop for QueryDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -951,11 +943,10 @@ fn official_callbacks_have_runtime_mappings() {
         &[],
     );
     assert_eq!(
-        host.snapshot
-            .with_payload(|payload| callback_args(payload, "onKey")
-                .iter()
-                .map(|value| (*value).clone())
-                .collect::<Vec<_>>()),
+        host.with_payload(|payload| callback_args(payload, "onKey")
+            .iter()
+            .map(|value| (*value).clone())
+            .collect::<Vec<_>>()),
         vec![json!("space"), json!(true), json!(true)]
     );
 
@@ -970,13 +961,10 @@ fn official_callbacks_have_runtime_mappings() {
         &[],
     );
     assert_eq!(
-        host.snapshot.with_payload(|payload| callback_args(
-            payload,
-            "onAudioSpectrum"
-        )
-        .iter()
-        .map(|value| (*value).clone())
-        .collect::<Vec<_>>()),
+        host.with_payload(|payload| callback_args(payload, "onAudioSpectrum")
+            .iter()
+            .map(|value| (*value).clone())
+            .collect::<Vec<_>>()),
         vec![json!("1,2"), json!("ok")]
     );
 }

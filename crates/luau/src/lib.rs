@@ -66,14 +66,14 @@ impl Runtime {
             lua,
             entry: name.to_owned(),
         };
-        let mut ops = runtime.host.collector.take_ops();
+        let mut ops = runtime.host.take_ops();
         ops.extend(runtime.dispatch(ctx)?);
         Ok((runtime, ops))
     }
 
     fn dispatch(&self, ctx: &Context) -> Result<Vec<Op>> {
         self.host.update(ctx);
-        let _ = self.host.collector.take_ops();
+        let _ = self.host.take_ops();
         if ctx.event == "host_callback" {
             return self.dispatch_host_callback(ctx);
         }
@@ -81,7 +81,7 @@ impl Runtime {
         if let Some(callback) = callback_for_event(&ctx.event)
             && let Ok(function) = self.lua.globals().get::<Function>(callback)
         {
-            let args = self.host.snapshot.with_payload(|payload| {
+            let args = self.host.with_payload(|payload| {
                 callback_args(payload, callback)
                     .iter()
                     .map(|value| from_json(&self.lua, value))
@@ -98,7 +98,7 @@ impl Runtime {
             self.call_labelled(&function, args, &format!("action {name}"))?;
         }
 
-        Ok(self.host.collector.take_ops())
+        Ok(self.host.take_ops())
     }
 
     fn payload_args(&self, ctx: &Context) -> mlua::Result<Vec<LuaValue>> {
@@ -144,20 +144,20 @@ impl Runtime {
     /// and receives the payload in its `onHostCallback` global.
     fn dispatch_host_callback(&self, ctx: &Context) -> Result<Vec<Op>> {
         let Some(id) = ctx.payload.get("id").and_then(Json::as_str) else {
-            return Ok(self.host.collector.take_ops());
+            return Ok(self.host.take_ops());
         };
-        if let Some(function) = self.host.collector.function(id) {
+        if let Some(function) = self.host.callback_function(id) {
             let args = self.payload_args(ctx)?;
             self.call_labelled(
                 &function,
                 args,
                 &format!("host callback {id}"),
             )?;
-            return Ok(self.host.collector.take_ops());
+            return Ok(self.host.take_ops());
         }
         let Ok(function) = self.lua.globals().get::<Function>("onHostCallback")
         else {
-            return Ok(self.host.collector.take_ops());
+            return Ok(self.host.take_ops());
         };
         let payload = from_json_with_bytes(&self.lua, &ctx.payload)?;
         self.call_labelled(
@@ -165,7 +165,7 @@ impl Runtime {
             vec![payload],
             &format!("host callback {id}"),
         )?;
-        Ok(self.host.collector.take_ops())
+        Ok(self.host.take_ops())
     }
 }
 

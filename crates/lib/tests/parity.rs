@@ -5,9 +5,7 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process;
 use std::result::Result as StdResult;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use noctalia_rs::{
     Context, Entry, EntryConfig, EntryKind, LauncherCategory, LayerConfig,
@@ -399,28 +397,19 @@ impl ManifestFacts {
     }
 }
 
-struct TempDir(PathBuf);
+struct TempDir(tempfile::TempDir);
 
 impl TempDir {
     fn new() -> Result<Self, Box<dyn Error>> {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_nanos();
-        let path = env::temp_dir()
-            .join(format!("noctalia-parity-{}-{nanos}", process::id()));
-        fs::create_dir(&path)?;
-        Ok(Self(path))
+        Ok(Self(
+            tempfile::Builder::new()
+                .prefix("noctalia-parity-")
+                .tempdir()?,
+        ))
     }
 
     fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        self.0.path()
     }
 }
 

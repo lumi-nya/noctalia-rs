@@ -1,6 +1,4 @@
-use super::ast::{
-    Expr, ExprKind, Script, StmtKind, TableField, TableFieldKind,
-};
+use super::ast::{Expr, ExprKind, FieldMeta, Script, StmtKind, TableField};
 use super::{
     fold_constants, parse_script, print_script, prune_callbacks,
     remove_dead_code, specialize_tables,
@@ -297,19 +295,19 @@ fn keyword_table_keys_use_the_bracket_form() {
         }) = values.first_mut()
     {
         *original = None;
-        fields.push(TableField {
-            span,
-            kind: TableFieldKind::Named(
-                "end".to_owned(),
-                Expr {
-                    span: value_span,
-                    kind: ExprKind::Integer(1),
-                    original: None,
-                },
-            ),
-            leading: String::new(),
-            separator: String::new(),
-            original: None,
+        fields.push(TableField::Named {
+            meta: FieldMeta {
+                span,
+                leading: String::new(),
+                separator: String::new(),
+                original: None,
+            },
+            name: "end".to_owned(),
+            value: Expr {
+                span: value_span,
+                kind: ExprKind::Integer(1),
+                original: None,
+            },
         });
     }
     let printed = print_script(&script);

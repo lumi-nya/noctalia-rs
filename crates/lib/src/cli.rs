@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::Result;
+use crate::clock::monotonic;
 use crate::compat::Parts;
 use crate::context::Context;
 use crate::manifest::Plugin;
@@ -84,10 +85,11 @@ struct Serve<'a, W: Write> {
     data_dir: &'a Path,
     spool_dir: &'a Path,
     boot: &'a str,
-    native_cache: BTreeMap<String, (Instant, Value)>,
+    native_cache: BTreeMap<String, (Duration, Value)>,
     native_cache_order: VecDeque<String>,
     host_fixed: Value,
     translations: Arc<Value>,
+    clock: fn() -> Duration,
     out: &'a mut W,
 }
 
@@ -356,15 +358,15 @@ impl<W: Write> Serve<'_, W> {
 
     fn cached_native(&self, key: &str, cache_ms: u64) -> Option<Value> {
         let (stored_at, value) = self.native_cache.get(key)?;
-        (stored_at.elapsed() < Duration::from_millis(cache_ms))
-            .then(|| value.clone())
+        let age = (self.clock)().saturating_sub(*stored_at);
+        (age < Duration::from_millis(cache_ms)).then(|| value.clone())
     }
 
     fn remember_native(&mut self, key: &str, value: Value) {
         self.native_cache_order.retain(|item| item != key);
         self.native_cache_order.push_back(key.to_owned());
         self.native_cache
-            .insert(key.to_owned(), (Instant::now(), value));
+            .insert(key.to_owned(), ((self.clock)(), value));
         if self.native_cache_order.len() > NATIVE_CACHE_LIMIT {
             self.evict_oldest_native();
         }
@@ -558,6 +560,7 @@ fn serve(plugin: &Plugin, data_dir: &Path, spool_dir: &Path) -> Result<()> {
         native_cache_order: VecDeque::new(),
         host_fixed: Value::Object(Map::new()),
         translations,
+        clock: monotonic,
         out: &mut out,
     };
     server.run()
@@ -641,6 +644,22 @@ fn read_request_within(
     timeout: Duration,
 ) -> Result<Option<Request>> {
     let deadline = Instant::now().checked_add(timeout);
+    read_request_until(
+        path,
+        || deadline.is_some_and(|end| Instant::now() < end),
+        thread::yield_now,
+    )
+}
+
+fn read_request_until<F, G>(
+    path: &Path,
+    mut can_retry: F,
+    mut wait: G,
+) -> Result<Option<Request>>
+where
+    F: FnMut() -> bool,
+    G: FnMut(),
+{
     loop {
         let bytes = match fs::read(path) {
             Ok(bytes) => bytes,
@@ -651,9 +670,7 @@ fn read_request_within(
         };
         match serde_json::from_slice(&bytes) {
             Ok(request) => return Ok(Some(request)),
-            Err(_) if deadline.is_some_and(|end| Instant::now() < end) => {
-                thread::yield_now();
-            }
+            Err(_) if can_retry() => wait(),
             Err(_) => return Ok(None),
         }
     }
@@ -755,17 +772,15 @@ mod tests {
         assert!(wakes_serve(&event(EventKind::Other, &[])));
     }
 
-    fn finish_later(path: &Path, tail: &[u8]) -> thread::JoinHandle<()> {
-        let writer = path.to_path_buf();
-        let rest = tail.to_vec();
-        thread::spawn(move || {
-            thread::sleep(Duration::from_millis(1));
-            let mut file = fs::OpenOptions::new()
-                .append(true)
-                .open(writer)
-                .expect("open request");
-            file.write_all(&rest).expect("finish request");
-        })
+    fn finish_request(path: &Path, rest: &mut Option<Vec<u8>>) {
+        let Some(bytes) = rest.take() else {
+            return;
+        };
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .open(path)
+            .expect("open request");
+        file.write_all(&bytes).expect("finish request");
     }
 
     #[test]
@@ -775,12 +790,14 @@ mod tests {
         let text = request("boot-1", "render").to_string();
         let split = text.len().div_euclid(2);
         fs::write(&path, &text[..split]).expect("partial write");
-        let writer = finish_later(&path, &text.as_bytes()[split..]);
-
-        let read = read_request_within(&path, Duration::from_secs(5))
-            .expect("retried request")
-            .expect("finished request");
-        writer.join().expect("writer");
+        let mut rest = Some(text.as_bytes()[split..].to_vec());
+        let read = read_request_until(
+            &path,
+            || true,
+            || finish_request(&path, &mut rest),
+        )
+        .expect("retried request")
+        .expect("finished request");
         spool.cleanup();
 
         assert_eq!(read.boot, "boot-1");
@@ -806,6 +823,7 @@ mod tests {
                 native_cache_order: VecDeque::new(),
                 host_fixed: Value::Object(Map::new()),
                 translations: Arc::clone(&translations),
+                clock: monotonic,
                 out: &mut out,
             };
             server.process_batch().expect("batch")
@@ -957,9 +975,9 @@ mod tests {
         stop_after: usize,
     }
 
-    fn run_capture(
+    fn run_capture<W: Write>(
         config: &Capture<'_>,
-        writer: &mut CaptureWriter,
+        writer: &mut W,
     ) -> Result<()> {
         let mut server = Serve {
             plugin: config.plugin,
@@ -970,6 +988,7 @@ mod tests {
             native_cache_order: VecDeque::new(),
             host_fixed: Value::Object(Map::new()),
             translations: Arc::new(Value::Null),
+            clock: monotonic,
             out: writer,
         };
         server.run()
@@ -1123,39 +1142,98 @@ mod tests {
         assert!(logs[1].contains("sans|#fff|2"), "{}", logs[1]);
     }
 
+    struct StreamingWriter {
+        inner: CaptureWriter,
+        sender: mpsc::Sender<String>,
+        sent: usize,
+    }
+
+    impl StreamingWriter {
+        fn new(stop_after: usize, sender: mpsc::Sender<String>) -> Self {
+            Self {
+                inner: CaptureWriter::new(stop_after),
+                sender,
+                sent: 0,
+            }
+        }
+    }
+
+    fn capture_thread(config: &Capture<'_>, sender: mpsc::Sender<String>) {
+        let mut writer = StreamingWriter::new(config.stop_after, sender);
+        let result = run_capture(config, &mut writer);
+        assert!(result.is_err(), "capture writer must stop serve");
+    }
+
+    fn forward_lines(
+        sender: &mpsc::Sender<String>,
+        lines: &[String],
+        sent: usize,
+    ) {
+        for line in lines.iter().skip(sent) {
+            let _ = sender.send(line.clone());
+        }
+    }
+
+    impl StreamingWriter {
+        fn forward_lines(&mut self) {
+            let lines = self.inner.lines();
+            forward_lines(&self.sender, &lines, self.sent);
+            self.sent = lines.len();
+        }
+    }
+
+    impl Write for StreamingWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            let written = self.inner.write(buf)?;
+            self.forward_lines();
+            Ok(written)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.inner.flush()
+        }
+    }
+
+    #[test]
+    fn test_watch_spool_reports_new_requests() {
+        let spool = TestSpool::new("watch-new");
+        let (receiver, _watcher) =
+            watch_spool(&spool.spool).expect("watch spool");
+        spool.write("000000000001.json", &request("boot-1", "wake"));
+        receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("watcher reports the new request");
+        spool.cleanup();
+    }
+
     #[test]
     fn test_serve_wakes_on_new_request() {
         let spool = TestSpool::new("serve-wake");
-        let boot = "boot-wake".to_owned();
+        let boot = "boot-wake";
         let path = spool.spool.join("000000000001.json");
-        let body = request(&boot, "wake").to_string();
-        let writer = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(100));
-            let temporary = path.with_extension("tmp");
-            fs::write(&temporary, body).expect("request");
-            fs::rename(temporary, path).expect("publish");
-        });
+        let body = request(boot, "wake").to_string();
         let plugin = plugin();
-        let start = Instant::now();
-        let capture = Capture {
+        let (sender, receiver) = mpsc::channel();
+        let config = Capture {
             plugin: &plugin,
             data: &spool.data,
             spool: &spool.spool,
-            boot: &boot,
+            boot,
             stop_after: 2,
-        }
-        .run();
-        let elapsed = start.elapsed();
-        writer.join().expect("writer");
-
-        let lines = capture.lines();
-        assert!(lines.iter().any(|line| line.contains("wake")));
-        // The safety net only answers after IDLE_WAIT, so a quick answer
-        // means the watcher woke the loop.
-        assert!(
-            elapsed < Duration::from_millis(750),
-            "the safety net answered after {elapsed:?}"
-        );
+        };
+        thread::scope(|scope| {
+            let server = scope.spawn(|| capture_thread(&config, sender));
+            let ready = receiver
+                .recv_timeout(Duration::from_secs(5))
+                .expect("serve ready");
+            assert!(ready.contains("\"control\":\"ready\""), "{ready}");
+            fs::write(&path, body).expect("request");
+            let line = receiver
+                .recv_timeout(Duration::from_secs(5))
+                .expect("serve processes the new request");
+            assert!(line.contains("wake"), "{line}");
+            server.join().expect("serve thread");
+        });
 
         spool.cleanup();
     }
@@ -1684,6 +1762,7 @@ mod tests {
             native_cache_order: VecDeque::new(),
             host_fixed: Value::Object(Map::new()),
             translations: Arc::clone(&translations),
+            clock: monotonic,
             out: &mut out,
         };
 
@@ -1696,6 +1775,14 @@ mod tests {
         assert!(server.native_cache.contains_key("name-1"));
         assert!(server.native_cache.contains_key("latest"));
         assert_eq!(server.native_cache_order.len(), NATIVE_CACHE_LIMIT);
+    }
+
+    static TEST_CLOCK_MS: AtomicUsize = AtomicUsize::new(0);
+
+    fn test_clock() -> Duration {
+        let millis = u64::try_from(TEST_CLOCK_MS.load(Ordering::Relaxed))
+            .unwrap_or_default();
+        Duration::from_millis(millis)
     }
 
     #[test]
@@ -1712,6 +1799,7 @@ mod tests {
         }
 
         CALLS.store(0, Ordering::Relaxed);
+        TEST_CLOCK_MS.store(0, Ordering::Relaxed);
         let spool = TestSpool::new("serve-native-ttl");
         let plugin = Plugin::new(Meta::new("me/hello", "Hello", "0.1.0"))
             .with_native(dispatch);
@@ -1726,10 +1814,10 @@ mod tests {
             native_cache_order: VecDeque::new(),
             host_fixed: Value::Object(Map::new()),
             translations: Arc::new(translations),
+            clock: test_clock,
             out: &mut out,
         };
         let args = json!({ "key": 1 });
-        let key = native_key("rows", &args);
         let first = server.native_value(
             "service",
             "rows",
@@ -1744,12 +1832,7 @@ mod tests {
             60_000,
             &Value::Null,
         );
-        let expired = Instant::now()
-            .checked_sub(Duration::from_millis(60_001))
-            .unwrap_or_else(Instant::now);
-        server
-            .native_cache
-            .insert(key, (expired, json!({ "value": 1 })));
+        TEST_CLOCK_MS.store(60_001, Ordering::Relaxed);
         let third =
             server.native_value("service", "rows", args, 60_000, &Value::Null);
         spool.cleanup();
@@ -1775,11 +1858,14 @@ mod tests {
             let bytes = text.as_bytes();
             let cut = bytes.len().saturating_mul(fraction as usize).div_euclid(20);
             fs::write(&path, &bytes[..cut]).expect("partial write");
-            let writer = finish_later(&path, &bytes[cut..]);
-            let read = read_request_within(&path, Duration::from_secs(5))
-                .expect("retried request")
-                .expect("finished request");
-            writer.join().expect("writer");
+            let mut tail = Some(bytes[cut..].to_vec());
+            let read = read_request_until(
+                &path,
+                || true,
+                || finish_request(&path, &mut tail),
+            )
+            .expect("retried request")
+            .expect("finished request");
             spool.cleanup();
             assert_eq!(read.event, "r\u{e9}nder-\u{4e2d}");
             assert_eq!(read.boot, "boot-1");

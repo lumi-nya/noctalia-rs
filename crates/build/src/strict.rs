@@ -302,13 +302,13 @@ fn lua_string(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn scratch() -> std::path::PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |value| value.as_nanos());
-        std::env::temp_dir().join(format!("noctalia-strict-{nanos}"))
+        tempfile::Builder::new()
+            .prefix("noctalia-strict-")
+            .tempdir()
+            .expect("temp dir")
+            .keep()
     }
 
     #[test]

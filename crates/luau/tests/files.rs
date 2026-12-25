@@ -6,8 +6,7 @@
 //! fails here.
 
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::path::Path;
 
 use noctalia_rs::Context;
 use noctalia_rs::compat::Parts;
@@ -16,22 +15,23 @@ use noctalia_rs_compiler::{
 };
 use serde_json::{Value, json};
 
-struct QueryDir(PathBuf);
+struct QueryDir(tempfile::TempDir);
 
 impl QueryDir {
     fn new() -> Self {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("time")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("noctalia-files-{nanos}"));
-        fs::create_dir_all(root.join(".noctalia-rs/spool")).expect("spool");
-        fs::create_dir_all(root.join(".noctalia-rs/query")).expect("query");
+        let root = tempfile::Builder::new()
+            .prefix("noctalia-files-")
+            .tempdir()
+            .expect("temp dir");
+        fs::create_dir_all(root.path().join(".noctalia-rs/spool"))
+            .expect("spool");
+        fs::create_dir_all(root.path().join(".noctalia-rs/query"))
+            .expect("query");
         Self(root)
     }
 
     fn path(&self) -> &Path {
-        &self.0
+        self.0.path()
     }
 
     /// Answers one query with an explicit value and error string.
@@ -42,7 +42,7 @@ impl QueryDir {
     fn respond(&self, id: usize, value: Value, error: Option<&str>) {
         let body = json!({ "ok": true, "value": value, "error": error });
         let path = self
-            .0
+            .path()
             .join(".noctalia-rs/query")
             .join(format!("noctalia_rs_luau_{id}.json"));
         fs::write(path, body.to_string()).expect("response");
@@ -54,7 +54,7 @@ impl QueryDir {
         let body =
             json!({ "ok": true, "value": Value::Null, "error": message });
         let path = self
-            .0
+            .path()
             .join(".noctalia-rs/query")
             .join(format!("noctalia_rs_luau_{id}.json"));
         fs::write(path, body.to_string()).expect("response");
@@ -69,18 +69,12 @@ impl QueryDir {
                 let body = json!({ "ok": true, "value": value });
                 let id = 2 + pass * values.len() + index;
                 let path = self
-                    .0
+                    .path()
                     .join(".noctalia-rs/query")
                     .join(format!("noctalia_rs_luau_{id}.json"));
                 fs::write(path, body.to_string()).expect("response");
             }
         }
-    }
-}
-
-impl Drop for QueryDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
