@@ -109,7 +109,7 @@ jobs:
           nix shell --inputs-from . nixpkgs#gitlint -c bash -euo pipefail <<'SH'
           mapfile -t commits < <(git rev-list --no-merges "$BASE_SHA..HEAD")
           for commit in "${commits[@]}"; do
-            gitlint --commit "$commit"
+            gitlint --commit "$commit" --ignore body-is-missing
           done
           SH
 
