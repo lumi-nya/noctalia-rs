@@ -9,7 +9,7 @@ name = "noctalia_rs"
 [workspace.package]
 version      = "0.5.0"
 edition      = "2024"
-license      = "GPL-3.0-or-later"
+license      = "MIT"
 repository   = "https://github.com/lumi-nya/noctalia-rs"
 homepage     = "https://github.com/lumi-nya/noctalia-rs"
 
