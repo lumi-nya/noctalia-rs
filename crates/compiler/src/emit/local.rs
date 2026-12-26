@@ -161,7 +161,7 @@ fn pattern_names(pattern: &Pat, out: &mut BTreeSet<String>) {
     }
 }
 
-struct Discovery<'a> {
+pub(crate) struct Discovery<'a> {
     program: &'a Program,
     helpers: BTreeMap<String, Helper>,
     scopes: Vec<BTreeSet<String>>,
@@ -412,44 +412,46 @@ impl<'a> Discovery<'a> {
 
 /// Every reachable helper, discovered through a worklist so a helper reached
 /// only through another helper is still queued exactly once.
-type Discovered = (BTreeMap<String, Helper>, BTreeSet<String>);
+pub(crate) type Discovered = (BTreeMap<String, Helper>, BTreeSet<String>);
 
-fn collect(
-    block: &syn::Block,
-    emitter: &Emitter<'_>,
-) -> Result<Discovered, Error> {
-    let mut discovery = Discovery::new(emitter.program);
-    discovery.block(&emitter.module, block);
-    let mut queue = discovery.helpers.keys().cloned().collect::<Vec<_>>();
-    let mut seen = queue.iter().cloned().collect::<BTreeSet<String>>();
-    let mut index = 0;
-    while let Some(key) = queue.get(index).cloned() {
-        index = index.saturating_add(1);
-        let Some(helper) = discovery.helpers.get(&key).cloned() else {
-            continue;
-        };
-        discovery.block(&helper.module, &helper.function.block);
-        for key in discovery.helpers.keys().cloned().collect::<Vec<_>>() {
-            if seen.insert(key.clone()) {
-                queue.push(key);
+impl<'a> Discovery<'a> {
+    fn collect(
+        mut self,
+        module: &str,
+        block: &syn::Block,
+    ) -> Result<Discovered, Error> {
+        self.block(module, block);
+        let mut queue = self.helpers.keys().cloned().collect::<Vec<_>>();
+        let mut seen = queue.iter().cloned().collect::<BTreeSet<String>>();
+        let mut index = 0;
+        while let Some(key) = queue.get(index).cloned() {
+            index = index.saturating_add(1);
+            let Some(helper) = self.helpers.get(&key).cloned() else {
+                continue;
+            };
+            self.block(&helper.module, &helper.function.block);
+            for key in self.helpers.keys().cloned().collect::<Vec<_>>() {
+                if seen.insert(key.clone()) {
+                    queue.push(key);
+                }
             }
         }
-    }
-    let helpers = discovery
-        .helpers
-        .into_iter()
-        .filter(|(_, helper)| emittable(helper))
-        .collect::<BTreeMap<_, _>>();
-    let mut null = BTreeSet::new();
-    for (key, helper) in &helpers {
-        let returns = return_kind(&helper.function)?;
-        if matches!(returns, Returns::Value(ty) if ty.base == Base::Value)
-            && returns_null(&helper.function.block)
-        {
-            null.insert(key.clone());
+        let helpers = self
+            .helpers
+            .into_iter()
+            .filter(|(_, helper)| emittable(helper))
+            .collect::<BTreeMap<_, _>>();
+        let mut null = BTreeSet::new();
+        for (key, helper) in &helpers {
+            let returns = return_kind(&helper.function)?;
+            if matches!(returns, Returns::Value(ty) if ty.base == Base::Value)
+                && returns_null(&helper.function.block)
+            {
+                null.insert(key.clone());
+            }
         }
+        Ok((helpers, null))
     }
-    Ok((helpers, null))
 }
 
 fn context_name(helper: &Helper, fallback: &str) -> String {
@@ -466,113 +468,9 @@ fn context_name(helper: &Helper, fallback: &str) -> String {
         })
         .unwrap_or_else(|| fallback.to_owned())
 }
-
-impl<'a> Emitter<'a> {
-    /// A place whose lowering emits no statements and whose index keys are also
-    /// statement-free. Nothing after it can change what it reads. A path to a
-    /// static that is not registered yet emits its initializer statements on
-    /// first use, so it is not statement-free until registration.
-    pub(super) fn statement_free_place(&self, expr: &Expr) -> bool {
-        match strip_reference(expr) {
-            Expr::Path(path) => {
-                let Some(segments) = path_segments(&path.path) else {
-                    return true;
-                };
-                let Some((module, item)) =
-                    self.program.resolve_static(&self.module, &segments)
-                else {
-                    return true;
-                };
-                self.statics
-                    .contains_key(&format!("{}::{}", module, item.ident))
-            }
-            Expr::Lit(_) => true,
-            Expr::Field(field) => self.statement_free_place(&field.base),
-            Expr::Index(index) => {
-                self.statement_free_place(&index.expr)
-                    && self.statement_free_place(&index.index)
-            }
-            Expr::Unary(unary) if matches!(unary.op, UnOp::Deref(_)) => {
-                self.statement_free_place(&unary.expr)
-            }
-            _ => false,
-        }
-    }
-
-    /// Emits one local function per strict helper before the handler body.
-    pub(crate) fn emit_local_helpers(
-        &mut self,
-        block: &syn::Block,
-    ) -> Result<(), Error> {
-        if !self.strict() {
-            return Ok(());
-        }
-        let (helpers, null) = collect(block, self)?;
-        if helpers.is_empty() {
-            return Ok(());
-        }
-        let names = helpers
-            .keys()
-            .map(|key| (key.clone(), helper_name(key)))
-            .collect::<BTreeMap<_, _>>();
-        self.local_helpers = names.clone();
-        self.helper_null = null;
-        let owned_strings = self.strings.clone();
-        let owned_settings = self.settings.clone();
-        let strings =
-            owned_strings.iter().map(String::as_str).collect::<Vec<_>>();
-        let settings = owned_settings
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>();
-        let mut defs = String::new();
-        for name in names.values() {
-            let indent = " ".repeat(self.indent.saturating_mul(2));
-            defs.push_str(&format!("{indent}local {name}\n"));
-        }
-        for (key, helper) in &helpers {
-            let returns = return_kind(&helper.function)?;
-            let ctx = context_name(helper, &self.ctx);
-            let ident = syn::Ident::new(&ctx, proc_macro2::Span::call_site());
-            let mut emitter = Emitter::new(
-                &ident,
-                None,
-                &strings,
-                &settings,
-                &[],
-                self.program,
-                &helper.module,
-                self.native_mode,
-                self.known_native,
-                self.strict,
-                self.has_action,
-                self.has_host_callback,
-            );
-            emitter.local_helpers = names.clone();
-            emitter.helper_null = self.helper_null.clone();
-            emitter.helper_result =
-                matches!(returns, Returns::Ops) || has_result_return(helper);
-            emitter.helper_pair =
-                has_result_return(helper) && !matches!(returns, Returns::Ops);
-            emitter.value_helper = matches!(returns, Returns::Value(_));
-            let name = names.get(key).ok_or_else(|| {
-                Error::at(helper.function.span(), "missing helper name")
-            })?;
-            emitter.emit_helper_definition(helper, name)?;
-            self.uses_array_shape |= emitter.uses_array_shape;
-            self.uses_count_keys |= emitter.uses_count_keys;
-            self.uses_deep_clone |= emitter.uses_deep_clone;
-            self.uses_utf8_check |= emitter.uses_utf8_check;
-            let body = emitter.clone().finish();
-            self.merge_helper_body(&body);
-            defs.push_str(&emitter.out);
-        }
-        self.local_defs = defs;
-        Ok(())
-    }
-
-    fn emit_helper_definition(
-        &mut self,
+impl Runtime {
+    pub(crate) fn emit_helper_definition_rt<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
         helper: &Helper,
         name: &str,
     ) -> Result<(), Error> {
@@ -581,32 +479,36 @@ impl<'a> Emitter<'a> {
         let args = (0..params.len())
             .map(|index| format!("__arg{index}"))
             .collect::<Vec<_>>();
-        self.push_scope();
+        Runtime::push_scope(emitter_ref);
         for arg in &args {
-            if let Some(scope) = self.kw_scopes.last_mut() {
+            if let Some(scope) = emitter_ref.kw_scopes.last_mut() {
                 scope.insert(arg.clone(), arg.clone());
             }
         }
-        self.line(&format!("{name} = function({})", args.join(", ")));
-        self.indent = self.indent.saturating_add(1);
-        self.push_scope();
-        self.local_statics.push(HashMap::new());
-        super::methods::push_param_width_scope();
+        Runtime::line(
+            emitter_ref,
+            &format!("{name} = function({})", args.join(", ")),
+        );
+        emitter_ref.indent = emitter_ref.indent.saturating_add(1);
+        Runtime::push_scope(emitter_ref);
+        emitter_ref.local_statics.push(HashMap::new());
+        push_param_width_scope();
         let saved_module =
-            std::mem::replace(&mut self.module, helper.module.clone());
-        self.constant_scopes
-            .push(self.module_constants(&helper.module));
-        let helper_ctx = context_name(helper, &self.ctx);
-        let saved_ctx = std::mem::replace(&mut self.ctx, helper_ctx);
-        let saved_target = self.tail_target.clone();
-        let saved_value_helper = self.value_helper;
-        let saved_result = self.helper_result;
-        let saved_pair = self.helper_pair;
-        self.tail_target = None;
-        self.value_helper = matches!(returns, Returns::Value(_));
-        self.helper_result =
+            std::mem::replace(&mut emitter_ref.module, helper.module.clone());
+        emitter_ref
+            .constant_scopes
+            .push(Runtime::module_constants(emitter_ref, &helper.module));
+        let helper_ctx = context_name(helper, &emitter_ref.ctx);
+        let saved_ctx = std::mem::replace(&mut emitter_ref.ctx, helper_ctx);
+        let saved_target = emitter_ref.tail_target.clone();
+        let saved_value_helper = emitter_ref.value_helper;
+        let saved_result = emitter_ref.helper_result;
+        let saved_pair = emitter_ref.helper_pair;
+        emitter_ref.tail_target = None;
+        emitter_ref.value_helper = matches!(returns, Returns::Value(_));
+        emitter_ref.helper_result =
             matches!(returns, Returns::Ops) || has_result_return(helper);
-        self.helper_pair =
+        emitter_ref.helper_pair =
             has_result_return(helper) && !matches!(returns, Returns::Ops);
         for ((pattern, ty), arg) in params.iter().zip(args.iter()) {
             let Pat::Ident(pattern) = pattern else {
@@ -616,87 +518,97 @@ impl<'a> Emitter<'a> {
                 ));
             };
             let param = pattern.ident.to_string();
-            let lua = self.bind_name(&param);
-            self.line(&format!("local {lua} = {arg}"));
+            let lua = Runtime::bind_name(emitter_ref, &param);
+            Runtime::line(emitter_ref, &format!("local {lua} = {arg}"));
             if is_context(ty) {
-                self.ctx = lua.clone();
-                self.push(&param, Ty::CONTEXT);
+                emitter_ref.ctx = lua.clone();
+                Runtime::push(emitter_ref, &param, Ty::CONTEXT);
             } else if is_mut_ops_vec(ty) || is_ops_vec(ty) {
-                self.push(&param, Ty::OPS);
+                Runtime::push(emitter_ref, &param, Ty::OPS);
             } else {
-                self.push(&param, type_hint(ty));
-                self.mark_byte_slice(&param, ty);
+                Runtime::push(emitter_ref, &param, type_hint(ty));
+                Runtime::mark_byte_slice(emitter_ref, &param, ty);
             }
             let kind = static_kind(ty);
             if kind != StaticKind::Value {
-                self.containers.insert(param.clone(), kind);
+                emitter_ref.containers.insert(param.clone(), kind);
             }
-            if let Some(class) = self.declared_class(ty) {
-                self.classes.insert(param.clone(), class);
+            if let Some(class) = Runtime::declared_class(emitter_ref, ty) {
+                emitter_ref.classes.insert(param.clone(), class);
             }
             if let Some(width) = shape_from_type(ty) {
-                super::methods::add_param_width(&param, width);
+                add_param_width(&param, width);
             }
         }
         let result = match returns {
-            Returns::Unit => self.statement_block(&helper.function.block),
-            Returns::VecOps | Returns::Ops => {
-                self.ops_body(&helper.function.block)
+            Returns::Unit => {
+                Runtime::statement_block(emitter_ref, &helper.function.block)
             }
-            Returns::Value(_) => self.block_inner(&helper.function.block, true),
+            Returns::VecOps | Returns::Ops => {
+                Runtime::ops_body(emitter_ref, &helper.function.block)
+            }
+            Returns::Value(_) => {
+                Runtime::block_inner(emitter_ref, &helper.function.block, true)
+            }
         };
-        super::methods::pop_param_width_scope();
-        self.helper_pair = saved_pair;
-        self.helper_result = saved_result;
-        self.value_helper = saved_value_helper;
-        self.tail_target = saved_target;
-        self.ctx = saved_ctx;
-        self.constant_scopes.pop();
-        self.module = saved_module;
-        self.local_statics.pop();
-        self.pop_scope();
-        self.pop_scope();
-        self.indent = self.indent.saturating_sub(1);
+        pop_param_width_scope();
+        emitter_ref.helper_pair = saved_pair;
+        emitter_ref.helper_result = saved_result;
+        emitter_ref.value_helper = saved_value_helper;
+        emitter_ref.tail_target = saved_target;
+        emitter_ref.ctx = saved_ctx;
+        emitter_ref.constant_scopes.pop();
+        emitter_ref.module = saved_module;
+        emitter_ref.local_statics.pop();
+        Runtime::pop_scope(emitter_ref);
+        Runtime::pop_scope(emitter_ref);
+        emitter_ref.indent = emitter_ref.indent.saturating_sub(1);
         result?;
-        self.line("end");
+        Runtime::line(emitter_ref, "end");
         Ok(())
     }
 
-    fn merge_helper_body(&mut self, body: &Body) {
-        self.events.extend(body.events.iter().cloned());
-        self.negative_events
+    pub(crate) fn merge_helper_body_rt<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        body: &Body,
+    ) {
+        emitter_ref.events.extend(body.events.iter().cloned());
+        emitter_ref
+            .negative_events
             .extend(body.negative_events.iter().cloned());
-        self.uses_event |= body.uses_event;
-        self.uses_state |= body.uses_state;
-        self.uses_entry |= body.uses_entry;
-        self.uses_payload |= body.uses_payload;
-        self.payload_escapes |= body.payload_escapes;
-        self.uses_irem |= body.uses_irem;
-        self.uses_unwrap |= body.uses_unwrap;
-        self.uses_host_call |= body.uses_host_call;
-        self.uses_query |= body.uses_query;
-        self.uses_timers |= body.uses_timers;
-        self.uses_join |= body.uses_join;
-        self.uses_bool_or |= body.uses_bool_or;
-        self.uses_replace |= body.uses_replace;
-        self.uses_source |= body.uses_source;
-        self.uses_native |= body.uses_native;
-        self.uses_native_context |= body.uses_native_context;
-        self.native_calls = self.native_calls.saturating_add(body.native_calls);
-        self.uses_config_table |= body.uses_config_table;
-        self.uses_translations_table |= body.uses_translations_table;
-        self.uses_unpack |= body.uses_unpack;
-        self.uses_pcall |= body.uses_pcall;
-        self.uses_run_handle |= body.uses_run_handle;
-        self.uses_http_handle |= body.uses_http_handle;
-        self.uses_stream_handle |= body.uses_stream_handle;
-        self.uses_watch_handle |= body.uses_watch_handle;
-        self.uses_action_dispatch |= body.uses_action_dispatch;
-        self.actions.extend(body.actions.iter().cloned());
-        self.notify_actions
+        emitter_ref.uses_event |= body.uses_event;
+        emitter_ref.uses_state |= body.uses_state;
+        emitter_ref.uses_entry |= body.uses_entry;
+        emitter_ref.uses_payload |= body.uses_payload;
+        emitter_ref.payload_escapes |= body.payload_escapes;
+        emitter_ref.uses_irem |= body.uses_irem;
+        emitter_ref.uses_unwrap |= body.uses_unwrap;
+        emitter_ref.uses_host_call |= body.uses_host_call;
+        emitter_ref.uses_query |= body.uses_query;
+        emitter_ref.uses_timers |= body.uses_timers;
+        emitter_ref.uses_join |= body.uses_join;
+        emitter_ref.uses_bool_or |= body.uses_bool_or;
+        emitter_ref.uses_replace |= body.uses_replace;
+        emitter_ref.uses_source |= body.uses_source;
+        emitter_ref.uses_native |= body.uses_native;
+        emitter_ref.uses_native_context |= body.uses_native_context;
+        emitter_ref.native_calls =
+            emitter_ref.native_calls.saturating_add(body.native_calls);
+        emitter_ref.uses_config_table |= body.uses_config_table;
+        emitter_ref.uses_translations_table |= body.uses_translations_table;
+        emitter_ref.uses_unpack |= body.uses_unpack;
+        emitter_ref.uses_pcall |= body.uses_pcall;
+        emitter_ref.uses_run_handle |= body.uses_run_handle;
+        emitter_ref.uses_http_handle |= body.uses_http_handle;
+        emitter_ref.uses_stream_handle |= body.uses_stream_handle;
+        emitter_ref.uses_watch_handle |= body.uses_watch_handle;
+        emitter_ref.uses_action_dispatch |= body.uses_action_dispatch;
+        emitter_ref.actions.extend(body.actions.iter().cloned());
+        emitter_ref
+            .notify_actions
             .extend(body.notify_actions.iter().cloned());
         for (name, init) in &body.statics {
-            self.statics.insert(
+            emitter_ref.statics.insert(
                 name.clone(),
                 StaticDef {
                     name: name.clone(),
@@ -706,135 +618,33 @@ impl<'a> Emitter<'a> {
             );
         }
         for native in &body.native {
-            self.native_found
+            emitter_ref
+                .native_found
                 .entry(native.name.clone())
                 .or_insert_with(|| native.clone());
         }
-        self.emitted |= !body.is_empty;
+        emitter_ref.emitted |= !body.is_empty;
     }
 
-    fn call_error_check(&mut self, error: &str) {
-        if self.helper_result {
-            self.line(&format!(
-                "if {error} ~= nil then return nil, {error} end"
-            ));
+    pub(crate) fn call_error_check_rt<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        error: &str,
+    ) {
+        if emitter_ref.helper_result {
+            Runtime::line(
+                emitter_ref,
+                &format!("if {error} ~= nil then return nil, {error} end"),
+            );
         } else {
-            self.line(&format!(
-                "if {error} ~= nil then error(tostring({error})) end"
-            ));
+            Runtime::line(
+                emitter_ref,
+                &format!("if {error} ~= nil then error(tostring({error})) end"),
+            );
         }
     }
 
-    /// Calls a local helper, lowering each argument in source order before the
-    /// next one runs, so side effects keep their Rust order.
-    pub(super) fn local_invoke(
-        &mut self,
-        helper: &Helper,
-        call: &ExprCall,
-        mode: Inline,
-    ) -> Result<Inlined, Error> {
-        let key = helper_key(helper);
-        let Some(name) = self.local_helpers.get(&key).cloned() else {
-            return Ok(None);
-        };
-        let params = typed_args(&helper.function);
-        if params.len() != call.args.len() {
-            return Err(Error::at(
-                call.span(),
-                format!(
-                    "helper `{}` takes {} arguments but {} were passed",
-                    helper.name,
-                    params.len(),
-                    call.args.len()
-                ),
-            ));
-        }
-        let mut args = Vec::new();
-        for (index, ((pattern, ty), argument)) in
-            params.iter().zip(call.args.iter()).enumerate()
-        {
-            let binding = self.binding(pattern, ty, argument)?;
-            // A later argument that lowers statements can change a place, so
-            // snapshot this one before that happens.
-            let keeps = call
-                .args
-                .iter()
-                .skip(index + 1)
-                .all(|arg| self.statement_free_place(arg));
-            match binding {
-                Binding::Context(_) | Binding::Ops(_) => {
-                    args.push("nil".to_owned());
-                }
-                Binding::Local {
-                    text, place: true, ..
-                } if keeps => {
-                    args.push(text);
-                }
-                Binding::Local { text, .. } => {
-                    let local = self.temp();
-                    self.line(&format!("local {local} = {text}"));
-                    self.staged_args = self.staged_args.saturating_add(1);
-                    args.push(local);
-                }
-                Binding::Mut { span, .. } => {
-                    return Err(Error::at(
-                        span,
-                        format!(
-                            "helper `{}` has a mutable parameter that strict local functions cannot preserve",
-                            helper.name
-                        ),
-                    ));
-                }
-            }
-        }
-        self.emit_local_call(helper, &name, &args, mode, call.span())
-    }
-
-    pub(super) fn local_call(
-        &mut self,
-        helper: &Helper,
-        mode: Inline,
-        span: proc_macro2::Span,
-        bindings: Vec<Binding>,
-    ) -> Result<Inlined, Error> {
-        let key = helper_key(helper);
-        let Some(name) = self.local_helpers.get(&key).cloned() else {
-            return Ok(None);
-        };
-        let mut args = Vec::new();
-        for (index, binding) in bindings.iter().enumerate() {
-            let keeps = bindings[index + 1..].iter().all(quiet_place);
-            match binding {
-                Binding::Context(_) | Binding::Ops(_) => {
-                    args.push("nil".to_owned());
-                }
-                Binding::Local {
-                    text, place: true, ..
-                } if keeps => {
-                    args.push(text.clone());
-                }
-                Binding::Local { text, .. } => {
-                    let arg = self.temp();
-                    self.line(&format!("local {arg} = {text}"));
-                    self.staged_args = self.staged_args.saturating_add(1);
-                    args.push(arg);
-                }
-                Binding::Mut { span, .. } => {
-                    return Err(Error::at(
-                        *span,
-                        format!(
-                            "helper `{}` has a mutable parameter that strict local functions cannot preserve",
-                            helper.name
-                        ),
-                    ));
-                }
-            }
-        }
-        self.emit_local_call(helper, &name, &args, mode, span)
-    }
-
-    fn emit_local_call(
-        &mut self,
+    pub(crate) fn emit_local_call_rt<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
         helper: &Helper,
         name: &str,
         args: &[String],
@@ -854,7 +664,8 @@ impl<'a> Emitter<'a> {
                     if has_result_return(helper) {
                         ty.result = true;
                     }
-                    if ty.base == Base::Value && self.helper_null.contains(&key)
+                    if ty.base == Base::Value
+                        && emitter_ref.helper_null.contains(&key)
                     {
                         ty.null = true;
                     }
@@ -864,46 +675,67 @@ impl<'a> Emitter<'a> {
                 Returns::Ops => Ok(Some((call, Ty::result(Base::Ops)))),
             },
             Inline::Tail => {
-                if self.tail_return_exits && has_result_return(helper) {
+                if emitter_ref.tail_return_exits && has_result_return(helper) {
                     return Err(Error::at(
                         span,
                         "a Result value cannot be bound by a statement match; unwrap it or return it instead",
                     ));
                 }
-                let target = self.tail_target.clone();
+                let target = emitter_ref.tail_target.clone();
                 match returns {
                     Returns::Ops => {
-                        let value = self.temp();
-                        let error = self.temp();
-                        self.line(&format!("local {value}, {error} = {call}"));
-                        self.call_error_check(&error);
+                        let value = Runtime::temp(emitter_ref);
+                        let error = Runtime::temp(emitter_ref);
+                        Runtime::line(
+                            emitter_ref,
+                            &format!("local {value}, {error} = {call}"),
+                        );
+                        Runtime::call_error_check_rt(emitter_ref, &error);
                         if let Some(target) = target {
-                            self.line(&format!("{target} = {value}"));
+                            Runtime::line(
+                                emitter_ref,
+                                &format!("{target} = {value}"),
+                            );
                         }
-                        self.line("return");
+                        Runtime::line(emitter_ref, "return");
                     }
                     Returns::Value(ty) if ty.result => {
-                        let value = self.temp();
-                        let error = self.temp();
-                        self.line(&format!("local {value}, {error} = {call}"));
-                        self.call_error_check(&error);
+                        let value = Runtime::temp(emitter_ref);
+                        let error = Runtime::temp(emitter_ref);
+                        Runtime::line(
+                            emitter_ref,
+                            &format!("local {value}, {error} = {call}"),
+                        );
+                        Runtime::call_error_check_rt(emitter_ref, &error);
                         if let Some(target) = target {
-                            self.line(&format!("{target} = {value}"));
+                            Runtime::line(
+                                emitter_ref,
+                                &format!("{target} = {value}"),
+                            );
                         } else {
-                            self.line(&format!("return {value}"));
+                            Runtime::line(
+                                emitter_ref,
+                                &format!("return {value}"),
+                            );
                         }
                     }
                     Returns::Value(_) => {
                         if let Some(target) = target {
-                            self.line(&format!("{target} = {call}"));
+                            Runtime::line(
+                                emitter_ref,
+                                &format!("{target} = {call}"),
+                            );
                         } else {
-                            self.line(&format!("return {call}"));
+                            Runtime::line(
+                                emitter_ref,
+                                &format!("return {call}"),
+                            );
                         }
                     }
                     Returns::VecOps | Returns::Unit => {
-                        self.line(&call);
+                        Runtime::line(emitter_ref, &call);
                         if target.is_none() {
-                            self.line("return");
+                            Runtime::line(emitter_ref, "return");
                         }
                     }
                 }
@@ -911,19 +743,268 @@ impl<'a> Emitter<'a> {
             }
             Inline::Statement | Inline::Ops => {
                 if matches!(returns, Returns::Ops) {
-                    let value = self.temp();
-                    let error = self.temp();
-                    self.line(&format!("local {value}, {error} = {call}"));
-                    self.call_error_check(&error);
+                    let value = Runtime::temp(emitter_ref);
+                    let error = Runtime::temp(emitter_ref);
+                    Runtime::line(
+                        emitter_ref,
+                        &format!("local {value}, {error} = {call}"),
+                    );
+                    Runtime::call_error_check_rt(emitter_ref, &error);
                 } else {
-                    self.line(&call);
+                    Runtime::line(emitter_ref, &call);
                 }
                 Ok(Some((String::new(), Ty::VOID)))
             }
         }
     }
+}
 
-    pub(super) fn local_helper_name(&self, helper: &Helper) -> Option<String> {
-        self.local_helpers.get(&helper_key(helper)).cloned()
+impl Runtime {
+    /// A place whose lowering emits no statements and whose index keys are also
+    /// statement-free. Nothing after it can change what it reads. A path to a
+    /// static that is not registered yet emits its initializer statements on
+    /// first use, so it is not statement-free until registration.
+    pub(crate) fn statement_free_place_rt<'emitter>(
+        emitter_ref: &Emitter<'emitter>,
+        expr: &Expr,
+    ) -> bool {
+        match strip_reference(expr) {
+            Expr::Path(path) => {
+                let Some(segments) = path_segments(&path.path) else {
+                    return true;
+                };
+                let Some((module, item)) = emitter_ref
+                    .program
+                    .resolve_static(&emitter_ref.module, &segments)
+                else {
+                    return true;
+                };
+                emitter_ref
+                    .statics
+                    .contains_key(&format!("{}::{}", module, item.ident))
+            }
+            Expr::Lit(_) => true,
+            Expr::Field(field) => {
+                Runtime::statement_free_place(emitter_ref, &field.base)
+            }
+            Expr::Index(index) => {
+                Runtime::statement_free_place(emitter_ref, &index.expr)
+                    && Runtime::statement_free_place(emitter_ref, &index.index)
+            }
+            Expr::Unary(unary) if matches!(unary.op, UnOp::Deref(_)) => {
+                Runtime::statement_free_place(emitter_ref, &unary.expr)
+            }
+            _ => false,
+        }
+    }
+
+    /// Emits one local function per strict helper before the handler body.
+    pub(crate) fn emit_local_helpers_rt<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        block: &syn::Block,
+    ) -> Result<(), Error> {
+        if !Runtime::strict(emitter_ref) {
+            return Ok(());
+        }
+        let (helpers, null) = Discovery::new(emitter_ref.program)
+            .collect(&emitter_ref.module, block)?;
+        if helpers.is_empty() {
+            return Ok(());
+        }
+        let names = helpers
+            .keys()
+            .map(|key| (key.clone(), helper_name(key)))
+            .collect::<BTreeMap<_, _>>();
+        emitter_ref.local_helpers = names.clone();
+        emitter_ref.helper_null = null;
+        let owned_strings = emitter_ref.strings.clone();
+        let owned_settings = emitter_ref.settings.clone();
+        let strings =
+            owned_strings.iter().map(String::as_str).collect::<Vec<_>>();
+        let settings = owned_settings
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        let mut defs = String::new();
+        for name in names.values() {
+            let indent = " ".repeat(emitter_ref.indent.saturating_mul(2));
+            defs.push_str(&format!("{indent}local {name}\n"));
+        }
+        for (key, helper) in &helpers {
+            let returns = return_kind(&helper.function)?;
+            let ctx = context_name(helper, &emitter_ref.ctx);
+            let ident = syn::Ident::new(&ctx, proc_macro2::Span::call_site());
+            let mut emitter = Runtime::new_emitter(
+                &ident,
+                None,
+                &strings,
+                &settings,
+                &[],
+                emitter_ref.program,
+                &helper.module,
+                emitter_ref.native_mode,
+                emitter_ref.known_native,
+                emitter_ref.strict,
+                emitter_ref.has_action,
+                emitter_ref.has_host_callback,
+            );
+            emitter.local_helpers = names.clone();
+            emitter.helper_null = emitter_ref.helper_null.clone();
+            emitter.helper_result =
+                matches!(returns, Returns::Ops) || has_result_return(helper);
+            emitter.helper_pair =
+                has_result_return(helper) && !matches!(returns, Returns::Ops);
+            emitter.value_helper = matches!(returns, Returns::Value(_));
+            let name = names.get(key).ok_or_else(|| {
+                Error::at(helper.function.span(), "missing helper name")
+            })?;
+            Runtime::emit_helper_definition_rt(&mut emitter, helper, name)?;
+            emitter_ref.uses_array_shape |= emitter.uses_array_shape;
+            emitter_ref.uses_count_keys |= emitter.uses_count_keys;
+            emitter_ref.uses_deep_clone |= emitter.uses_deep_clone;
+            emitter_ref.uses_utf8_check |= emitter.uses_utf8_check;
+            let body = Runtime::finish(emitter.clone());
+            Runtime::merge_helper_body_rt(emitter_ref, &body);
+            defs.push_str(&emitter.out);
+        }
+        emitter_ref.local_defs = defs;
+        Ok(())
+    }
+
+    /// Calls a local helper, lowering each argument in source order before the
+    /// next one runs, so side effects keep their Rust order.
+    pub(crate) fn local_invoke_rt<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        helper: &Helper,
+        call: &ExprCall,
+        mode: Inline,
+    ) -> Result<Inlined, Error> {
+        let key = helper_key(helper);
+        let Some(name) = emitter_ref.local_helpers.get(&key).cloned() else {
+            return Ok(None);
+        };
+        let params = typed_args(&helper.function);
+        if params.len() != call.args.len() {
+            return Err(Error::at(
+                call.span(),
+                format!(
+                    "helper `{}` takes {} arguments but {} were passed",
+                    helper.name,
+                    params.len(),
+                    call.args.len()
+                ),
+            ));
+        }
+        let mut args = Vec::new();
+        for (index, ((pattern, ty), argument)) in
+            params.iter().zip(call.args.iter()).enumerate()
+        {
+            let binding = Runtime::binding(emitter_ref, pattern, ty, argument)?;
+            // A later argument that lowers statements can change a place, so
+            // snapshot this one before that happens.
+            let keeps = call
+                .args
+                .iter()
+                .skip(index + 1)
+                .all(|arg| Runtime::statement_free_place(emitter_ref, arg));
+            match binding {
+                Binding::Context(_) | Binding::Ops(_) => {
+                    args.push("nil".to_owned());
+                }
+                Binding::Local {
+                    text, place: true, ..
+                } if keeps => {
+                    args.push(text);
+                }
+                Binding::Local { text, .. } => {
+                    let local = Runtime::temp(emitter_ref);
+                    Runtime::line(
+                        emitter_ref,
+                        &format!("local {local} = {text}"),
+                    );
+                    emitter_ref.staged_args =
+                        emitter_ref.staged_args.saturating_add(1);
+                    args.push(local);
+                }
+                Binding::Mut { span, .. } => {
+                    return Err(Error::at(
+                        span,
+                        format!(
+                            "helper `{}` has a mutable parameter that strict local functions cannot preserve",
+                            helper.name
+                        ),
+                    ));
+                }
+            }
+        }
+        Runtime::emit_local_call_rt(
+            emitter_ref,
+            helper,
+            &name,
+            &args,
+            mode,
+            call.span(),
+        )
+    }
+
+    pub(crate) fn local_call_rt<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        helper: &Helper,
+        mode: Inline,
+        span: proc_macro2::Span,
+        bindings: Vec<Binding>,
+    ) -> Result<Inlined, Error> {
+        let key = helper_key(helper);
+        let Some(name) = emitter_ref.local_helpers.get(&key).cloned() else {
+            return Ok(None);
+        };
+        let mut args = Vec::new();
+        for (index, binding) in bindings.iter().enumerate() {
+            let keeps = bindings[index + 1..].iter().all(quiet_place);
+            match binding {
+                Binding::Context(_) | Binding::Ops(_) => {
+                    args.push("nil".to_owned());
+                }
+                Binding::Local {
+                    text, place: true, ..
+                } if keeps => {
+                    args.push(text.clone());
+                }
+                Binding::Local { text, .. } => {
+                    let arg = Runtime::temp(emitter_ref);
+                    Runtime::line(
+                        emitter_ref,
+                        &format!("local {arg} = {text}"),
+                    );
+                    emitter_ref.staged_args =
+                        emitter_ref.staged_args.saturating_add(1);
+                    args.push(arg);
+                }
+                Binding::Mut { span, .. } => {
+                    return Err(Error::at(
+                        *span,
+                        format!(
+                            "helper `{}` has a mutable parameter that strict local functions cannot preserve",
+                            helper.name
+                        ),
+                    ));
+                }
+            }
+        }
+        Runtime::emit_local_call_rt(
+            emitter_ref,
+            helper,
+            &name,
+            &args,
+            mode,
+            span,
+        )
+    }
+
+    pub(crate) fn local_helper_name_rt<'emitter>(
+        emitter_ref: &Emitter<'emitter>,
+        helper: &Helper,
+    ) -> Option<String> {
+        emitter_ref.local_helpers.get(&helper_key(helper)).cloned()
     }
 }

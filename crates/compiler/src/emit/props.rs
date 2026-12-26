@@ -10,11 +10,11 @@
 
 use super::*;
 
-type PropValue = Option<(String, Ty)>;
+pub(crate) type PropValue = Option<(String, Ty)>;
 
 /// Which handler a `Props` builder method stores.
 #[derive(Clone, Copy)]
-enum HandlerCtor {
+pub(crate) enum HandlerCtor {
     /// A typed `Action<T>` handle.
     Action,
     /// A typed `Callback<T>` handle.
@@ -22,119 +22,19 @@ enum HandlerCtor {
     /// A literal action name passed to `Props::call`.
     Name,
 }
-
-impl<'a> Emitter<'a> {
-    /// Starts a typed property list. Each `Props` value owns its table, so a
-    /// binding keeps its identity when a node reuses it.
-    pub(super) fn props_new(&mut self) -> Result<(String, Ty), Error> {
-        let props = self.temp();
-        self.line(&format!("local {props} = {{}}"));
-        Ok((props, Ty::PROPS))
-    }
-
-    /// Lowers one `Props` builder method, if the receiver is a typed prop list.
-    pub(super) fn props_method(
-        &mut self,
-        call: &ExprMethodCall,
-    ) -> Result<PropValue, Error> {
-        if !self.is_props_expr(&call.receiver) {
-            return Ok(None);
-        }
-
-        if call.method == "clone" {
-            let (props, _) = self.expr(&call.receiver)?;
-            let copy = self.temp();
-            self.line(&format!("local {copy} = {{}}"));
-            self.line(&format!(
-                "for __key, __value in pairs({props}) do {copy}[__key] = __value end"
-            ));
-            return Ok(Some((copy, Ty::PROPS)));
-        }
-        let method = call.method.to_string();
-        let kind = match method.as_str() {
-            "text" => PropKind::Text,
-            "int" | "num" => PropKind::Number,
-            "bool" => PropKind::Bool,
-            "call" => PropKind::Handler(HandlerCtor::Name),
-            "action" => PropKind::Handler(HandlerCtor::Action),
-            "callback" => PropKind::Handler(HandlerCtor::Callback),
-            "json" => PropKind::Json,
-            _ => {
-                return Err(Error::at(
-                    call.method.span(),
-                    format!("method `{method}` is not supported on Props"),
-                ));
-            }
-        };
-
-        let args = call.args.iter().collect::<Vec<_>>();
-        let key_expr = arg(&args, 0, call)?;
-        let Some(key) = literal_string(key_expr) else {
-            return Err(Error::at(
-                key_expr.span(),
-                "a Props key must be a string literal",
-            ));
-        };
-        let value_expr = arg(&args, 1, call)?;
-
-        let (receiver, ty) = self.expr(&call.receiver)?;
-        if ty.base != Base::Props {
-            return Err(Error::at(
-                call.receiver.span(),
-                "a Props method needs a Props receiver",
-            ));
-        }
-        let props = self.temp();
-        self.line(&format!("local {props} = {receiver}"));
-
-        let value = match kind {
-            PropKind::Text => self.prop_value(
-                value_expr,
-                &[Base::Str, Base::Path],
-                "a text prop",
-            )?,
-            PropKind::Number => {
-                let value = self.prop_value(
-                    value_expr,
-                    &[Base::Int, Base::Float],
-                    "a numeric prop",
-                )?;
-                self.exact_int_prop(value_expr)?;
-                value
-            }
-            PropKind::Bool => {
-                self.prop_value(value_expr, &[Base::Bool], "a boolean prop")?
-            }
-            PropKind::Json
-                if self.strict() && !self.is_prop_marker(value_expr) =>
-            {
-                return Err(Error::at(
-                    value_expr.span(),
-                    "json values in props are not supported in strict mode: use text, int, num, bool or a typed handler",
-                ));
-            }
-            PropKind::Json => self.expr(value_expr)?.0,
-            PropKind::Handler(ctor) => {
-                self.handler_value(value_expr, ctor, call.span())?
-            }
-        };
-
-        self.line(&format!("{} = {value}", lua_member(&props, &key)));
-        Ok(Some((props, Ty::PROPS)))
-    }
-
+impl Runtime {
     /// The value for a typed action prop.
     ///
     /// The id comes from the `Action<T>` handle: `new()` reads the type name
     /// and `named(...)` reads a literal. Strict gives the id its own generated
     /// global, which the action branch dispatches.
-    fn action_value(
-        &mut self,
+    pub(crate) fn action_value_rt<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
         expr: &Expr,
         span: proc_macro2::Span,
     ) -> Result<String, Error> {
         reject_effectful_handle(expr)?;
-        let name = self.typed_action_id(expr).ok_or_else(|| {
+        let name = Runtime::typed_action_id(emitter_ref, expr).ok_or_else(|| {
             Error::at(
                 span,
                 "a Props action needs a typed Action handle such as Action::<T>::new()",
@@ -146,33 +46,33 @@ impl<'a> Emitter<'a> {
                 "an action handle must resolve to one name at compile time",
             ));
         }
-        if self.strict() {
-            if !self.has_action {
+        if Runtime::strict(emitter_ref) {
+            if !emitter_ref.has_action {
                 return Err(Error::at(
                     span,
                     "a Props action needs an action branch in strict mode",
                 ));
             }
             let global = strict::action_global(&name);
-            self.actions.insert(name);
+            emitter_ref.actions.insert(name);
             return Ok(quote(&global));
         }
         Ok(format!("{{ __call = {} }}", quote(&name)))
     }
 
     /// The value for a typed host callback prop.
-    fn typed_callback_value(
-        &mut self,
+    pub(crate) fn typed_callback_value_rt<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
         expr: &Expr,
         span: proc_macro2::Span,
     ) -> Result<String, Error> {
         reject_effectful_handle(expr)?;
-        let id = self.typed_callback_id(expr).or_else(|| {
+        let id = Runtime::typed_callback_id(emitter_ref, expr).or_else(|| {
             typed_handle_expr(
                 expr,
                 TypedHandle::Callback,
-                self.program,
-                &self.module,
+                emitter_ref.program,
+                &emitter_ref.module,
             )
         })
         .ok_or_else(|| {
@@ -181,197 +81,32 @@ impl<'a> Emitter<'a> {
                 "a Props callback needs a typed Callback handle such as Callback::<T>::new()",
             )
         })?;
-        if self.strict() {
-            return self.strict_callback_local_id(&quote(&id), span);
+        if Runtime::strict(emitter_ref) {
+            return Runtime::strict_callback_local_id(
+                emitter_ref,
+                &quote(&id),
+                span,
+            );
         }
         Ok(format!("{{ __host_callback = {} }}", quote(&id)))
     }
 
-    /// The props argument at a node call site.
-    /// The validated literal prop map in an expression, with marker objects
-    /// converted and integer literals checked. `None` for anything that is
-    /// not a `json!({...})` object map, and for a sole marker object, which
-    /// is a handler value rather than a prop map. Byte values are left to
-    /// `json_node`, which rejects them in strict mode.
-    pub(super) fn validated_literal_json_props(
-        &self,
-        expr: &Expr,
-        lenient: bool,
-    ) -> Result<Option<JsonNode>, Error> {
-        let Expr::Macro(mac) = strip_reference(expr) else {
-            return Ok(None);
-        };
-        if macro_name(mac) != "json" {
-            return Ok(None);
-        }
-        let node: JsonNode = syn::parse2(mac.mac.tokens.clone())?;
-        let JsonNode::Object(entries) = &node else {
-            return Ok(None);
-        };
-        if entries.len() == 1
-            && matches!(entries[0].0.as_str(), "__call" | "__host_callback")
-        {
-            return Ok(None);
-        }
-        // At a `let` the binding may turn out to be ordinary data. A bad
-        // marker object or an inexact integer then only forfeits
-        // provenance, and the generic lowering runs instead. At the node
-        // call the same shapes are errors.
-        let node = if lenient {
-            let Some(node) = convert_json_markers_inner(node, false)? else {
-                return Ok(None);
-            };
-            node
-        } else {
-            convert_json_markers(node)?
-        };
-        if lenient && self.validate_json_prop_ints(&node).is_err() {
-            return Ok(None);
-        }
-        self.validate_json_prop_ints(&node)?;
-        Ok(Some(node))
-    }
-
-    /// Records that the binding in the current scope holds the validated
-    /// literal map from `validated_literal_json_props`.
-    pub(super) fn mark_literal_json_props(&mut self, name: &str) {
-        if let Some(scope) = self.literal_json_props.last_mut()
-            && scope.insert(name.to_owned(), true) != Some(true)
-        {
-            self.live_literal_json_props += 1;
-        }
-    }
-
-    /// Opens a provenance-only scope for a branch that lowering emits
-    /// without a full scope. Branch-local bindings then cannot mark the
-    /// enclosing binding live, while writes to an outer binding still
-    /// invalidate it in its owning scope.
-    pub(super) fn push_literal_json_scope(&mut self) {
-        self.literal_json_props.push(HashMap::new());
-        self.kw_scopes.push(HashMap::new());
-    }
-
-    pub(super) fn pop_literal_json_scope(&mut self) {
-        if let Some(popped) = self.literal_json_props.pop() {
-            self.live_literal_json_props = self
-                .live_literal_json_props
-                .saturating_sub(popped.values().filter(|live| **live).count());
-        }
-        self.kw_scopes.pop();
-    }
-
-    /// Whether the innermost binding for a name is a live validated literal
-    /// map. A `false` entry is a shadowing binding and blocks outer scopes.
-    pub(super) fn has_literal_json_props(&self, name: &str) -> bool {
-        self.literal_json_props
-            .iter()
-            .rev()
-            .find_map(|scope| scope.get(name).copied())
-            .unwrap_or(false)
-    }
-
-    /// Clears live provenance in the scope that owns the binding. Writes
-    /// from an inner block still clear the outer binding they mutate.
-    pub(super) fn invalidate_literal_json_props(&mut self, name: &str) {
-        for scope in self.literal_json_props.iter_mut().rev() {
-            if scope.contains_key(name) {
-                if scope.insert(name.to_owned(), false) == Some(true) {
-                    self.live_literal_json_props =
-                        self.live_literal_json_props.saturating_sub(1);
-                }
-                return;
-            }
-        }
-    }
-
-    /// Clears provenance for a binding that an emitted line writes to. Every
-    /// binding form goes through `push`, which already clears provenance for
-    /// the new binding. A plain assignment, an index or field assignment,
-    /// and a compound assignment reach `line` without a push, so they are
-    /// caught here, including writes inside a closure body, which lowers
-    /// through the same emitter.
-    pub(super) fn invalidate_literal_json_props_written(&mut self, text: &str) {
-        if self.live_literal_json_props == 0 {
-            return;
-        }
-        let mut names: Vec<String> = Vec::new();
-        for scope in &self.literal_json_props {
-            for (name, live) in scope {
-                if *live
-                    && self.has_literal_json_props(name)
-                    && !names.contains(name)
-                {
-                    names.push(name.clone());
-                }
-            }
-        }
-        let written: Vec<String> = names
-            .into_iter()
-            .filter(|name| self.has_literal_json_props(name))
-            .filter(|name| {
-                let lua = self.local_name(name);
-                text.contains(&lua) && line_writes_to(text, &lua)
-            })
-            .collect();
-        for name in written {
-            self.invalidate_literal_json_props(&name);
-        }
-    }
-
-    /// The props argument at a node call site.
-    ///
-    /// In strict mode a literal `json!({...})` map is validated and lowered
-    /// through the same `json_node` path as any other map, then tagged
-    /// `Props` so the node call emits the plain table. The lowered table is
-    /// held in a fresh local at this point, so a child block cannot change
-    /// the values it reads. A plain identifier bound to one literal map by
-    /// an immutable `let` retags the same way while its provenance is live.
-    /// Any other map held in a variable keeps its generic type and the node
-    /// call rejects it, because its keys and values cannot be validated at
-    /// the call.
-    pub(super) fn props_arg(
-        &mut self,
-        expr: &Expr,
-    ) -> Result<(String, Ty), Error> {
-        if !self.strict() {
-            return self.expr(expr);
-        }
-        if !matches!(strip_reference(expr), Expr::Macro(_)) {
-            let plain = path_ident(strip_reference(expr));
-            // A deferred closure body can run after a later write.
-            if self.deferred == 0
-                && !is_mut_reference(expr)
-                && plain
-                    .as_deref()
-                    .is_some_and(|name| self.has_literal_json_props(name))
-            {
-                let (text, _) = self.expr(expr)?;
-                return Ok((text, Ty::PROPS));
-            }
-            return self.expr(expr);
-        }
-        let Some(node) = self.validated_literal_json_props(expr, false)? else {
-            return self.expr(expr);
-        };
-        let (text, _) = self.json_node(&node)?;
-        let held = self.temp();
-        self.line(&format!("local {held} = {text}"));
-        Ok((held, Ty::PROPS))
-    }
-
     /// Rejects oversized integer literals anywhere in a literal prop map.
     /// Byte values are left to `json_node`, which rejects them in strict.
-    fn validate_json_prop_ints(&self, node: &JsonNode) -> Result<(), Error> {
+    pub(crate) fn validate_json_prop_ints_rt<'emitter>(
+        emitter_ref: &Emitter<'emitter>,
+        node: &JsonNode,
+    ) -> Result<(), Error> {
         match node {
             JsonNode::Object(entries) => {
                 for (_, value) in entries {
-                    self.validate_json_prop_ints(value)?;
+                    Runtime::validate_json_prop_ints_rt(emitter_ref, value)?;
                 }
                 Ok(())
             }
             JsonNode::Array(values) => {
                 for value in values {
-                    self.validate_json_prop_ints(value)?;
+                    Runtime::validate_json_prop_ints_rt(emitter_ref, value)?;
                 }
                 Ok(())
             }
@@ -383,106 +118,26 @@ impl<'a> Emitter<'a> {
                     && let Ok(inner) =
                         syn::parse2::<JsonNode>(mac.mac.tokens.clone())
                 {
-                    return self.validate_json_prop_ints(&inner);
+                    return Runtime::validate_json_prop_ints_rt(
+                        emitter_ref,
+                        &inner,
+                    );
                 }
-                self.exact_int_prop(expr)
+                Runtime::exact_int_prop_rt(emitter_ref, expr)
             }
         }
     }
 
-    /// Holds a props table in a fresh local when the text is a plain binding.
-    ///
-    /// Rust evaluates the props argument before the children. Without this a
-    /// child that reinitializes the binding would hand the constructor the
-    /// replacement table.
-    pub(super) fn hold_props(&mut self, props: (String, Ty)) -> (String, Ty) {
-        let (text, ty) = props;
-        if ty.base != Base::Props || !crate::is_identifier(&text) {
-            return (text, ty);
-        }
-        let held = self.temp();
-        self.line(&format!("local {held} = {text}"));
-        (held, ty)
-    }
-
-    /// Emits one node. Strict calls the API 57 constructor directly with the
-    /// typed prop table; other modes keep the internal `{ kind, props, ... }`
-    /// table the bridge and runtime converter already read.
-    pub(super) fn ui_node_call(
-        &mut self,
-        kind: &str,
-        props: (String, Ty),
-        children: String,
-        span: proc_macro2::Span,
-    ) -> Result<(String, Ty), Error> {
-        let (props, ty) = props;
-        if !self.strict() {
-            return Ok((
-                format!(
-                    "{{ kind = {}, props = {props}, children = {children} }}",
-                    quote(kind)
-                ),
-                Ty::NODE,
-            ));
-        }
-        if strict::node_member(kind).is_none() {
-            return Err(Error::at(
-                span,
-                format!("unknown strict UI node kind `{kind}`"),
-            ));
-        }
-        if ty.base != Base::Props {
-            return Err(Error::at(
-                span,
-                "strict UI props must come from Props::new(), a literal json!({...}) map at the node call, or a variable bound to one literal map and not written since; any other variable-held json map has no literal shape to validate",
-            ));
-        }
-        if !ui_children(kind) && children != "{}" && children != empty_array() {
-            return Err(Error::at(
-                span,
-                format!("strict UI node `{kind}` cannot take children"),
-            ));
-        }
-        let arguments = if ui_children(kind) {
-            format!("{props}, {children}")
-        } else {
-            props
-        };
-        Ok((format!("ui.{kind}({arguments})"), Ty::NODE))
-    }
-
-    /// Emits a node whose kind is computed, which strict cannot prove against the
-    /// API 57 constructor table.
-    pub(super) fn dynamic_ui_node(
-        &mut self,
-        kind_expr: &Expr,
-        kind: String,
-        props: (String, Ty),
-        children: String,
-        span: proc_macro2::Span,
-    ) -> Result<(String, Ty), Error> {
-        if let Some(literal) = literal_string(kind_expr) {
-            return self.ui_node_call(&literal, props, children, span);
-        }
-        if !self.strict() {
-            let (props, _) = props;
-            return Ok((
-                format!(
-                    "{{ kind = {kind}, props = {props}, children = {children} }}"
-                ),
-                Ty::NODE,
-            ));
-        }
-        Err(Error::at(
-            kind_expr.span(),
-            "strict UI node kinds must be a literal API 57 constructor name",
-        ))
-    }
-
-    fn is_props_expr(&self, expr: &Expr) -> bool {
+    pub(crate) fn is_props_expr_rt<'emitter>(
+        emitter_ref: &Emitter<'emitter>,
+        expr: &Expr,
+    ) -> bool {
         match strip_reference(expr) {
-            Expr::Call(call) => path_last_name(&call.func)
-                .is_some_and(|name| self.is_library_props_new(&name)),
+            Expr::Call(call) => {
+                path_last_name(&call.func).is_some_and(|name| {
+                    Runtime::is_library_props_new(emitter_ref, &name)
+                })
+            }
             Expr::MethodCall(call) => {
                 matches!(
                     call.method.to_string().as_str(),
@@ -495,20 +150,28 @@ impl<'a> Emitter<'a> {
                         | "callback"
                         | "json"
                         | "clone"
-                ) && self.is_props_expr(&call.receiver)
+                ) && Runtime::is_props_expr_rt(emitter_ref, &call.receiver)
             }
-            Expr::Path(path) if !self.is_optional_props(path) => path
-                .path
-                .get_ident()
-                .and_then(|name| self.lookup(&name.to_string()))
-                .is_some_and(|ty| ty.base == Base::Props),
+            Expr::Path(path)
+                if !Runtime::is_optional_props_rt(emitter_ref, path) =>
+            {
+                path.path
+                    .get_ident()
+                    .and_then(|name| {
+                        Runtime::lookup(emitter_ref, &name.to_string())
+                    })
+                    .is_some_and(|ty| ty.base == Base::Props)
+            }
             _ => false,
         }
     }
 
     /// A prop value the strict emitter already turns into an action global or
     /// a callback closure: `ui::call`, `ui::callback`, or their imported forms.
-    fn is_prop_marker(&self, expr: &Expr) -> bool {
+    pub(crate) fn is_prop_marker_rt<'emitter>(
+        emitter_ref: &Emitter<'emitter>,
+        expr: &Expr,
+    ) -> bool {
         if is_ui_marker_call(expr, "call")
             || is_ui_marker_call(expr, "callback")
         {
@@ -525,10 +188,10 @@ impl<'a> Emitter<'a> {
         if name != "call" && name != "callback" {
             return false;
         }
-        self.lookup(&name).is_none()
-            && self
+        Runtime::lookup(emitter_ref, &name).is_none()
+            && emitter_ref
                 .program
-                .resolve(&self.module, std::slice::from_ref(&name))
+                .resolve(&emitter_ref.module, std::slice::from_ref(&name))
                 .is_none()
     }
 
@@ -536,8 +199,11 @@ impl<'a> Emitter<'a> {
     /// rounded silently. Strict rejects that literal. A computed `int` keeps
     /// the compiler's general integer handling, which the host reads as the
     /// same number elsewhere in the API.
-    fn exact_int_prop(&self, expr: &Expr) -> Result<(), Error> {
-        if !self.strict() {
+    pub(crate) fn exact_int_prop_rt<'emitter>(
+        emitter_ref: &Emitter<'emitter>,
+        expr: &Expr,
+    ) -> Result<(), Error> {
+        if !Runtime::strict(emitter_ref) {
             return Ok(());
         }
         let mut expr = strip_reference(expr);
@@ -565,39 +231,53 @@ impl<'a> Emitter<'a> {
 
     /// An `Option<Props>` binding keeps the Props base and must not claim a
     /// builder method, which would skip the option combinators.
-    fn is_optional_props(&self, path: &syn::ExprPath) -> bool {
+    pub(crate) fn is_optional_props_rt<'emitter>(
+        emitter_ref: &Emitter<'emitter>,
+        path: &syn::ExprPath,
+    ) -> bool {
         path.path
             .get_ident()
-            .and_then(|name| self.lookup(&name.to_string()))
+            .and_then(|name| Runtime::lookup(emitter_ref, &name.to_string()))
             .is_some_and(|ty| ty.base == Base::Props && ty.optional)
     }
 
-    fn prop_value(
-        &mut self,
+    pub(crate) fn prop_value_rt<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
         expr: &Expr,
         allowed: &[Base],
         role: &str,
     ) -> Result<String, Error> {
-        let (value, ty) = self.expr(expr)?;
+        let (value, ty) = Runtime::expr(emitter_ref, expr)?;
         if ty.base != Base::Value && !allowed.contains(&ty.base) {
             return Err(Error::at(
                 expr.span(),
                 format!("{role} has the wrong value type"),
             ));
         }
-        reject_null(&value, ty, expr.span(), role, self.strict(), false)?;
+        reject_null(
+            &value,
+            ty,
+            expr.span(),
+            role,
+            Runtime::strict(emitter_ref),
+            false,
+        )?;
         Ok(value)
     }
 
-    fn handler_value(
-        &mut self,
+    pub(crate) fn handler_value_rt<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
         expr: &Expr,
         ctor: HandlerCtor,
         span: proc_macro2::Span,
     ) -> Result<String, Error> {
         match ctor {
-            HandlerCtor::Action => self.action_value(expr, span),
-            HandlerCtor::Callback => self.typed_callback_value(expr, span),
+            HandlerCtor::Action => {
+                Runtime::action_value_rt(emitter_ref, expr, span)
+            }
+            HandlerCtor::Callback => {
+                Runtime::typed_callback_value_rt(emitter_ref, expr, span)
+            }
             HandlerCtor::Name => {
                 let name = literal_string(expr).ok_or_else(|| {
                     Error::at(
@@ -605,15 +285,15 @@ impl<'a> Emitter<'a> {
                         "a Props call needs a literal action name; use action() with an Action handle for a typed one",
                     )
                 })?;
-                if self.strict() {
-                    if !self.has_action {
+                if Runtime::strict(emitter_ref) {
+                    if !emitter_ref.has_action {
                         return Err(Error::at(
                             span,
                             "a Props call needs an action branch in strict mode",
                         ));
                     }
                     let global = strict::action_global(&name);
-                    self.actions.insert(name);
+                    emitter_ref.actions.insert(name);
                     return Ok(quote(&global));
                 }
                 Ok(format!("{{ __call = {} }}", quote(&name)))
@@ -623,7 +303,7 @@ impl<'a> Emitter<'a> {
 }
 
 #[derive(Clone, Copy)]
-enum PropKind {
+pub(crate) enum PropKind {
     Text,
     Number,
     Bool,
@@ -871,4 +551,413 @@ fn matching_bracket(text: &str) -> Option<usize> {
         }
     }
     None
+}
+
+impl Runtime {
+    /// Starts a typed property list. Each `Props` value owns its table, so a
+    /// binding keeps its identity when a node reuses it.
+    pub(crate) fn props_new_rt<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+    ) -> Result<(String, Ty), Error> {
+        let props = Runtime::temp(emitter_ref);
+        Runtime::line(emitter_ref, &format!("local {props} = {{}}"));
+        Ok((props, Ty::PROPS))
+    }
+
+    /// Lowers one `Props` builder method, if the receiver is a typed prop list.
+    pub(crate) fn props_method_rt<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        call: &ExprMethodCall,
+    ) -> Result<PropValue, Error> {
+        if !Runtime::is_props_expr_rt(emitter_ref, &call.receiver) {
+            return Ok(None);
+        }
+
+        if call.method == "clone" {
+            let (props, _) = Runtime::expr(emitter_ref, &call.receiver)?;
+            let copy = Runtime::temp(emitter_ref);
+            Runtime::line(emitter_ref, &format!("local {copy} = {{}}"));
+            Runtime::line(
+                emitter_ref,
+                &format!(
+                    "for __key, __value in pairs({props}) do {copy}[__key] = __value end"
+                ),
+            );
+            return Ok(Some((copy, Ty::PROPS)));
+        }
+        let method = call.method.to_string();
+        let kind = match method.as_str() {
+            "text" => PropKind::Text,
+            "int" | "num" => PropKind::Number,
+            "bool" => PropKind::Bool,
+            "call" => PropKind::Handler(HandlerCtor::Name),
+            "action" => PropKind::Handler(HandlerCtor::Action),
+            "callback" => PropKind::Handler(HandlerCtor::Callback),
+            "json" => PropKind::Json,
+            _ => {
+                return Err(Error::at(
+                    call.method.span(),
+                    format!("method `{method}` is not supported on Props"),
+                ));
+            }
+        };
+
+        let args = call.args.iter().collect::<Vec<_>>();
+        let key_expr = arg(&args, 0, call)?;
+        let Some(key) = literal_string(key_expr) else {
+            return Err(Error::at(
+                key_expr.span(),
+                "a Props key must be a string literal",
+            ));
+        };
+        let value_expr = arg(&args, 1, call)?;
+
+        let (receiver, ty) = Runtime::expr(emitter_ref, &call.receiver)?;
+        if ty.base != Base::Props {
+            return Err(Error::at(
+                call.receiver.span(),
+                "a Props method needs a Props receiver",
+            ));
+        }
+        let props = Runtime::temp(emitter_ref);
+        Runtime::line(emitter_ref, &format!("local {props} = {receiver}"));
+
+        let value = match kind {
+            PropKind::Text => Runtime::prop_value_rt(
+                emitter_ref,
+                value_expr,
+                &[Base::Str, Base::Path],
+                "a text prop",
+            )?,
+            PropKind::Number => {
+                let value = Runtime::prop_value_rt(
+                    emitter_ref,
+                    value_expr,
+                    &[Base::Int, Base::Float],
+                    "a numeric prop",
+                )?;
+                Runtime::exact_int_prop_rt(emitter_ref, value_expr)?;
+                value
+            }
+            PropKind::Bool => Runtime::prop_value_rt(
+                emitter_ref,
+                value_expr,
+                &[Base::Bool],
+                "a boolean prop",
+            )?,
+            PropKind::Json
+                if Runtime::strict(emitter_ref)
+                    && !Runtime::is_prop_marker_rt(emitter_ref, value_expr) =>
+            {
+                return Err(Error::at(
+                    value_expr.span(),
+                    "json values in props are not supported in strict mode: use text, int, num, bool or a typed handler",
+                ));
+            }
+            PropKind::Json => Runtime::expr(emitter_ref, value_expr)?.0,
+            PropKind::Handler(ctor) => Runtime::handler_value_rt(
+                emitter_ref,
+                value_expr,
+                ctor,
+                call.span(),
+            )?,
+        };
+
+        Runtime::line(
+            emitter_ref,
+            &format!("{} = {value}", lua_member(&props, &key)),
+        );
+        Ok(Some((props, Ty::PROPS)))
+    }
+
+    /// The props argument at a node call site.
+    /// The validated literal prop map in an expression, with marker objects
+    /// converted and integer literals checked. `None` for anything that is
+    /// not a `json!({...})` object map, and for a sole marker object, which
+    /// is a handler value rather than a prop map. Byte values are left to
+    /// `json_node`, which rejects them in strict mode.
+    pub(crate) fn validated_literal_json_props_rt<'emitter>(
+        emitter_ref: &Emitter<'emitter>,
+        expr: &Expr,
+        lenient: bool,
+    ) -> Result<Option<JsonNode>, Error> {
+        let Expr::Macro(mac) = strip_reference(expr) else {
+            return Ok(None);
+        };
+        if macro_name(mac) != "json" {
+            return Ok(None);
+        }
+        let node: JsonNode = syn::parse2(mac.mac.tokens.clone())?;
+        let JsonNode::Object(entries) = &node else {
+            return Ok(None);
+        };
+        if entries.len() == 1
+            && matches!(entries[0].0.as_str(), "__call" | "__host_callback")
+        {
+            return Ok(None);
+        }
+        // At a `let` the binding may turn out to be ordinary data. A bad
+        // marker object or an inexact integer then only forfeits
+        // provenance, and the generic lowering runs instead. At the node
+        // call the same shapes are errors.
+        let node = if lenient {
+            let Some(node) = convert_json_markers_inner(node, false)? else {
+                return Ok(None);
+            };
+            node
+        } else {
+            convert_json_markers(node)?
+        };
+        if lenient
+            && Runtime::validate_json_prop_ints_rt(emitter_ref, &node).is_err()
+        {
+            return Ok(None);
+        }
+        Runtime::validate_json_prop_ints_rt(emitter_ref, &node)?;
+        Ok(Some(node))
+    }
+
+    /// Records that the binding in the current scope holds the validated
+    /// literal map from `validated_literal_json_props`.
+    pub(crate) fn mark_literal_json_props_rt<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        name: &str,
+    ) {
+        if let Some(scope) = emitter_ref.literal_json_props.last_mut()
+            && scope.insert(name.to_owned(), true) != Some(true)
+        {
+            emitter_ref.live_literal_json_props += 1;
+        }
+    }
+
+    /// Opens a provenance-only scope for a branch that lowering emits
+    /// without a full scope. Branch-local bindings then cannot mark the
+    /// enclosing binding live, while writes to an outer binding still
+    /// invalidate it in its owning scope.
+    pub(crate) fn push_literal_json_scope_rt<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+    ) {
+        emitter_ref.literal_json_props.push(HashMap::new());
+        emitter_ref.kw_scopes.push(HashMap::new());
+    }
+
+    pub(crate) fn pop_literal_json_scope_rt<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+    ) {
+        if let Some(popped) = emitter_ref.literal_json_props.pop() {
+            emitter_ref.live_literal_json_props = emitter_ref
+                .live_literal_json_props
+                .saturating_sub(popped.values().filter(|live| **live).count());
+        }
+        emitter_ref.kw_scopes.pop();
+    }
+
+    /// Whether the innermost binding for a name is a live validated literal
+    /// map. A `false` entry is a shadowing binding and blocks outer scopes.
+    pub(crate) fn has_literal_json_props_rt<'emitter>(
+        emitter_ref: &Emitter<'emitter>,
+        name: &str,
+    ) -> bool {
+        emitter_ref
+            .literal_json_props
+            .iter()
+            .rev()
+            .find_map(|scope| scope.get(name).copied())
+            .unwrap_or(false)
+    }
+
+    /// Clears live provenance in the scope that owns the binding. Writes
+    /// from an inner block still clear the outer binding they mutate.
+    pub(crate) fn invalidate_literal_json_props_rt<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        name: &str,
+    ) {
+        for scope in emitter_ref.literal_json_props.iter_mut().rev() {
+            if scope.contains_key(name) {
+                if scope.insert(name.to_owned(), false) == Some(true) {
+                    emitter_ref.live_literal_json_props =
+                        emitter_ref.live_literal_json_props.saturating_sub(1);
+                }
+                return;
+            }
+        }
+    }
+
+    /// Clears provenance for a binding that an emitted line writes to. Every
+    /// binding form goes through `push`, which already clears provenance for
+    /// the new binding. A plain assignment, an index or field assignment,
+    /// and a compound assignment reach `line` without a push, so they are
+    /// caught here, including writes inside a closure body, which lowers
+    /// through the same emitter.
+    pub(crate) fn invalidate_literal_json_props_written_rt<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        text: &str,
+    ) {
+        if emitter_ref.live_literal_json_props == 0 {
+            return;
+        }
+        let mut names: Vec<String> = Vec::new();
+        for scope in &emitter_ref.literal_json_props {
+            for (name, live) in scope {
+                if *live
+                    && Runtime::has_literal_json_props(emitter_ref, name)
+                    && !names.contains(name)
+                {
+                    names.push(name.clone());
+                }
+            }
+        }
+        let written: Vec<String> = names
+            .into_iter()
+            .filter(|name| Runtime::has_literal_json_props(emitter_ref, name))
+            .filter(|name| {
+                let lua = Runtime::local_name(emitter_ref, name);
+                text.contains(&lua) && line_writes_to(text, &lua)
+            })
+            .collect();
+        for name in written {
+            Runtime::invalidate_literal_json_props(emitter_ref, &name);
+        }
+    }
+
+    /// The props argument at a node call site.
+    ///
+    /// In strict mode a literal `json!({...})` map is validated and lowered
+    /// through the same `json_node` path as any other map, then tagged
+    /// `Props` so the node call emits the plain table. The lowered table is
+    /// held in a fresh local at this point, so a child block cannot change
+    /// the values it reads. A plain identifier bound to one literal map by
+    /// an immutable `let` retags the same way while its provenance is live.
+    /// Any other map held in a variable keeps its generic type and the node
+    /// call rejects it, because its keys and values cannot be validated at
+    /// the call.
+    pub(crate) fn props_arg_rt<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        expr: &Expr,
+    ) -> Result<(String, Ty), Error> {
+        if !Runtime::strict(emitter_ref) {
+            return Runtime::expr(emitter_ref, expr);
+        }
+        if !matches!(strip_reference(expr), Expr::Macro(_)) {
+            let plain = path_ident(strip_reference(expr));
+            // A deferred closure body can run after a later write.
+            if emitter_ref.deferred == 0
+                && !is_mut_reference(expr)
+                && plain.as_deref().is_some_and(|name| {
+                    Runtime::has_literal_json_props(emitter_ref, name)
+                })
+            {
+                let (text, _) = Runtime::expr(emitter_ref, expr)?;
+                return Ok((text, Ty::PROPS));
+            }
+            return Runtime::expr(emitter_ref, expr);
+        }
+        let Some(node) =
+            Runtime::validated_literal_json_props(emitter_ref, expr, false)?
+        else {
+            return Runtime::expr(emitter_ref, expr);
+        };
+        let (text, _) = Runtime::json_node(emitter_ref, &node)?;
+        let held = Runtime::temp(emitter_ref);
+        Runtime::line(emitter_ref, &format!("local {held} = {text}"));
+        Ok((held, Ty::PROPS))
+    }
+
+    /// Holds a props table in a fresh local when the text is a plain binding.
+    ///
+    /// Rust evaluates the props argument before the children. Without this a
+    /// child that reinitializes the binding would hand the constructor the
+    /// replacement table.
+    pub(crate) fn hold_props_rt<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        props: (String, Ty),
+    ) -> (String, Ty) {
+        let (text, ty) = props;
+        if ty.base != Base::Props || !crate::is_identifier(&text) {
+            return (text, ty);
+        }
+        let held = Runtime::temp(emitter_ref);
+        Runtime::line(emitter_ref, &format!("local {held} = {text}"));
+        (held, ty)
+    }
+
+    /// Emits one node. Strict calls the API 57 constructor directly with the
+    /// typed prop table; other modes keep the internal `{ kind, props, ... }`
+    /// table the bridge and runtime converter already read.
+    pub(crate) fn ui_node_call_rt<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        kind: &str,
+        props: (String, Ty),
+        children: String,
+        span: proc_macro2::Span,
+    ) -> Result<(String, Ty), Error> {
+        let (props, ty) = props;
+        if !Runtime::strict(emitter_ref) {
+            return Ok((
+                format!(
+                    "{{ kind = {}, props = {props}, children = {children} }}",
+                    quote(kind)
+                ),
+                Ty::NODE,
+            ));
+        }
+        if strict::node_member(kind).is_none() {
+            return Err(Error::at(
+                span,
+                format!("unknown strict UI node kind `{kind}`"),
+            ));
+        }
+        if ty.base != Base::Props {
+            return Err(Error::at(
+                span,
+                "strict UI props must come from Props::new(), a literal json!({...}) map at the node call, or a variable bound to one literal map and not written since; any other variable-held json map has no literal shape to validate",
+            ));
+        }
+        if !ui_children(kind) && children != "{}" && children != empty_array() {
+            return Err(Error::at(
+                span,
+                format!("strict UI node `{kind}` cannot take children"),
+            ));
+        }
+        let arguments = if ui_children(kind) {
+            format!("{props}, {children}")
+        } else {
+            props
+        };
+        Ok((format!("ui.{kind}({arguments})"), Ty::NODE))
+    }
+
+    /// Emits a node whose kind is computed, which strict cannot prove against the
+    /// API 57 constructor table.
+    pub(crate) fn dynamic_ui_node_rt<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        kind_expr: &Expr,
+        kind: String,
+        props: (String, Ty),
+        children: String,
+        span: proc_macro2::Span,
+    ) -> Result<(String, Ty), Error> {
+        if let Some(literal) = literal_string(kind_expr) {
+            return Runtime::ui_node_call(
+                emitter_ref,
+                &literal,
+                props,
+                children,
+                span,
+            );
+        }
+        if !Runtime::strict(emitter_ref) {
+            let (props, _) = props;
+            return Ok((
+                format!(
+                    "{{ kind = {kind}, props = {props}, children = {children} }}"
+                ),
+                Ty::NODE,
+            ));
+        }
+        Err(Error::at(
+            kind_expr.span(),
+            "strict UI node kinds must be a literal API 57 constructor name",
+        ))
+    }
 }

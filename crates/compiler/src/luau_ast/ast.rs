@@ -70,7 +70,11 @@ pub(crate) enum StmtKind {
     Return(Vec<Expr>),
     Break,
     If {
-        branches: Vec<Branch>,
+        #[expect(
+            clippy::type_complexity,
+            reason = "the branch tuple keeps the AST below eight mutually recursive types"
+        )]
+        branches: Vec<(Span, String, String, Expr, String, Block)>,
         else_body: Option<Block>,
     },
     Do(Block),
@@ -101,16 +105,6 @@ pub(crate) enum StmtKind {
         body: Block,
     },
     Raw(String),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Branch {
-    pub(crate) span: Span,
-    pub(crate) keyword: String,
-    pub(crate) lead: String,
-    pub(crate) condition: Expr,
-    pub(crate) tail: String,
-    pub(crate) body: Block,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -213,29 +207,40 @@ pub(crate) enum ExprKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct TableField {
+pub(crate) struct FieldMeta {
     pub(crate) span: Span,
-    pub(crate) kind: TableFieldKind,
     pub(crate) leading: String,
     pub(crate) separator: String,
     pub(crate) original: Option<String>,
 }
 
-impl TableField {
-    pub(crate) fn is_effect_free(&self) -> bool {
-        match &self.kind {
-            TableFieldKind::Named(_, value)
-            | TableFieldKind::Positional(value) => value.is_effect_free(),
-            TableFieldKind::Keyed(..) => false,
-        }
-    }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum TableField {
+    Named {
+        meta: FieldMeta,
+        name: String,
+        value: Expr,
+    },
+    Keyed {
+        meta: FieldMeta,
+        key: Expr,
+        value: Expr,
+    },
+    Positional {
+        meta: FieldMeta,
+        value: Expr,
+    },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum TableFieldKind {
-    Named(String, Expr),
-    Keyed(Expr, Expr),
-    Positional(Expr),
+impl TableField {
+    pub(crate) fn is_effect_free(&self) -> bool {
+        match self {
+            Self::Named { value, .. } | Self::Positional { value, .. } => {
+                value.is_effect_free()
+            }
+            Self::Keyed { .. } => false,
+        }
+    }
 }
 
 pub(crate) fn expr_names(expr: &Expr, names: &mut BTreeSet<String>) {
@@ -272,12 +277,12 @@ pub(crate) fn expr_names(expr: &Expr, names: &mut BTreeSet<String>) {
         }
         ExprKind::Table(fields) => {
             for field in fields {
-                match &field.kind {
-                    TableFieldKind::Named(_, value)
-                    | TableFieldKind::Positional(value) => {
+                match field {
+                    TableField::Named { value, .. }
+                    | TableField::Positional { value, .. } => {
                         expr_names(value, names);
                     }
-                    TableFieldKind::Keyed(key, value) => {
+                    TableField::Keyed { key, value, .. } => {
                         expr_names(key, names);
                         expr_names(value, names);
                     }
@@ -342,9 +347,9 @@ pub(crate) fn stmt_names(statement: &Stmt, names: &mut BTreeSet<String>) {
             branches,
             else_body,
         } => {
-            for branch in branches {
-                expr_names(&branch.condition, names);
-                block_names(&branch.body, names);
+            for (_, _, _, condition, _, body) in branches {
+                expr_names(condition, names);
+                block_names(body, names);
             }
             if let Some(body) = else_body {
                 block_names(body, names);

@@ -2,7 +2,7 @@ use super::*;
 
 /// Checks that a pair of 32-bit limbs round-trips through Luau's number model.
 /// Powers of two above 2^53 are exact even though most neighbours are not.
-const LIMB_EXACT: &str = concat!(
+pub(crate) const LIMB_EXACT: &str = concat!(
     "local function __bits(__v) local __n = 0 while __v >= 1 do __v = math.floor(__v / 2); __n = __n + 1 end return __n - 1 end;",
     "local function __exact(__h, __l) local __e = (__h > 0) and (32 + __bits(__h)) or __bits(__l); if __e <= 52 then return true end; local __shift = __e - 52; if __shift <= 32 then return (__l % (2 ^ __shift)) == 0 end; return __l == 0 and (__h % (2 ^ (__shift - 32))) == 0 end;",
 );
@@ -429,59 +429,10 @@ fn has_large_literal(expr: &Expr) -> bool {
     }
 }
 
-type Width = (usize, bool);
-type WidthScope = Vec<(String, Width)>;
-type Pos = (usize, usize);
-type ShapeCandidate = (Pos, Pos, Width);
-
-thread_local! {
-    static PARAM_WIDTHS: std::cell::RefCell<Vec<WidthScope>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-}
-
-pub(crate) fn push_param_width_scope() {
-    PARAM_WIDTHS.with(|slot| slot.borrow_mut().push(Vec::new()));
-}
-
-pub(crate) fn pop_param_width_scope() {
-    PARAM_WIDTHS.with(|slot| {
-        slot.borrow_mut().pop();
-    });
-}
-
-pub(crate) fn add_param_width(name: &str, width: Width) {
-    PARAM_WIDTHS.with(|slot| {
-        if let Some(scope) = slot.borrow_mut().last_mut() {
-            scope.push((name.to_owned(), width));
-        }
-    });
-}
-
-fn param_width(name: &str) -> Option<Width> {
-    PARAM_WIDTHS.with(|slot| {
-        slot.borrow().iter().rev().find_map(|scope| {
-            scope
-                .iter()
-                .rev()
-                .find(|(candidate, _)| candidate == name)
-                .map(|(_, width)| *width)
-        })
-    })
-}
-
-pub(crate) fn shape_from_type(ty: &syn::Type) -> Option<(usize, bool)> {
-    match type_text(ty).as_str() {
-        "i8" => Some((8, true)),
-        "u8" => Some((8, false)),
-        "i16" => Some((16, true)),
-        "u16" => Some((16, false)),
-        "i32" => Some((32, true)),
-        "u32" => Some((32, false)),
-        "i64" | "isize" => Some((64, true)),
-        "u64" | "usize" => Some((64, false)),
-        _ => None,
-    }
-}
+pub(crate) type Width = (usize, bool);
+pub(crate) type WidthScope = Vec<(String, Width)>;
+pub(crate) type Pos = (usize, usize);
+pub(crate) type ShapeCandidate = (Pos, Pos, Width);
 
 fn shape_in_expr(expr: &Expr) -> Option<(usize, bool)> {
     match strip_reference(expr) {
@@ -820,9 +771,10 @@ fn int_shape(expr: &Expr) -> (usize, bool) {
     }
     .unwrap_or((64, true))
 }
-impl<'a> Emitter<'a> {
-    pub(super) fn number_method(
-        &mut self,
+
+impl Runtime {
+    pub(crate) fn number_method_rt<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
         call: &ExprMethodCall,
         method: &str,
         args: &[&Expr],
@@ -832,7 +784,7 @@ impl<'a> Emitter<'a> {
         let value: Result<(String, Ty), Error> = match method {
             "is_nan" => Ok((format!("({receiver} ~= {receiver})"), Ty::BOOL)),
             "div_euclid" => {
-                let other = self.expr(arg(args, 0, call)?)?.0;
+                let other = Runtime::expr(emitter_ref, arg(args, 0, call)?)?.0;
                 let ty = if ty.base == Base::Int {
                     Ty::INT
                 } else {
@@ -883,12 +835,12 @@ impl<'a> Emitter<'a> {
                 Ty::FLOAT,
             )),
             "clamp" => {
-                let min = self.expr(arg(args, 0, call)?)?.0;
-                let max = self.expr(arg(args, 1, call)?)?.0;
+                let min = Runtime::expr(emitter_ref, arg(args, 0, call)?)?.0;
+                let max = Runtime::expr(emitter_ref, arg(args, 1, call)?)?.0;
                 Ok((format!("math.clamp({receiver}, {min}, {max})"), Ty::FLOAT))
             }
             "max" | "min" => {
-                let other = self.expr(arg(args, 0, call)?)?.0;
+                let other = Runtime::expr(emitter_ref, arg(args, 0, call)?)?.0;
                 if ty.base == Base::Int {
                     Ok((format!("math.{method}({receiver}, {other})"), ty))
                 } else {
@@ -901,7 +853,7 @@ impl<'a> Emitter<'a> {
                 }
             }
             "rem_euclid" => {
-                let other = self.expr(arg(args, 0, call)?)?.0;
+                let other = Runtime::expr(emitter_ref, arg(args, 0, call)?)?.0;
                 Ok((
                     format!(
                         "(function() local __a, __b = {receiver}, {other}; if __b == 0 then error(\"attempt to calculate the remainder with a divisor of zero\") end; local __r = __a % __b; if __r < 0 then return __r + math.abs(__b) end; return __r end)()"
@@ -923,7 +875,7 @@ impl<'a> Emitter<'a> {
                 let span = call.method.span().start();
                 let location = format!(
                     "{}.rs:{}:{}",
-                    self.module,
+                    emitter_ref.module,
                     span.line,
                     span.column + 1
                 );
@@ -1007,17 +959,17 @@ impl<'a> Emitter<'a> {
                                     .or_else(|| {
                                         let at = call.method.span().start();
                                         shape_from_binding(
-                                            self.program,
-                                            &self.module,
+                                            emitter_ref.program,
+                                            &emitter_ref.module,
                                             &name,
                                             (at.line, at.column),
                                         )
                                     })
                                     .or_else(|| {
                                         shape_from_param(
-                                            self.program,
-                                            &self.module,
-                                            &self.out,
+                                            emitter_ref.program,
+                                            &emitter_ref.module,
+                                            &emitter_ref.out,
                                             &name,
                                         )
                                     })
@@ -1026,9 +978,12 @@ impl<'a> Emitter<'a> {
                     };
                     let (bits, signed) =
                         int_suffix_shape(argument).unwrap_or(shape);
-                    let lhs = self.temp();
-                    self.line(&format!("local {lhs} = {receiver}"));
-                    let other = self.expr(argument)?.0;
+                    let lhs = Runtime::temp(emitter_ref);
+                    Runtime::line(
+                        emitter_ref,
+                        &format!("local {lhs} = {receiver}"),
+                    );
+                    let other = Runtime::expr(emitter_ref, argument)?.0;
                     let literal =
                         int_literal(argument).map(|(value, _, _)| value);
                     Ok((
@@ -1071,11 +1026,11 @@ impl<'a> Emitter<'a> {
                         "integer division needs exact operands",
                     ));
                 }
-                let other = self.expr(other_expr)?.0;
+                let other = Runtime::expr(emitter_ref, other_expr)?.0;
                 let span = call.method.span().start();
                 let location = format!(
                     "{}.rs:{}:{}",
-                    self.module,
+                    emitter_ref.module,
                     span.line,
                     span.column + 1
                 );
@@ -1106,15 +1061,17 @@ impl<'a> Emitter<'a> {
                 ))
             }
             "powi" => {
-                let exponent = self.expr(arg(args, 0, call)?)?.0;
+                let exponent =
+                    Runtime::expr(emitter_ref, arg(args, 0, call)?)?.0;
                 Ok((format!("math.pow({receiver}, {exponent})"), Ty::FLOAT))
             }
             "powf" => {
-                let exponent = self.expr(arg(args, 0, call)?)?.0;
+                let exponent =
+                    Runtime::expr(emitter_ref, arg(args, 0, call)?)?.0;
                 Ok((format!("math.pow({receiver}, {exponent})"), Ty::FLOAT))
             }
             "atan2" => {
-                let other = self.expr(arg(args, 0, call)?)?.0;
+                let other = Runtime::expr(emitter_ref, arg(args, 0, call)?)?.0;
                 Ok((format!("math.atan2({receiver}, {other})"), Ty::FLOAT))
             }
             "to_radians" => {
@@ -1143,7 +1100,7 @@ impl<'a> Emitter<'a> {
             }
             "log10" => Ok((format!("math.log({receiver}, 10)"), Ty::FLOAT)),
             "cmp" if ty.base == Base::Int => {
-                let other = self.expr(arg(args, 0, call)?)?.0;
+                let other = Runtime::expr(emitter_ref, arg(args, 0, call)?)?.0;
                 Ok((
                     format!(
                         "(function() local __a, __b = math.floor({receiver}), math.floor({other}); if __a < __b then return \"Less\" end; if __a > __b then return \"Greater\" end; return \"Equal\" end)()"
@@ -1152,7 +1109,7 @@ impl<'a> Emitter<'a> {
                 ))
             }
             "partial_cmp" if matches!(ty.base, Base::Float | Base::Value) => {
-                let other = self.expr(arg(args, 0, call)?)?.0;
+                let other = Runtime::expr(emitter_ref, arg(args, 0, call)?)?.0;
                 Ok((
                     format!(
                         "(function() local __a, __b = {receiver}, {other}; if __a ~= __a or __b ~= __b then return nil end; if __a < __b then return \"Less\" end; if __a > __b then return \"Greater\" end; return \"Equal\" end)()"
@@ -1162,7 +1119,7 @@ impl<'a> Emitter<'a> {
             }
             "total_cmp" if ty.base == Base::Float => {
                 let other_expr = arg(args, 0, call)?;
-                let other = self.expr(other_expr)?.0;
+                let other = Runtime::expr(emitter_ref, other_expr)?.0;
                 let receiver_abs = matches!(
                     strip_reference(&call.receiver),
                     Expr::MethodCall(inner) if inner.method == "abs"

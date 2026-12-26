@@ -493,6 +493,7 @@ dependencies = [
  "serde",
  "serde_json",
  "smallvec",
+ "tempfile",
  "toml",
 ]
 
@@ -505,6 +506,7 @@ dependencies = [
  "serde",
  "serde_json",
  "syn 3.0.10",
+ "tempfile",
  "toml",
 ]
 
@@ -528,6 +530,7 @@ dependencies = [
  "noctalia-rs-compiler",
  "proptest",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

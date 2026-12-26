@@ -5,10 +5,6 @@
 //! can keep importing them from `noctalia_rs::compat`.
 
 use std::mem::take;
-use std::path::PathBuf;
-use std::sync::Arc;
-
-use serde_json::Value;
 
 use crate::clock::os_clock;
 use crate::context::{Context, lock};
@@ -20,20 +16,7 @@ pub use coroutine::{
     Coroutine, Poll as CoroutinePoll, run_budgeted, yield_now, yield_value,
 };
 
-/// Raw host snapshot assembled by the bridge helper.
-pub struct Parts {
-    pub entry: String,
-    pub event: String,
-    pub payload: Value,
-    pub config: Value,
-    pub state: Value,
-    pub host: Value,
-    pub data_dir: PathBuf,
-}
-
-/// Writes one op to the host as soon as a native query is issued.
-pub type OpSink = Arc<dyn Fn(&Op) + Send + Sync>;
-
+pub use crate::context::{OpSink, Parts};
 impl Context {
     /// Installs the immediate op writer used for synchronous host queries.
     #[doc(hidden)]

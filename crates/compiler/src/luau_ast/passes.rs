@@ -1,8 +1,8 @@
 use std::collections::BTreeSet;
 
 use super::ast::{
-    Block, Branch, Expr, ExprKind, Function, Script, Span, Stmt, StmtKind,
-    TableField, TableFieldKind, stmt_names,
+    Block, Expr, ExprKind, Function, Script, Span, Stmt, StmtKind, TableField,
+    stmt_names,
 };
 
 const EXACT_LOWER: i128 = -9007199254740992i128;
@@ -105,22 +105,21 @@ fn fold_stmt(statement: &Stmt) -> Vec<Stmt> {
             else_body,
         } => {
             let mut folded_branches = Vec::new();
-            for branch in branches {
-                let folded_condition = fold_expr(&branch.condition);
+            for (span, keyword, lead, condition, tail, body) in branches {
+                let folded_condition = fold_expr(condition);
                 changed |= folded_condition.is_some();
-                let folded_body = fold_block(&branch.body);
+                let folded_body = fold_block(body);
                 changed |= folded_body.statements.len()
-                    != branch.body.statements.len()
-                    || folded_body.close_leading != branch.body.close_leading;
-                folded_branches.push(Branch {
-                    span: branch.span.clone(),
-                    keyword: branch.keyword.clone(),
-                    lead: branch.lead.clone(),
-                    condition: folded_condition
-                        .unwrap_or_else(|| branch.condition.clone()),
-                    tail: branch.tail.clone(),
-                    body: folded_body,
-                });
+                    != body.statements.len()
+                    || folded_body.close_leading != body.close_leading;
+                folded_branches.push((
+                    span.clone(),
+                    keyword.clone(),
+                    lead.clone(),
+                    folded_condition.unwrap_or_else(|| condition.clone()),
+                    tail.clone(),
+                    folded_body,
+                ));
             }
             let folded_else = else_body.as_ref().map(fold_block);
             changed |= folded_else.as_ref().is_some_and(|body| {
@@ -129,10 +128,10 @@ fn fold_stmt(statement: &Stmt) -> Vec<Stmt> {
             });
             let mut selected = None;
             let mut all_false = true;
-            for branch in &folded_branches {
-                match &branch.condition.kind {
+            for (_, _, _, condition, _, body) in &folded_branches {
+                match &condition.kind {
                     ExprKind::Bool(true) => {
-                        selected = Some(branch.body.clone());
+                        selected = Some(body.clone());
                         break;
                     }
                     ExprKind::Bool(false) => {}
@@ -484,42 +483,49 @@ fn fold_expr(expression: &Expr) -> Option<Expr> {
 }
 
 fn fold_table_field(field: &TableField) -> Option<TableField> {
-    let (key, key_changed) = match &field.kind {
-        TableFieldKind::Keyed(key, _) => {
+    let meta = match field {
+        TableField::Named { meta, .. }
+        | TableField::Keyed { meta, .. }
+        | TableField::Positional { meta, .. } => meta,
+    };
+    let (key, key_changed) = match field {
+        TableField::Keyed { key, .. } => {
             let folded = fold_expr(key);
             let changed = folded.is_some();
             (folded, changed)
         }
         _ => (None, false),
     };
-    let value_expr = match &field.kind {
-        TableFieldKind::Named(_, value)
-        | TableFieldKind::Keyed(_, value)
-        | TableFieldKind::Positional(value) => value,
+    let value_expr = match field {
+        TableField::Named { value, .. }
+        | TableField::Keyed { value, .. }
+        | TableField::Positional { value, .. } => value,
     };
     let folded_value = fold_expr(value_expr);
     if !key_changed && folded_value.is_none() {
         return None;
     }
-    let kind = match &field.kind {
-        TableFieldKind::Named(name, _) => TableFieldKind::Named(
-            name.clone(),
-            folded_value.unwrap_or_else(|| value_expr.clone()),
-        ),
-        TableFieldKind::Keyed(original_key, _) => TableFieldKind::Keyed(
-            key.unwrap_or_else(|| original_key.clone()),
-            folded_value.unwrap_or_else(|| value_expr.clone()),
-        ),
-        TableFieldKind::Positional(_) => TableFieldKind::Positional(
-            folded_value.unwrap_or_else(|| value_expr.clone()),
-        ),
-    };
-    Some(TableField {
-        span: field.span.clone(),
-        kind,
-        leading: field.leading.clone(),
-        separator: field.separator.clone(),
+    let meta = crate::luau_ast::ast::FieldMeta {
+        span: meta.span.clone(),
+        leading: meta.leading.clone(),
+        separator: meta.separator.clone(),
         original: None,
+    };
+    let value = folded_value.unwrap_or_else(|| value_expr.clone());
+    Some(match field {
+        TableField::Named { name, .. } => TableField::Named {
+            meta,
+            name: name.clone(),
+            value,
+        },
+        TableField::Keyed {
+            key: original_key, ..
+        } => TableField::Keyed {
+            meta,
+            key: key.unwrap_or_else(|| original_key.clone()),
+            value,
+        },
+        TableField::Positional { .. } => TableField::Positional { meta, value },
     })
 }
 
@@ -631,15 +637,15 @@ fn clean_stmt(statement: &Stmt, used: &BTreeSet<String>) -> Stmt {
             else_body,
         } => {
             let mut new_branches = Vec::new();
-            for branch in branches {
-                new_branches.push(Branch {
-                    span: branch.span.clone(),
-                    keyword: branch.keyword.clone(),
-                    lead: branch.lead.clone(),
-                    condition: branch.condition.clone(),
-                    tail: branch.tail.clone(),
-                    body: clean_block(&branch.body, used),
-                });
+            for (span, keyword, lead, condition, tail, body) in branches {
+                new_branches.push((
+                    span.clone(),
+                    keyword.clone(),
+                    lead.clone(),
+                    condition.clone(),
+                    tail.clone(),
+                    clean_block(body, used),
+                ));
             }
             StmtKind::If {
                 branches: new_branches,
@@ -749,8 +755,8 @@ fn collect_blocks(kind: &StmtKind) -> Vec<&Block> {
             else_body,
         } => {
             let mut blocks = Vec::new();
-            for branch in branches {
-                blocks.push(&branch.body);
+            for (_, _, _, _, _, body) in branches {
+                blocks.push(body);
             }
             if let Some(body) = else_body {
                 blocks.push(body);

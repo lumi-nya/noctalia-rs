@@ -1,439 +1,39 @@
 use super::*;
 
-const MAX_INLINE_DEPTH: usize = 8;
-const WRITE_BACK_MARKER: &str = "\u{1}wb";
-pub(super) const FRAME_START: &str = "--__s6_frame_start";
-pub(super) const FRAME_END: &str = "--__s6_frame_end";
+pub(crate) const MAX_INLINE_DEPTH: usize = 8;
+pub(crate) const WRITE_BACK_MARKER: &str = "\u{1}wb";
+pub(crate) const FRAME_START: &str = "--__s6_frame_start";
+pub(crate) const FRAME_END: &str = "--__s6_frame_end";
 
-type MutPredicate<'a> = &'a dyn Fn(&ExprCall, usize) -> bool;
-type StringParams<'a> = &'a [(String, String, proc_macro2::Span, usize)];
-impl<'a> Emitter<'a> {
-    pub(super) fn helper(&self, call: &ExprCall) -> Option<Helper> {
-        let Expr::Path(path) = &*call.func else {
-            return None;
-        };
-        let segments = path_segments(&path.path)?;
-        let resolved = self.program.resolve(&self.module, &segments)?;
-        Some(Helper {
-            module: resolved.module.clone(),
-            function: resolved.function.clone(),
-            name: segments.join("::"),
-            class: None,
-        })
-    }
-
-    pub(super) fn check_inline(
-        &self,
-        helper: &Helper,
-        mode: Inline,
-        returns: Returns,
-        span: &proc_macro2::Span,
-    ) -> Result<BodyCheck, Error> {
-        if self.inline_stack.len() >= MAX_INLINE_DEPTH {
-            return Err(Error::at(
-                *span,
-                format!(
-                    "inlining `{}` exceeds the depth limit of {MAX_INLINE_DEPTH}",
-                    helper.name
-                ),
-            ));
-        }
-        if self.inline_budget == 0 {
-            return Err(Error::at(
-                *span,
-                format!(
-                    "inlining `{}` exceeds the limit of {MAX_INLINE_CALLS} calls per body",
-                    helper.name
-                ),
-            ));
-        }
-        let key = format!("{}::{}", helper.module, helper.name);
-        if self
-            .inline_stack
-            .iter()
-            .any(|entry| entry.split('\u{1}').next() == Some(key.as_str()))
-        {
-            return Err(Error::at(
-                *span,
-                format!("recursive helper `{}` cannot be inlined", helper.name),
-            ));
-        }
-        match (mode, returns) {
-            (Inline::Tail | Inline::Value, Returns::Value(_))
-            | (Inline::Tail, Returns::Ops | Returns::Unit)
-            | (Inline::Value, Returns::VecOps)
-            | (Inline::Statement, Returns::Value(_) | Returns::VecOps) => {}
-            (Inline::Statement, Returns::Unit)
-            | (Inline::Ops, Returns::VecOps) => {}
-            (Inline::Value, Returns::Ops) => {
-                return Err(Error::at(
-                    *span,
-                    format!(
-                        "helper `{}` returns `Result<Vec<Op>>` and can only be called in tail position",
-                        helper.name
-                    ),
-                ));
-            }
-            (Inline::Tail, Returns::VecOps) => {
-                return Err(Error::at(
-                    *span,
-                    format!(
-                        "helper `{}` returns `Vec<Op>` and can only be used inside `Ok(...)`",
-                        helper.name
-                    ),
-                ));
-            }
-            (_, Returns::Ops) => {
-                return Err(Error::at(
-                    *span,
-                    format!(
-                        "helper `{}` returns `Result<Vec<Op>>` and must be called in tail position",
-                        helper.name
-                    ),
-                ));
-            }
-            (Inline::Ops, Returns::Unit | Returns::Value(_)) => {
-                return Err(Error::at(
-                    *span,
-                    format!(
-                        "helper `{}` does not build a `Vec<Op>`",
-                        helper.name
-                    ),
-                ));
-            }
-            (Inline::Value, Returns::Unit) => {
-                return Err(Error::at(
-                    *span,
-                    format!("helper `{}` returns no value", helper.name),
-                ));
-            }
-        }
-        check_body(&helper.function, mode)
-    }
-
-    pub(super) fn bindings(
-        &mut self,
-        helper: &Helper,
-        call: &ExprCall,
-    ) -> Result<Vec<Binding>, Error> {
-        let params = typed_args(&helper.function);
-        self.binding_classes.clear();
-        if params.len() != call.args.len() {
-            return Err(Error::at(
-                call.span(),
-                format!(
-                    "helper `{}` takes {} arguments but {} were passed",
-                    helper.name,
-                    params.len(),
-                    call.args.len()
-                ),
-            ));
-        }
-        let mut bindings = Vec::new();
-        let mut classes = Vec::new();
-        for (index, ((pattern, ty), argument)) in
-            params.iter().zip(call.args.iter()).enumerate()
-        {
-            let mut binding = self.binding(pattern, ty, argument)?;
-            let pending = self.pending_class.take();
-            classes.push(self.declared_class(ty).or(pending));
-            // Arguments lower in source order, but their texts evaluate
-            // later at the parameter locals. Snapshot each earlier
-            // argument before a later one can emit statements or mutate
-            // what its text reads, mirroring `local_invoke`.
-            let keeps = call
-                .args
-                .iter()
-                .skip(index + 1)
-                .all(|arg| self.statement_free_place(arg));
-            if let Binding::Local { text, place, .. } = &mut binding
-                && !keeps
-            {
-                let local = self.temp();
-                self.line(&format!("local {local} = {text}"));
-                self.staged_args = self.staged_args.saturating_add(1);
-                if let Some(shape) = self.tuple_expr_shapes.get(text).cloned() {
-                    self.tuple_expr_shapes.insert(local.clone(), shape);
-                }
-                if let Some(types) = self.tuple_types.get(text).cloned() {
-                    self.tuple_types.insert(local.clone(), types);
-                }
-                if let Some(origin) = self.tuple_expr_text.get(text).cloned() {
-                    self.tuple_expr_text.insert(local.clone(), origin);
-                }
-                *text = local;
-                *place = false;
-            }
-            bindings.push(binding);
-        }
-        self.binding_classes = classes;
-        Ok(bindings)
-    }
-
+pub(crate) type MutPredicate<'a> = &'a dyn Fn(&ExprCall, usize) -> bool;
+pub(crate) type StringParams<'a> =
+    &'a [(String, String, proc_macro2::Span, usize)];
+pub(crate) type ForwardProof<'a> =
+    &'a dyn Fn(&ExprCall, usize, &[String]) -> bool;
+impl Runtime {
     /// A place reads storage, so its text can be passed to a helper without a
     /// snapshot. A call or a literal is a value and keeps the snapshot.
-    fn place_argument(expr: &Expr) -> bool {
+    pub(crate) fn place_argument_rt(expr: &Expr) -> bool {
         match strip_reference(expr) {
             Expr::Path(_) | Expr::Field(_) | Expr::Index(_) => true,
             Expr::Unary(unary) if matches!(unary.op, UnOp::Deref(_)) => {
-                Self::place_argument(&unary.expr)
+                Runtime::place_argument_rt(&unary.expr)
             }
             _ => false,
         }
     }
 
-    fn is_shared_param_type(ty: &Type) -> bool {
+    pub(crate) fn is_shared_param_type_rt(ty: &Type) -> bool {
         match ty {
             Type::Reference(reference) => reference.mutability.is_none(),
-            Type::Paren(paren) => Self::is_shared_param_type(&paren.elem),
-            Type::Group(group) => Self::is_shared_param_type(&group.elem),
+            Type::Paren(paren) => Runtime::is_shared_param_type_rt(&paren.elem),
+            Type::Group(group) => Runtime::is_shared_param_type_rt(&group.elem),
             _ => false,
         }
     }
-    pub(super) fn binding(
-        &mut self,
-        pattern: &Pat,
-        ty: &Type,
-        argument: &Expr,
-    ) -> Result<Binding, Error> {
-        let Pat::Ident(pattern) = pattern else {
-            return Err(Error::at(
-                ty.span(),
-                "helper parameters must be plain identifiers",
-            ));
-        };
-        let name = pattern.ident.to_string();
-        let width = super::methods::shape_from_type(ty);
-        if is_context(ty) {
-            if !self.is_ctx_expr(strip_reference(argument)) {
-                return Err(Error::at(
-                    argument.span(),
-                    format!(
-                        "argument for `{name}` must be the context passed to the caller"
-                    ),
-                ));
-            }
-            return Ok(Binding::Context(name));
-        }
-        if is_ops_vec(ty) {
-            let Expr::Path(path) = strip_reference(argument) else {
-                return Err(Error::at(
-                    argument.span(),
-                    "expected a local `Vec<Op>` for this argument",
-                ));
-            };
-            let Some(ident) = path.path.get_ident() else {
-                return Err(Error::at(
-                    argument.span(),
-                    "expected a local `Vec<Op>` for this argument",
-                ));
-            };
-            if self.lookup(&ident.to_string()) != Some(Ty::OPS) {
-                return Err(Error::at(
-                    argument.span(),
-                    "expected a local `Vec<Op>` for this argument",
-                ));
-            }
-            return Ok(Binding::Ops(name));
-        }
-        if let Type::Reference(reference) = ty
-            && reference.mutability.is_some()
-        {
-            if matches!(
-                &*reference.elem,
-                Type::Reference(_)
-                    | Type::ImplTrait(_)
-                    | Type::TraitObject(_)
-                    | Type::Ptr(_)
-            ) {
-                return Err(Error::at(
-                    ty.span(),
-                    "`&mut` helper parameters other than `&mut Vec<Op>` cannot be inlined",
-                ));
-            }
-            if let Some(reason) = unsupported_lvalue(argument) {
-                return Err(Error::at(
-                    argument.span(),
-                    format!(
-                        "cannot preserve `&mut` aliasing for this argument: {reason}"
-                    ),
-                ));
-            }
-            let (text, value) = self.expr(argument)?;
-            let target = mutable_lvalue(argument).then(|| text.clone());
-            let operands = lvalue_operands(argument);
-            let scalar = is_mut_scalar(&type_text(&reference.elem));
-            // A `&mut` argument can rewrite the caller's table.
-            if let Some(source) = path_ident(strip_reference(argument)) {
-                self.invalidate_literal_json_props(&source);
-            }
-            return Ok(Binding::Mut {
-                name,
-                text,
-                ty: value,
-                target,
-                scalar,
-                operands,
-                span: argument.span(),
-            });
-        }
-        let before = self.out.len();
-        let (text, value) = self.expr(argument)?;
-        let silent = self.out.len() == before;
-        let argument_null = value.null || text == "nil";
-        let declared = type_hint(ty);
-        let mut value = if declared.base == Base::Value {
-            Ty {
-                optional: declared.optional,
-                ..Ty::VALUE
-            }
-        } else {
-            value
-        };
-        value.null = argument_null && declared.base == Base::Value;
-        if value.null {
-            value.element = None;
-        }
-        let kind = static_kind(ty);
-        if kind != StaticKind::Value
-            && let Expr::Path(path) = strip_reference(argument)
-            && let Some(name) = path.path.get_ident()
-        {
-            self.containers.insert(name.to_string(), kind);
-        }
-        // A by-value argument aliases the caller's table inside the body.
-        // A shared reference cannot write through it, so it stays live.
-        let shared = Self::is_shared_param_type(ty);
-        if !shared && let Some(source) = path_ident(strip_reference(argument)) {
-            self.invalidate_literal_json_props(&source);
-        }
-        Ok(Binding::Local {
-            width,
-            name,
-            text,
-            ty: value,
-            container: kind,
-            place: Self::place_argument(argument),
-            silent,
-        })
-    }
 
-    pub(super) fn inline_call(
-        &mut self,
-        call: &ExprCall,
-        mode: Inline,
-    ) -> Result<Inlined, Error> {
-        let Some(helper) = self.helper(call) else {
-            return Ok(None);
-        };
-        if let Some(value) = self.local_invoke(&helper, call, mode)? {
-            return Ok(Some(value));
-        }
-        let bindings = self.bindings(&helper, call)?;
-        self.inline_resolved(helper, mode, call.span(), bindings)
-    }
-
-    pub(super) fn inline_resolved(
-        &mut self,
-        helper: Helper,
-        mode: Inline,
-        span: proc_macro2::Span,
-        bindings: Vec<Binding>,
-    ) -> Result<Inlined, Error> {
-        let binding_classes = std::mem::take(&mut self.binding_classes);
-        if self.strict()
-            && let Some(value) =
-                self.local_call(&helper, mode, span, bindings.clone())?
-        {
-            return Ok(Some(value));
-        }
-        let returns = return_kind(&helper.function)?;
-        let key = native_key(&helper);
-        if let Some(known) = self.known_native.get(&key).cloned() {
-            return self.native_call(
-                &known,
-                value_type(returns),
-                mode,
-                span,
-                &bindings,
-            );
-        }
-        if self.native_mode == NativeMode::Allow
-            && let Some(cache_ms) = forced_native(&helper.function)?
-        {
-            let item = self.register_native(
-                &helper,
-                cache_ms,
-                true,
-                "marked `#[native]`",
-                span,
-            )?;
-            return self.native_call(
-                &item,
-                value_type(returns),
-                mode,
-                span,
-                &bindings,
-            );
-        }
-        let check = self.check_inline(&helper, mode, returns, &span)?;
-        let saved = self.clone();
-        self.binding_classes = binding_classes;
-        match self.inline(&helper, bindings.clone(), mode, returns, check) {
-            Ok((text, _)) => {
-                let ty =
-                    self.last_value_ty.take().unwrap_or(value_type(returns));
-                Ok(Some((text, ty)))
-            }
-            Err(error) => {
-                *self = saved;
-                if error.fatal {
-                    return Err(error);
-                }
-                let demotable = self.native_mode == NativeMode::Allow
-                    && mode == Inline::Value
-                    && matches!(returns, Returns::Value(_));
-                if !demotable {
-                    return Err(error);
-                }
-                let item = self.register_native(
-                    &helper,
-                    0,
-                    false,
-                    &native_reason(&error),
-                    span,
-                )?;
-                self.native_call(
-                    &item,
-                    value_type(returns),
-                    mode,
-                    span,
-                    &bindings,
-                )
-            }
-        }
-    }
-
-    pub(super) fn ops_body(&mut self, block: &syn::Block) -> Result<(), Error> {
-        let Some((last, rest)) = block.stmts.split_last() else {
-            return Ok(());
-        };
-        for stmt in rest {
-            self.stmt(stmt)?;
-        }
-        if let Stmt::Expr(Expr::Path(path), _) = last
-            && let Some(ident) = path.path.get_ident()
-            && self
-                .lookup(&ident.to_string())
-                .is_some_and(|ty| matches!(ty.base, Base::Ops | Base::List))
-        {
-            return Ok(());
-        }
-        self.stmt(last)
-    }
-
-    fn assigned_via_calls(
-        &self,
+    pub(crate) fn assigned_via_calls_rt<'emitter>(
+        emitter_ref: &Emitter<'emitter>,
         block: &syn::Block,
         depth: usize,
     ) -> std::collections::HashSet<String> {
@@ -451,8 +51,8 @@ impl<'a> Emitter<'a> {
             }
         }
 
-        fn walk<'a>(
-            emitter: &'a Emitter<'a>,
+        fn walk<'emitter>(
+            emitter: &'emitter Emitter<'emitter>,
             expr: &Expr,
             depth: usize,
             out: &mut std::collections::HashSet<String>,
@@ -460,11 +60,12 @@ impl<'a> Emitter<'a> {
             match expr {
                 Expr::Call(call) => {
                     if depth < MAX_INLINE_DEPTH
-                        && let Some(helper) = emitter.helper(call)
+                        && let Some(helper) = Runtime::helper(emitter, call)
                     {
                         let mut assigned =
                             assigned_params(&helper.function.block);
-                        assigned.extend(emitter.assigned_via_calls(
+                        assigned.extend(Runtime::assigned_via_calls_rt(
+                            emitter,
                             &helper.function.block,
                             depth + 1,
                         ));
@@ -562,8 +163,8 @@ impl<'a> Emitter<'a> {
             }
         }
 
-        fn body<'a>(
-            emitter: &'a Emitter<'a>,
+        fn body<'emitter>(
+            emitter: &'emitter Emitter<'emitter>,
             block: &syn::Block,
             depth: usize,
             out: &mut std::collections::HashSet<String>,
@@ -582,25 +183,12 @@ impl<'a> Emitter<'a> {
         }
 
         let mut out = std::collections::HashSet::new();
-        body(self, block, depth, &mut out);
+        body(emitter_ref, block, depth, &mut out);
         out
     }
 
-    /// Whether every forward of this `&mut` scalar parameter inside
-    /// `helper` goes to a helper that inlines in this mode with its own
-    /// writeback, so the chain of writebacks reaches the caller's local.
-    /// Local-function and native targets, closure returns, plain
-    /// reassignment of the parameter, and unshielded uses stay rejected.
-    pub(super) fn forwarded_writeback_proven(
-        &self,
-        helper: &Helper,
-        name: &str,
-    ) -> bool {
-        self.proven_inner(helper, name, &[])
-    }
-
-    fn proven_inner(
-        &self,
+    pub(crate) fn proven_inner_rt<'emitter>(
+        emitter_ref: &Emitter<'emitter>,
         helper: &Helper,
         name: &str,
         seen: &[String],
@@ -624,9 +212,50 @@ impl<'a> Emitter<'a> {
         }
         let mut seen = seen.to_vec();
         seen.push(key);
+        let current_module = helper.module.clone();
+        let current_class = helper.class.clone();
+        let current_ident = helper.function.sig.ident.clone();
+        let prove = |call: &ExprCall, index: usize, seen: &[String]| -> bool {
+            let Some(target) = Runtime::helper(emitter_ref, call) else {
+                return false;
+            };
+            if target.module == current_module
+                && target.class == current_class
+                && target.function.sig.ident == current_ident
+            {
+                return false;
+            }
+            let ty_args = typed_args(&target.function);
+            let Some((pattern, ty)) = ty_args.get(index) else {
+                return false;
+            };
+            if !plain_mut_scalar(ty) {
+                return false;
+            }
+            if Runtime::local_helper_name(emitter_ref, &target).is_some() {
+                return false;
+            }
+            if emitter_ref.known_native.contains_key(&native_key(&target)) {
+                return false;
+            }
+            if !matches!(forced_native(&target.function), Ok(None)) {
+                return false;
+            }
+            if helper_output_is_closure(&target.function) {
+                return false;
+            }
+            let Pat::Ident(pattern) = pattern else {
+                return false;
+            };
+            Runtime::proven_inner_rt(
+                emitter_ref,
+                &target,
+                &pattern.ident.to_string(),
+                seen,
+            )
+        };
         let mut check = ForwardVisit {
-            emitter: self,
-            helper,
+            prove: &prove,
             name: name.to_owned(),
             shielded: 0,
             ok: true,
@@ -634,522 +263,6 @@ impl<'a> Emitter<'a> {
         };
         syn::visit::Visit::visit_block(&mut check, &helper.function.block);
         check.ok
-    }
-
-    pub(super) fn inline(
-        &mut self,
-        helper: &Helper,
-        bindings: Vec<Binding>,
-        mode: Inline,
-        returns: Returns,
-        check: BodyCheck,
-    ) -> Result<(String, Ty), Error> {
-        if mode == Inline::Tail
-            && self.tail_return_exits
-            && matches!(
-                &helper.function.sig.output,
-                syn::ReturnType::Type(_, ty) if is_result(ty)
-            )
-        {
-            return Err(Error::at(
-                helper.function.span(),
-                "a Result value cannot be bound by a statement match; unwrap it or return it instead",
-            ));
-        }
-        let nested_frame = !self.inline_stack.is_empty();
-        let nested_with_writebacks = self
-            .inline_stack
-            .last()
-            .is_some_and(|key| key.ends_with(WRITE_BACK_MARKER));
-        let iife = check.needs_iife || nested_with_writebacks;
-        let saved_class = self.self_class.clone();
-        let saved_classes = self.classes.clone();
-        let temp = (mode == Inline::Value || (mode == Inline::Tail && iife))
-            .then(|| self.temp());
-        if let Some(name) = &temp {
-            if iife {
-                self.line(&format!("local {name}"));
-                self.line(&format!("{name} = (function()"));
-            } else {
-                self.line(&format!("local {name}"));
-                self.line("do");
-            }
-        } else if iife {
-            self.line("do");
-            self.indent = self.indent.saturating_add(1);
-            self.line("(function()");
-        } else {
-            self.line("do");
-        }
-        self.indent = self.indent.saturating_add(1);
-        self.push_scope();
-        self.local_statics.push(HashMap::new());
-        super::methods::push_param_width_scope();
-        let saved_module =
-            std::mem::replace(&mut self.module, helper.module.clone());
-        let scope = self.module_constants(&helper.module);
-        self.constant_scopes.push(scope);
-        let saved_target = self.tail_target.clone();
-        self.tail_target = if iife { None } else { temp.clone() };
-        let saved_tail_exits = self.tail_return_exits;
-        self.tail_return_exits = false;
-        let saved_value_helper = self.value_helper;
-        let mut assigned = assigned_params(&helper.function.block);
-        assigned.extend(self.assigned_via_calls(&helper.function.block, 0));
-        let mut_names: std::collections::HashSet<String> = bindings
-            .iter()
-            .filter_map(|binding| match binding {
-                Binding::Mut { name, .. } => Some(name.clone()),
-                _ => None,
-            })
-            .collect();
-        self.inline_mut_params
-            .push(mut_names.iter().cloned().collect());
-        let mut_spans: Vec<(String, proc_macro2::Span)> = bindings
-            .iter()
-            .filter_map(|binding| match binding {
-                Binding::Mut { name, span, .. } => Some((name.clone(), *span)),
-                _ => None,
-            })
-            .collect();
-        let dest_names: std::collections::HashSet<String> = bindings
-            .iter()
-            .filter_map(|binding| match binding {
-                Binding::Mut { operands, .. } => Some(operands.clone()),
-                _ => None,
-            })
-            .flatten()
-            .collect();
-        let foreign = helper.module != self.home;
-        let module = helper.module.clone();
-        let attach = |error: Error| {
-            if foreign {
-                error.with_file(&module)
-            } else {
-                error
-            }
-        };
-        if nested_frame {
-            self.line(FRAME_START);
-        }
-        let body_start = self.out.len();
-        let mut write_backs = Vec::new();
-        let mut string_params = Vec::new();
-        let mut renames = Vec::new();
-        let binding_classes = std::mem::take(&mut self.binding_classes);
-        let param_classes: Vec<Option<String>> = if helper.class.is_none()
-            && bindings.len() == typed_args(&helper.function).len()
-        {
-            typed_args(&helper.function)
-                .iter()
-                .map(|(_, ty)| self.declared_class(ty))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        // Keyed by parameter name, not binding index: method calls
-        // prepend a synthetic `self` binding, so binding positions sit
-        // one past `typed_args` positions and a length gate drops every
-        // mark. `typed_args` excludes the receiver, so a method's `raw`
-        // parameter never matched its mark and `get(range)` on it fell
-        // through as unsupported.
-        let param_byte_slices: HashMap<String, bool> =
-            typed_args(&helper.function)
-                .iter()
-                .filter_map(|(pattern, ty)| {
-                    let Pat::Ident(pattern) = pattern else {
-                        return None;
-                    };
-                    Some((
-                        pattern.ident.to_string(),
-                        super::declared_byte_slice_type(ty),
-                    ))
-                })
-                .collect();
-        for (index, binding) in bindings.into_iter().enumerate() {
-            match binding {
-                Binding::Context(name) => {
-                    self.push(&name, Ty::CONTEXT);
-                    self.clear_place_alias(&name);
-                }
-                Binding::Ops(name) => {
-                    self.push(&name, Ty::OPS);
-                    self.clear_place_alias(&name);
-                }
-                Binding::Local {
-                    width,
-                    name,
-                    text,
-                    ty,
-                    container,
-                    ..
-                } => {
-                    let lua = self.bind_name(&name);
-                    self.line(&format!("local {lua} = {text}"));
-                    if container != StaticKind::Value {
-                        self.containers.insert(name.clone(), container);
-                    }
-                    let pending = self.pending_class.take();
-                    let class = if name == "self" {
-                        helper.class.clone()
-                    } else {
-                        None
-                    }
-                    .or_else(|| binding_classes.get(index).cloned().flatten())
-                    .or_else(|| param_classes.get(index).cloned().flatten())
-                    .or(pending);
-                    if let Some(class) = class {
-                        self.classes.insert(name.clone(), class);
-                    }
-                    if let Some(shapes) = self
-                        .tuple_expr_shapes
-                        .get(&text)
-                        .cloned()
-                        .or_else(|| self.last_tuple_shape.take())
-                    {
-                        self.tuple_types.insert(name.clone(), shapes.clone());
-                        self.tuple_expr_shapes.insert(name.clone(), shapes);
-                    }
-                    self.push(&name, ty);
-                    if param_byte_slices.get(&name).copied().unwrap_or(false) {
-                        self.mark_byte_slice_proven(&name, true);
-                    }
-                    self.clear_place_alias(&name);
-                    if let Some(width) = width {
-                        super::methods::add_param_width(&name, width);
-                    }
-                }
-                Binding::Mut {
-                    name,
-                    text,
-                    ty,
-                    target,
-                    scalar,
-                    operands,
-                    span,
-                } => {
-                    let local_name = if target.as_deref() == Some(name.as_str())
-                    {
-                        let fresh = self.temp();
-                        // The fresh temp is this binding's own name, so
-                        // `bind_name` must not rename it away.
-                        self.allocated_temps.remove(&fresh);
-                        renames.push((name.clone(), fresh.clone(), span));
-                        fresh
-                    } else {
-                        name.clone()
-                    };
-                    let lua_name = self.bind_name(&local_name);
-                    if let Some(class) =
-                        binding_classes.get(index).cloned().flatten().or_else(
-                            || param_classes.get(index).cloned().flatten(),
-                        )
-                    {
-                        self.classes.insert(name.clone(), class.clone());
-                        if local_name != name {
-                            self.classes.insert(local_name.clone(), class);
-                        }
-                    }
-                    self.line(&format!("local {lua_name} = {text}"));
-                    if scalar && ty.base == Base::Str {
-                        string_params.push((
-                            lua_name.clone(),
-                            name.clone(),
-                            span,
-                            self.indent,
-                        ));
-                    }
-                    if scalar || assigned.contains(&name) {
-                        let target = target.ok_or_else(|| {
-                            Error::at(
-                                span,
-                                format!(
-                                    "cannot preserve `&mut` aliasing for the `{}` argument of `{}`",
-                                    name, helper.name
-                                ),
-                            )
-                        })?;
-                        if operands.iter().any(|operand| {
-                            operand != &name
-                                && (assigned.contains(operand)
-                                    || mut_names.contains(operand))
-                        }) {
-                            return Err(Error::at(
-                                span,
-                                format!(
-                                    "cannot preserve `&mut` aliasing for the `{}` argument of `{}`",
-                                    name, helper.name
-                                ),
-                            ));
-                        }
-                        let forwarded = call_args_mut(
-                            &helper.function.block,
-                            &name,
-                            &|call, index| {
-                                self.helper(call)
-                                    .and_then(|target| {
-                                        typed_args(&target.function)
-                                            .get(index)
-                                            .map(|(_, ty)| (*ty).clone())
-                                    })
-                                    .is_some_and(|ty| {
-                                        matches!(
-                                            ty,
-                                            Type::Reference(reference)
-                                                if reference.mutability.is_some()
-                                        )
-                                    })
-                            },
-                        );
-                        if forwarded
-                            && !self.forwarded_writeback_proven(helper, &name)
-                        {
-                            return Err(Error::at(
-                                span,
-                                format!(
-                                    "cannot preserve `&mut` aliasing for the `{}` argument of `{}`: nested calls may mutate it",
-                                    name, helper.name
-                                ),
-                            ));
-                        }
-                        write_backs.push((target, lua_name.clone()));
-                    }
-                    if let Some(shapes) = self
-                        .tuple_expr_shapes
-                        .get(&text)
-                        .cloned()
-                        .or_else(|| self.last_tuple_shape.take())
-                    {
-                        self.tuple_types
-                            .insert(lua_name.clone(), shapes.clone());
-                        self.tuple_expr_shapes.insert(lua_name.clone(), shapes);
-                    }
-                    if let Some(types) = self.tuple_types.get(&text).cloned() {
-                        self.tuple_types.insert(lua_name.clone(), types);
-                    }
-                    let origin = self
-                        .tuple_expr_text
-                        .get(&text)
-                        .cloned()
-                        .unwrap_or_else(|| text.clone());
-                    if let Some(shapes) =
-                        self.tuple_expr_shapes.get(&origin).cloned()
-                    {
-                        self.tuple_expr_shapes.insert(lua_name.clone(), shapes);
-                    }
-                    self.tuple_expr_text.insert(lua_name.clone(), origin);
-                    self.push(&local_name, ty);
-                    self.clear_place_alias(&local_name);
-                    if local_name != name {
-                        self.clear_place_alias(&name);
-                    }
-                }
-            }
-        }
-        for (name, _) in &mut_spans {
-            if let Some(reborrow) = mut_reborrow(&helper.function.block, name) {
-                return Err(attach(Error::at(
-                    reborrow,
-                    format!(
-                        "cannot preserve `&mut` aliasing for the `{name}` argument of `{}`: mutable reborrows cannot be inlined",
-                        helper.name
-                    ),
-                )));
-            }
-        }
-        for (_, original, span, _) in &string_params {
-            if let Some(method) =
-                unsupported_string_mutator(&helper.function.block, original)
-            {
-                return Err(attach(Error::at(
-                    *span,
-                    format!(
-                        "cannot preserve `&mut` aliasing for the `{original}` argument of `{}`: String::{method} has no faithful rewrite",
-                        helper.name
-                    ),
-                )));
-            }
-        }
-        let mut shadow_names = std::collections::HashSet::new();
-        shadow_names.extend(mut_names.iter().cloned());
-        shadow_names.extend(dest_names.iter().cloned());
-        for name in &shadow_names {
-            if let Some(shadow) = shadowed_local(&helper.function.block, name) {
-                return Err(attach(Error::at(
-                    shadow,
-                    format!(
-                        "cannot preserve `&mut` aliasing for the `{name}` argument of `{}`: the name is shadowed",
-                        helper.name
-                    ),
-                )));
-            }
-        }
-        let mut block = helper.function.block.clone();
-        for (from, to, span) in &renames {
-            if implicit_macro_capture(&helper.function.block, from).is_some() {
-                return Err(Error::at(
-                    *span,
-                    format!(
-                        "cannot preserve `&mut` aliasing for the `{from}` argument of `{}`: implicit format captures cannot be renamed",
-                        helper.name
-                    ),
-                ));
-            }
-            rename_paths(&mut block, from, to);
-        }
-        if let Some(frame) = self.inline_mut_params.last_mut() {
-            for (_, to, _) in &renames {
-                frame.insert(to.clone());
-            }
-        }
-        self.value_helper = mode == Inline::Value;
-        let key = format!("{}::{}", helper.module, helper.name);
-        let stack_key = if write_backs.is_empty() {
-            key
-        } else {
-            format!("{key}{WRITE_BACK_MARKER}")
-        };
-        self.inline_stack.push(stack_key);
-        self.inline_budget = self.inline_budget.saturating_sub(1);
-        let result = match mode {
-            Inline::Value => self.block_inner(&block, true).map(|()| {
-                (
-                    temp.clone().unwrap_or_default(),
-                    match returns {
-                        Returns::Value(ty) => ty,
-                        _ => Ty::VALUE,
-                    },
-                )
-            }),
-            Inline::Tail => self
-                .block_inner(&block, true)
-                .map(|()| (String::new(), Ty::VOID)),
-            Inline::Statement => self
-                .block_inner(&block, false)
-                .map(|()| (String::new(), Ty::VOID)),
-            Inline::Ops => {
-                self.ops_body(&block).map(|()| (String::new(), Ty::VOID))
-            }
-        };
-        if !write_backs.is_empty() {
-            let body = self.out.split_off(body_start);
-            let (body, ends_in_return) =
-                copy_back_returns(&body, &write_backs, &string_params);
-            self.out.push_str(&body);
-            if !ends_in_return {
-                for (target, name) in &write_backs {
-                    self.line(&format!("{target} = {name}"));
-                }
-            }
-        }
-        if nested_frame {
-            self.line(FRAME_END);
-        }
-        self.inline_stack.pop();
-        self.inline_mut_params.pop();
-        super::methods::pop_param_width_scope();
-        self.value_helper = saved_value_helper;
-        self.self_class = saved_class;
-        self.tail_target = saved_target;
-        self.tail_return_exits = saved_tail_exits;
-        self.constant_scopes.pop();
-        self.module = saved_module;
-        self.pop_scope();
-        self.local_statics.pop();
-        self.indent = self.indent.saturating_sub(1);
-        if iife {
-            self.line("end)()");
-            if temp.is_none() {
-                self.indent = self.indent.saturating_sub(1);
-                self.line("end");
-            }
-        } else {
-            self.line("end");
-        }
-        if mode == Inline::Tail
-            && iife
-            && let Some(value) = &temp
-        {
-            if let Some(target) = self.tail_target.clone() {
-                self.line(&format!("{target} = {value}"));
-            } else {
-                self.line(&format!("return {value}"));
-            }
-        }
-        if self.inline_stack.is_empty() {
-            let kept: String = self
-                .out
-                .lines()
-                .filter(|line| {
-                    line.trim() != FRAME_START && line.trim() != FRAME_END
-                })
-                .map(|line| format!("{line}\n"))
-                .collect();
-            self.out = kept;
-        }
-        self.classes = saved_classes;
-        let foreign = helper.module != self.home;
-        result.map_err(|error| {
-            if foreign {
-                error.with_file(&helper.module)
-            } else {
-                error
-            }
-        })
-    }
-
-    pub(super) fn inline_block(
-        &mut self,
-        block: &syn::Block,
-        tail: bool,
-    ) -> Result<(), Error> {
-        self.push_literal_json_scope();
-        if tail {
-            let result = self.block_inner(block, true);
-            self.pop_literal_json_scope();
-            return result;
-        }
-        self.line("do");
-        self.indent = self.indent.saturating_add(1);
-        let result = self.block_inner(block, false);
-        self.pop_literal_json_scope();
-        result?;
-        self.indent = self.indent.saturating_sub(1);
-        self.line("end");
-        Ok(())
-    }
-
-    pub(super) fn inline_arm(
-        &mut self,
-        body: &Expr,
-        tail: bool,
-    ) -> Result<(), Error> {
-        self.push_literal_json_scope();
-        if tail {
-            let result = self.arm_body(body, true);
-            self.pop_literal_json_scope();
-            return result;
-        }
-        self.line("do");
-        self.indent = self.indent.saturating_add(1);
-        let result = self.arm_body(body, false);
-        self.pop_literal_json_scope();
-        result?;
-        self.indent = self.indent.saturating_sub(1);
-        self.line("end");
-        Ok(())
-    }
-
-    pub(super) fn arm_body(
-        &mut self,
-        body: &Expr,
-        tail: bool,
-    ) -> Result<(), Error> {
-        match body {
-            Expr::Block(block) => self.block_inner(&block.block, tail),
-            other if tail => self.tail_expr(other),
-            other => self.expr_stmt(other),
-        }
     }
 }
 
@@ -1159,14 +272,6 @@ pub(crate) enum Inline {
     Statement,
     Value,
     Ops,
-}
-
-#[derive(Clone)]
-pub(crate) struct Helper {
-    pub(crate) module: String,
-    pub(crate) function: ItemFn,
-    pub(crate) name: String,
-    pub(crate) class: Option<String>,
 }
 
 #[derive(Clone)]
@@ -1804,54 +909,12 @@ fn attempted_forward(expr: &Expr, name: &str) -> bool {
 /// parameter lands on a helper that inlines with its own writeback.
 /// Unshielded uses of the parameter (escapes, plain reassignment, stores
 /// into containers) fail the check.
-struct ForwardVisit<'a> {
-    emitter: &'a Emitter<'a>,
-    helper: &'a Helper,
+pub(crate) struct ForwardVisit<'a> {
+    prove: ForwardProof<'a>,
     name: String,
     shielded: usize,
     ok: bool,
     seen: Vec<String>,
-}
-
-impl ForwardVisit<'_> {
-    fn target_proven(&self, call: &ExprCall, index: usize) -> bool {
-        let Some(target) = self.emitter.helper(call) else {
-            return false;
-        };
-        if target.module == self.helper.module
-            && target.class == self.helper.class
-            && target.function.sig.ident == self.helper.function.sig.ident
-        {
-            return false;
-        }
-        let ty_args = typed_args(&target.function);
-        let Some((pattern, ty)) = ty_args.get(index) else {
-            return false;
-        };
-        if !plain_mut_scalar(ty) {
-            return false;
-        }
-        if self.emitter.local_helper_name(&target).is_some() {
-            return false;
-        }
-        if self.emitter.known_native.contains_key(&native_key(&target)) {
-            return false;
-        }
-        if !matches!(forced_native(&target.function), Ok(None)) {
-            return false;
-        }
-        if helper_output_is_closure(&target.function) {
-            return false;
-        }
-        let Pat::Ident(pattern) = pattern else {
-            return false;
-        };
-        self.emitter.proven_inner(
-            &target,
-            &pattern.ident.to_string(),
-            &self.seen,
-        )
-    }
 }
 
 impl syn::visit::Visit<'_> for ForwardVisit<'_> {
@@ -1873,7 +936,7 @@ impl syn::visit::Visit<'_> for ForwardVisit<'_> {
                     let forward = forward_arg(argument, &self.name);
                     let attempted = attempted_forward(argument, &self.name);
                     if forward {
-                        if !self.target_proven(call, index) {
+                        if !(self.prove)(call, index, &self.seen) {
                             self.ok = false;
                         }
                     } else if attempted {
@@ -2499,3 +1562,5 @@ fn check_body(function: &ItemFn, mode: Inline) -> Result<BodyCheck, Error> {
     }
     Ok(BodyCheck { needs_iife })
 }
+
+mod part;

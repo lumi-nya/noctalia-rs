@@ -786,7 +786,12 @@ fn entry_script(
 
     out
 }
-
+impl Plugin {
+    #[inline]
+    pub fn emit(&self, dir: &Path, helper: &str) -> io::Result<()> {
+        emit(self, dir, helper)
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

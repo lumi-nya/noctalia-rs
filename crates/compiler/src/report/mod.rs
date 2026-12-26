@@ -4,6 +4,8 @@
 //! compare how much of a handler runs in Luau and how much still crosses into
 //! the helper process, without running the plugin.
 
+pub mod error;
+
 use std::collections::BTreeMap;
 
 /// One entry's compiled and native boundary counts.
