@@ -123,16 +123,16 @@
       "updatedAt": "2026-11-23T21:12:02.373Z"
     },
     "snapshot_reads_luau": {
-      "sha": "a6b3220d410316cc04ed9a857899730a00c4be8f",
+      "sha": "a8b234255e3e954a734c066a6e87ca5a663c2c92",
       "method": 1,
-      "medianMs": 0.0021485000000000002,
-      "worstMedianMs": 0.002223,
-      "p95Ms": 0.002314,
-      "worstP95Ms": 0.002654,
-      "p99Ms": 0.002534,
-      "worstP99Ms": 0.016994999999999996,
+      "medianMs": 0.002835,
+      "worstMedianMs": 0.002915,
+      "p95Ms": 0.002946,
+      "worstP95Ms": 0.003055,
+      "p99Ms": 0.003156,
+      "worstP99Ms": 0.018675,
       "budgetMs": 2,
-      "updatedAt": "2026-12-11T13:48:18.384Z"
+      "updatedAt": "2026-12-26T00:17:58.349Z"
     },
     "codegen_generate": {
       "sha": "8f80efd4b6ab33d70c870b451774a56342cd7deb",
@@ -255,16 +255,16 @@
       "updatedAt": "2026-12-10T10:07:12.696Z"
     },
     "service_update_rust": {
-      "sha": "74a3169baee1455af1e38299b591394642bf6715",
+      "sha": "a8b234255e3e954a734c066a6e87ca5a663c2c92",
       "method": 1,
-      "medianMs": 0.00020800000000000001,
-      "worstMedianMs": 0.00020800000000000001,
-      "p95Ms": 0.000232,
-      "worstP95Ms": 0.000237,
-      "p99Ms": 0.000337,
-      "worstP99Ms": 0.000378,
+      "medianMs": 0.000311,
+      "worstMedianMs": 0.00032099999999999994,
+      "p95Ms": 0.00032099999999999994,
+      "worstP95Ms": 0.000341,
+      "p99Ms": 0.00039999999999999996,
+      "worstP99Ms": 0.000431,
       "budgetMs": 2,
-      "updatedAt": "2026-12-10T11:34:37.139Z"
+      "updatedAt": "2026-12-26T00:17:58.349Z"
     },
     "plugin_case_convert_luau": {
       "sha": "610fa8fadecf0144af04350350d7d448211a432f",
@@ -279,16 +279,16 @@
       "updatedAt": "2026-12-11T12:15:46.528Z"
     },
     "plugin_case_convert_rust": {
-      "sha": "62aa1f912ca67fc3af23595c9aea19d73903449b",
+      "sha": "a8b234255e3e954a734c066a6e87ca5a663c2c92",
       "method": 1,
-      "medianMs": 0.017761,
-      "worstMedianMs": 0.017886,
-      "p95Ms": 0.019458,
-      "worstP95Ms": 0.020228000000000003,
-      "p99Ms": 0.026319,
-      "worstP99Ms": 0.031292,
+      "medianMs": 0.0189185,
+      "worstMedianMs": 0.019855,
+      "p95Ms": 0.019749,
+      "worstP95Ms": 0.022223,
+      "p99Ms": 0.025837999999999996,
+      "worstP99Ms": 0.028422999999999997,
       "budgetMs": 0.5,
-      "updatedAt": "2026-12-10T14:15:54.320Z"
+      "updatedAt": "2026-12-26T00:17:58.349Z"
     },
     "plugin_color_picker_luau": {
       "sha": "65529342252d6fb0a9a5d730cfa613bdb84b396f",
@@ -399,16 +399,16 @@
       "updatedAt": "2026-12-10T15:00:08.171Z"
     },
     "plugin_file_search_rust": {
-      "sha": "1c683e91cf711a87786f1d2a6c47122c650fc063",
+      "sha": "a8b234255e3e954a734c066a6e87ca5a663c2c92",
       "method": 1,
-      "medianMs": 0.009274,
-      "worstMedianMs": 0.0093995,
-      "p95Ms": 0.009956,
-      "worstP95Ms": 0.010145,
-      "p99Ms": 0.01267,
-      "worstP99Ms": 0.022262,
+      "medianMs": 0.00721,
+      "worstMedianMs": 0.0073254999999999995,
+      "p95Ms": 0.007888,
+      "worstP95Ms": 0.008542999999999999,
+      "p99Ms": 0.011987,
+      "worstP99Ms": 0.016683,
       "budgetMs": 0.1,
-      "updatedAt": "2026-12-12T04:19:57.341Z"
+      "updatedAt": "2026-12-26T00:17:58.349Z"
     },
     "generated_hello_bar_handwritten": {
       "sha": "65529342252d6fb0a9a5d730cfa613bdb84b396f",
@@ -519,16 +519,16 @@
       "updatedAt": "2026-12-12T03:18:17.234Z"
     },
     "native_cache_hit": {
-      "sha": "fb15fc15dd62488910a24ee752e1e95efa51e6cf",
+      "sha": "a8b234255e3e954a734c066a6e87ca5a663c2c92",
       "method": 1,
-      "medianMs": 0.049993499999999996,
-      "worstMedianMs": 0.0531785,
-      "p95Ms": 0.064906,
-      "worstP95Ms": 0.06820999999999999,
-      "p99Ms": 0.081209,
-      "worstP99Ms": 0.097934,
+      "medianMs": 0.039581000000000005,
+      "worstMedianMs": 0.03986700000000001,
+      "p95Ms": 0.043881,
+      "worstP95Ms": 0.051028,
+      "p99Ms": 0.056949,
+      "worstP99Ms": 0.073097,
       "budgetMs": 20,
-      "updatedAt": "2026-12-16T13:43:57.662Z"
+      "updatedAt": "2026-12-26T00:17:58.349Z"
     },
     "native_cache_miss": {
       "sha": "abe692b09ca75cb0a9e0e3e7b37cd221eed448b6",
