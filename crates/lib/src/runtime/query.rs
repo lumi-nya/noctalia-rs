@@ -26,8 +26,35 @@ fn file_sig(path: &Path) -> Option<(u64, Option<SystemTime>)> {
 /// Waits for a valid response file, consuming it once parsed.
 #[must_use]
 pub fn read_response(path: &Path, timeout: Duration) -> Option<Value> {
-    let now = Instant::now();
-    let deadline = now.checked_add(timeout).unwrap_or(now);
+    let start = Instant::now();
+    read_response_with(
+        path,
+        timeout,
+        || start.elapsed(),
+        |polls| {
+            if polls < 8 {
+                thread::yield_now();
+            } else {
+                thread::sleep(Duration::from_micros(50));
+            }
+        },
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the injected elapsed clock and wait hook keep the loop testable"
+)]
+fn read_response_with<F, G>(
+    path: &Path,
+    timeout: Duration,
+    mut elapsed: F,
+    mut wait: G,
+) -> Option<Value>
+where
+    F: FnMut() -> Duration,
+    G: FnMut(usize),
+{
     let mut polls = 0usize;
     let mut failed_sig: Option<(u64, Option<SystemTime>)> = None;
     loop {
@@ -45,15 +72,11 @@ pub fn read_response(path: &Path, timeout: Duration) -> Option<Value> {
             let _ = fs::remove_file(path);
             return Some(value);
         }
-        if Instant::now() >= deadline {
+        if elapsed() >= timeout {
             let _ = fs::remove_file(path);
             return None;
         }
-        if polls < 8 {
-            thread::yield_now();
-        } else {
-            thread::sleep(Duration::from_micros(50));
-        }
+        wait(polls);
         polls = polls.saturating_add(1);
     }
 }
@@ -62,47 +85,52 @@ pub fn read_response(path: &Path, timeout: Duration) -> Option<Value> {
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::env;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
     fn read_response_waits_for_valid_json_then_deletes_file() {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let dir = env::temp_dir().join(format!("noctalia-query-{stamp}"));
-        let path = query_path(&dir, "reply");
-        assert!(fs::create_dir_all(path.parent().unwrap_or(&dir)).is_ok());
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = query_path(dir.path(), "reply");
+        assert!(
+            fs::create_dir_all(path.parent().unwrap_or_else(|| dir.path()))
+                .is_ok()
+        );
         assert!(fs::write(&path, "not json").is_ok());
 
         let writer_path = path.clone();
-        let writer = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(30));
-            assert!(writer_path.exists(), "malformed response was removed");
-            let _ = fs::write(&writer_path, r#"{"value": 7}"#);
-        });
-
-        let value = read_response(&path, Duration::from_millis(500));
-        assert!(writer.join().is_ok());
+        let value = read_response_with(
+            &path,
+            Duration::from_millis(500),
+            || Duration::ZERO,
+            |_| {
+                assert!(writer_path.exists(), "malformed response was removed");
+                let _ = fs::write(&writer_path, r#"{"value": 7}"#);
+            },
+        );
         assert_eq!(value, Some(json!({"value": 7})));
         assert!(!path.exists());
-        let _ = fs::remove_dir_all(&dir);
     }
+
     #[test]
     fn read_response_removes_malformed_file_on_timeout() {
-        let stamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let dir =
-            env::temp_dir().join(format!("noctalia-query-timeout-{stamp}"));
-        let path = query_path(&dir, "reply");
-        assert!(fs::create_dir_all(path.parent().unwrap_or(&dir)).is_ok());
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = query_path(dir.path(), "reply");
+        assert!(
+            fs::create_dir_all(path.parent().unwrap_or_else(|| dir.path()))
+                .is_ok()
+        );
         assert!(fs::write(&path, "not json").is_ok());
+        let mut elapsed = Duration::ZERO;
+        let value = read_response_with(
+            &path,
+            Duration::from_millis(10),
+            || {
+                elapsed = elapsed.saturating_add(Duration::from_millis(1));
+                elapsed
+            },
+            |_| {},
+        );
 
-        assert_eq!(read_response(&path, Duration::from_millis(10)), None);
+        assert_eq!(value, None);
         assert!(!path.exists());
-        let _ = fs::remove_dir_all(&dir);
     }
 }

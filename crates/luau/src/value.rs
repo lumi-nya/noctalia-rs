@@ -2,7 +2,7 @@ use mlua::{Lua, Result as LuaResult, Table, Value as LuaValue};
 use noctalia_rs::ui::{UiNode, node};
 use serde_json::{Map, Value as JsonValue, json};
 
-use crate::host::Collector;
+use crate::host::Host;
 
 const MAX_DEPTH: usize = 64;
 
@@ -15,20 +15,12 @@ pub enum FunctionRole {
 pub struct Convert<'a> {
     lua: &'a Lua,
     role: FunctionRole,
-    collector: &'a Collector,
+    host: &'a Host,
 }
 
 impl<'a> Convert<'a> {
-    pub fn new(
-        lua: &'a Lua,
-        role: FunctionRole,
-        collector: &'a Collector,
-    ) -> Self {
-        Self {
-            lua,
-            role,
-            collector,
-        }
+    pub fn new(lua: &'a Lua, role: FunctionRole, host: &'a Host) -> Self {
+        Self { lua, role, host }
     }
 
     pub fn to_json(&self, value: LuaValue) -> LuaResult<JsonValue> {
@@ -114,7 +106,7 @@ impl<'a> Convert<'a> {
     }
 
     fn marker(&self, function: &mlua::Function) -> LuaResult<JsonValue> {
-        let id = self.collector.register(function);
+        let id = self.host.register_callback(function);
         match self.role {
             FunctionRole::Call => Ok(json!({ "__call": id })),
             FunctionRole::HostCallback => Ok(json!({ "__host_callback": id })),

@@ -207,16 +207,16 @@ fn syn_error(file: &Path, error: &syn::Error, label: &str) -> BoxError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     fn fixture(
         label: &str,
         manifest: &str,
         source: &str,
     ) -> Result<(toml::Table, std::path::PathBuf), BoxError> {
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-        let dir = std::env::temp_dir()
-            .join(format!("noctalia-config-{label}-{nanos}"));
+        let dir = tempfile::Builder::new()
+            .prefix(&format!("noctalia-config-{label}-"))
+            .tempdir()?
+            .keep();
         std::fs::create_dir_all(dir.join("src"))?;
         std::fs::write(dir.join("src/main.rs"), source)?;
         let table = toml::from_str(manifest)?;

@@ -1,10 +1,8 @@
-use std::env;
 use std::error::Error;
 use std::fs;
 use std::path::PathBuf;
 use std::result::Result as StdResult;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use noctalia_rs::compat::Parts;
 use noctalia_rs::{ByteBuf, Context, Op, Value};
@@ -12,21 +10,18 @@ use serde_json::json;
 
 type TestResult = StdResult<(), Box<dyn Error>>;
 
-struct Dir(PathBuf);
+struct Dir(tempfile::TempDir);
 
 impl Dir {
     fn new(label: &str) -> StdResult<Self, Box<dyn Error>> {
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-        let path =
-            env::temp_dir().join(format!("noctalia-host-{label}-{nanos}"));
-        fs::create_dir_all(&path)?;
-        Ok(Self(path))
+        let dir = tempfile::Builder::new()
+            .prefix(&format!("noctalia-host-{label}-"))
+            .tempdir()?;
+        Ok(Self(dir))
     }
-}
 
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+    fn path(&self) -> PathBuf {
+        self.0.path().to_path_buf()
     }
 }
 
@@ -42,7 +37,7 @@ fn context(dir: &Dir, responder: fn(&[String]) -> Value) -> Context {
             "pluginDataDir": Value::Null,
             "setting": { "shell.cached": "snapshot" }
         }),
-        data_dir: dir.0.clone(),
+        data_dir: dir.path(),
     };
     let mut ctx = Context::new(parts, json!({}));
     ctx.set_op_sink(Arc::new(move |op| {

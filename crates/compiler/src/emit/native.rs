@@ -1,90 +1,18 @@
 use super::*;
-
-impl<'a> Emitter<'a> {
-    /// Records `helper` as a native function and validates that its signature
-    /// can cross the JSON boundary.
-    pub(crate) fn register_native(
-        &mut self,
-        helper: &Helper,
-        cache_ms: u64,
-        forced: bool,
-        reason: &str,
-        _span: proc_macro2::Span,
-    ) -> Result<NativeFn, Error> {
-        if is_luau_attr(&helper.function) {
-            let mut error = Error::fatal(
-                helper.function.sig.ident.span(),
-                format!(
-                    "`{}` is marked `#[luau]` but cannot be compiled to Luau: {reason}",
-                    helper.function.sig.ident
-                ),
-            );
-            if helper.module != self.home {
-                error = error.with_file(&helper.module);
-            }
-            return Err(error);
-        }
-        let params = match native_signature(&helper.function) {
-            Ok(params) => params,
-            Err(mut error) => {
-                error.fatal = forced;
-                if helper.module != self.home {
-                    error = error.with_file(&helper.module);
-                }
-                return Err(error);
-            }
-        };
-        let exported = matches!(
-            helper.function.vis,
-            syn::Visibility::Public(_) | syn::Visibility::Restricted(_)
-        );
-        if !exported && helper.module != self.program.root() {
-            let mut error = Error::at(
-                helper.function.sig.ident.span(),
-                format!(
-                    "native function `{}` must be `pub(crate)` so the generated dispatch can call it",
-                    helper.function.sig.ident
-                ),
-            );
-            error.fatal = forced;
-            if helper.module != self.home {
-                error = error.with_file(&helper.module);
-            }
-            return Err(error);
-        }
-        if !forced && let Err(mut error) = self.json_ready(helper) {
-            if helper.module != self.home {
-                error = error.with_file(&helper.module);
-            }
-            return Err(error);
-        }
-        let item = NativeFn {
-            name: native_key(helper),
-            module: helper.module.clone(),
-            function: helper.function.sig.ident.to_string(),
-            class: helper.class.clone(),
-            result: matches!(
-                &helper.function.sig.output,
-                syn::ReturnType::Type(_, ty) if is_result(ty)
-            ),
-            params,
-            cache_ms,
-            reason: reason.to_owned(),
-        };
-        self.native_found.insert(item.name.clone(), item.clone());
-        Ok(item)
-    }
-
+impl Runtime {
     /// Auto-splitting only crosses types the build can prove are JSON-ready.
     /// `#[native]` skips this and leaves the trait check to `rustc`.
-    fn json_ready(&self, helper: &Helper) -> Result<(), Error> {
+    pub(crate) fn json_ready_rt<'emitter>(
+        emitter_ref: &Emitter<'emitter>,
+        helper: &Helper,
+    ) -> Result<(), Error> {
         for (pattern, ty) in typed_args(&helper.function) {
             if is_context(ty) {
                 continue;
             }
             let ready = match ty {
                 Type::Reference(reference) => json_ready_type(
-                    self.program,
+                    emitter_ref.program,
                     &helper.module,
                     &reference.elem,
                     Direction::Deserialize,
@@ -98,13 +26,13 @@ impl<'a> Emitter<'a> {
                 {
                     match generic_arg(ty) {
                         Some(Type::Reference(reference)) => json_ready_type(
-                            self.program,
+                            emitter_ref.program,
                             &helper.module,
                             &reference.elem,
                             Direction::Deserialize,
                         ),
                         _ => json_ready_type(
-                            self.program,
+                            emitter_ref.program,
                             &helper.module,
                             ty,
                             Direction::Deserialize,
@@ -112,7 +40,7 @@ impl<'a> Emitter<'a> {
                     }
                 }
                 _ => json_ready_type(
-                    self.program,
+                    emitter_ref.program,
                     &helper.module,
                     ty,
                     Direction::Deserialize,
@@ -136,7 +64,7 @@ impl<'a> Emitter<'a> {
                 ty
             };
             if !json_ready_type(
-                self.program,
+                emitter_ref.program,
                 &helper.module,
                 success,
                 Direction::Serialize,
@@ -152,100 +80,6 @@ impl<'a> Emitter<'a> {
             }
         }
         Ok(())
-    }
-
-    pub(super) fn native_call(
-        &mut self,
-        item: &NativeFn,
-        value_ty: Ty,
-        mode: Inline,
-        span: proc_macro2::Span,
-        bindings: &[Binding],
-    ) -> Result<Inlined, Error> {
-        if self.deferred > 0 {
-            return Err(Error::at(
-                span,
-                format!(
-                    "native function `{}` cannot run inside a closure or callback; call it from the handler body or a helper",
-                    item.name
-                ),
-            ));
-        }
-        if mode == Inline::Ops {
-            return Err(Error::at(
-                span,
-                format!(
-                    "native function `{}` does not build a `Vec<Op>`",
-                    item.name
-                ),
-            ));
-        }
-        let mut values = Vec::new();
-        for binding in bindings {
-            match binding {
-                Binding::Context(_) => self.uses_native_context = true,
-                Binding::Local { text, .. } | Binding::Mut { text, .. } => {
-                    values.push(text.clone())
-                }
-                Binding::Ops(_) => {
-                    return Err(Error::at(
-                        span,
-                        format!(
-                            "native function `{}` cannot take a `Vec<Op>` parameter",
-                            item.name
-                        ),
-                    ));
-                }
-            }
-        }
-        let call =
-            format!("{}({})", native_local(&item.name), values.join(", "));
-        self.uses_native = true;
-        self.native_calls = self.native_calls.saturating_add(1);
-        let ty = if item.result {
-            Ty::result(value_ty.base)
-        } else {
-            Ty {
-                result: false,
-                ..value_ty
-            }
-        };
-        match mode {
-            Inline::Value => Ok(Some((call, ty))),
-            Inline::Statement => {
-                self.line(&call);
-                Ok(Some((String::new(), Ty::VOID)))
-            }
-            Inline::Tail => {
-                if item.result && self.tail_return_exits {
-                    return Err(Error::at(
-                        span,
-                        "a Result value cannot be bound by a statement match; unwrap it or return it instead",
-                    ));
-                }
-                if item.result {
-                    // The stub returns `value, error`, so a tail call must not
-                    // drop the error on the way to the parent's value.
-                    let value = self.temp();
-                    let error = self.temp();
-                    self.line(&format!("local {value}, {error} = {call}"));
-                    self.line(&format!(
-                        "if {error} ~= nil then error(tostring({error})) end"
-                    ));
-                    if let Some(target) = self.tail_target.clone() {
-                        self.line(&format!("{target} = {value}"));
-                    } else {
-                        self.line(&format!("return {value}"));
-                    }
-                } else if let Some(target) = self.tail_target.clone() {
-                    self.line(&format!("{target} = {call}"));
-                } else {
-                    self.line(&format!("return {call}"));
-                }
-                Ok(Some((String::new(), Ty::VOID)))
-            }
-            Inline::Ops => unreachable!("ops mode is rejected above"),
-        }
     }
 }
 
@@ -679,36 +513,6 @@ fn lua_list(values: &[&str]) -> String {
     format!("{{ {} }}", items.join(", "))
 }
 
-/// Parses `#[native]` and `#[native(cache_ms = 30_000)]`.
-pub(crate) fn forced_native(function: &ItemFn) -> Result<Option<u64>, Error> {
-    for attr in &function.attrs {
-        if !attr.path().is_ident("native") {
-            continue;
-        }
-        return match &attr.meta {
-            syn::Meta::Path(_) => Ok(Some(0)),
-            syn::Meta::List(list) => {
-                let mut cache_ms = 0u64;
-                list.parse_nested_meta(|meta| {
-                    if meta.path.is_ident("cache_ms") {
-                        let value: syn::LitInt = meta.value()?.parse()?;
-                        cache_ms = value.base10_parse::<u64>()?;
-                        return Ok(());
-                    }
-                    Err(meta.error("unknown `#[native]` option"))
-                })
-                .map_err(|error| Error::at(error.span(), error.to_string()))?;
-                Ok(Some(cache_ms))
-            }
-            syn::Meta::NameValue(_) => Err(Error::at(
-                attr.span(),
-                "`#[native]` takes `cache_ms` in parentheses",
-            )),
-        };
-    }
-    Ok(None)
-}
-
 fn is_luau_attr(function: &ItemFn) -> bool {
     function
         .attrs
@@ -976,4 +780,187 @@ fn reference_local(inner: &Type) -> (Option<String>, NativePass) {
         _ => NativePass::Ref,
     };
     (owned, pass)
+}
+
+impl Runtime {
+    /// Records `helper` as a native function and validates that its signature
+    /// can cross the JSON boundary.
+    pub(crate) fn register_native_rt<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        helper: &Helper,
+        cache_ms: u64,
+        forced: bool,
+        reason: &str,
+        _span: proc_macro2::Span,
+    ) -> Result<NativeFn, Error> {
+        if is_luau_attr(&helper.function) {
+            let mut error = Error::fatal(
+                helper.function.sig.ident.span(),
+                format!(
+                    "`{}` is marked `#[luau]` but cannot be compiled to Luau: {reason}",
+                    helper.function.sig.ident
+                ),
+            );
+            if helper.module != emitter_ref.home {
+                error = error.with_file(&helper.module);
+            }
+            return Err(error);
+        }
+        let params = match native_signature(&helper.function) {
+            Ok(params) => params,
+            Err(mut error) => {
+                error.fatal = forced;
+                if helper.module != emitter_ref.home {
+                    error = error.with_file(&helper.module);
+                }
+                return Err(error);
+            }
+        };
+        let exported = matches!(
+            helper.function.vis,
+            syn::Visibility::Public(_) | syn::Visibility::Restricted(_)
+        );
+        if !exported && helper.module != emitter_ref.program.root() {
+            let mut error = Error::at(
+                helper.function.sig.ident.span(),
+                format!(
+                    "native function `{}` must be `pub(crate)` so the generated dispatch can call it",
+                    helper.function.sig.ident
+                ),
+            );
+            error.fatal = forced;
+            if helper.module != emitter_ref.home {
+                error = error.with_file(&helper.module);
+            }
+            return Err(error);
+        }
+        if !forced
+            && let Err(mut error) = Runtime::json_ready_rt(emitter_ref, helper)
+        {
+            if helper.module != emitter_ref.home {
+                error = error.with_file(&helper.module);
+            }
+            return Err(error);
+        }
+        let item = NativeFn {
+            name: native_key(helper),
+            module: helper.module.clone(),
+            function: helper.function.sig.ident.to_string(),
+            class: helper.class.clone(),
+            result: matches!(
+                &helper.function.sig.output,
+                syn::ReturnType::Type(_, ty) if is_result(ty)
+            ),
+            params,
+            cache_ms,
+            reason: reason.to_owned(),
+        };
+        emitter_ref
+            .native_found
+            .insert(item.name.clone(), item.clone());
+        Ok(item)
+    }
+
+    pub(crate) fn native_call_rt<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        item: &NativeFn,
+        value_ty: Ty,
+        mode: Inline,
+        span: proc_macro2::Span,
+        bindings: &[Binding],
+    ) -> Result<Inlined, Error> {
+        if emitter_ref.deferred > 0 {
+            return Err(Error::at(
+                span,
+                format!(
+                    "native function `{}` cannot run inside a closure or callback; call it from the handler body or a helper",
+                    item.name
+                ),
+            ));
+        }
+        if mode == Inline::Ops {
+            return Err(Error::at(
+                span,
+                format!(
+                    "native function `{}` does not build a `Vec<Op>`",
+                    item.name
+                ),
+            ));
+        }
+        let mut values = Vec::new();
+        for binding in bindings {
+            match binding {
+                Binding::Context(_) => emitter_ref.uses_native_context = true,
+                Binding::Local { text, .. } | Binding::Mut { text, .. } => {
+                    values.push(text.clone())
+                }
+                Binding::Ops(_) => {
+                    return Err(Error::at(
+                        span,
+                        format!(
+                            "native function `{}` cannot take a `Vec<Op>` parameter",
+                            item.name
+                        ),
+                    ));
+                }
+            }
+        }
+        let call =
+            format!("{}({})", native_local(&item.name), values.join(", "));
+        emitter_ref.uses_native = true;
+        emitter_ref.native_calls = emitter_ref.native_calls.saturating_add(1);
+        let ty = if item.result {
+            Ty::result(value_ty.base)
+        } else {
+            Ty {
+                result: false,
+                ..value_ty
+            }
+        };
+        match mode {
+            Inline::Value => Ok(Some((call, ty))),
+            Inline::Statement => {
+                Runtime::line(emitter_ref, &call);
+                Ok(Some((String::new(), Ty::VOID)))
+            }
+            Inline::Tail => {
+                if item.result && emitter_ref.tail_return_exits {
+                    return Err(Error::at(
+                        span,
+                        "a Result value cannot be bound by a statement match; unwrap it or return it instead",
+                    ));
+                }
+                if item.result {
+                    // The stub returns `value, error`, so a tail call must not
+                    // drop the error on the way to the parent's value.
+                    let value = Runtime::temp(emitter_ref);
+                    let error = Runtime::temp(emitter_ref);
+                    Runtime::line(
+                        emitter_ref,
+                        &format!("local {value}, {error} = {call}"),
+                    );
+                    Runtime::line(
+                        emitter_ref,
+                        &format!(
+                            "if {error} ~= nil then error(tostring({error})) end"
+                        ),
+                    );
+                    if let Some(target) = emitter_ref.tail_target.clone() {
+                        Runtime::line(
+                            emitter_ref,
+                            &format!("{target} = {value}"),
+                        );
+                    } else {
+                        Runtime::line(emitter_ref, &format!("return {value}"));
+                    }
+                } else if let Some(target) = emitter_ref.tail_target.clone() {
+                    Runtime::line(emitter_ref, &format!("{target} = {call}"));
+                } else {
+                    Runtime::line(emitter_ref, &format!("return {call}"));
+                }
+                Ok(Some((String::new(), Ty::VOID)))
+            }
+            Inline::Ops => unreachable!("ops mode is rejected above"),
+        }
+    }
 }

@@ -1,17 +1,9 @@
 use crate::{Compiled, EntryKind, Module, NativeMode, Options, compile};
-mod calls;
 mod compat;
-mod config;
-mod constants;
 mod effects;
-mod events;
-mod expressions;
+mod emit;
 mod files;
-mod inline;
-mod macros;
-mod methods;
 mod native;
-mod ops;
 mod property;
 mod report;
 mod state;

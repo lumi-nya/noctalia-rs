@@ -1,112 +1,13 @@
 use super::*;
-
-impl<'a> Emitter<'a> {
-    /// `std::path` receivers. A `Path` or `PathBuf` is the Luau string the host
-    /// returns, so every component operation is string surgery on that value.
-    pub(super) fn path_method(
-        &mut self,
-        call: &ExprMethodCall,
-        method: &str,
-        args: &[&Expr],
-        receiver: &str,
-        ty: Ty,
-    ) -> Result<OptionalValue, Error> {
-        let typed = ty.base == Base::Path;
-        if !typed && !self.claims_path_method(method) {
-            return Ok(None);
-        }
-        let value: Result<(String, Ty), Error> = match method {
-            "join" if typed => {
-                let part = self.expr(arg(args, 0, call)?)?.0;
-                Ok((path_join(receiver, &part), Ty::PATH))
-            }
-            "push" if typed && args.len() == 1 => {
-                let part = self.expr(arg(args, 0, call)?)?.0;
-                self.line(&format!(
-                    "{receiver} = {}",
-                    path_join(receiver, &part)
-                ));
-                Ok((String::new(), Ty::VOID))
-            }
-            "parent" if args.is_empty() => {
-                Ok((path_parent(receiver), Ty::OPT_PATH))
-            }
-            "file_name" if args.is_empty() => {
-                Ok((path_file_name(receiver), Ty::OPT_PATH))
-            }
-            "file_stem" if args.is_empty() => {
-                Ok((path_stem(receiver, false), Ty::OPT_PATH))
-            }
-            "extension" if args.is_empty() => {
-                Ok((path_stem(receiver, true), Ty::OPT_PATH))
-            }
-            "with_extension" => {
-                let extension = self.expr(arg(args, 0, call)?)?.0;
-                Ok((path_with_extension(receiver, &extension), Ty::PATH))
-            }
-            "set_extension" => {
-                let extension = self.expr(arg(args, 0, call)?)?.0;
-                self.line(&format!(
-                    "{receiver} = {}",
-                    path_with_extension(receiver, &extension)
-                ));
-                Ok((String::new(), Ty::VOID))
-            }
-            "exists" if args.is_empty() => {
-                Ok((format!("noctalia.fileExists({receiver})"), Ty::BOOL))
-            }
-            "is_dir" if args.is_empty() => {
-                Ok((path_is_dir(receiver), Ty::BOOL))
-            }
-            "is_file" if args.is_empty() => {
-                Ok((path_is_file(receiver), Ty::BOOL))
-            }
-            "is_absolute" if args.is_empty() => Ok((
-                format!("(string.sub({receiver}, 1, 1) == \"/\")"),
-                Ty::BOOL,
-            )),
-            "starts_with" if typed => {
-                let prefix = self.expr(arg(args, 0, call)?)?.0;
-                Ok((path_starts_with(receiver, &prefix), Ty::BOOL))
-            }
-            "ends_with" if typed => {
-                let suffix = self.expr(arg(args, 0, call)?)?.0;
-                Ok((path_ends_with(receiver, &suffix), Ty::BOOL))
-            }
-            "metadata" if args.is_empty() => Ok((
-                format!("noctalia.fileInfo({receiver})"),
-                Ty::result(Base::Info),
-            )),
-            "read_dir" if args.is_empty() => Ok((
-                format!("noctalia.listDir({receiver})"),
-                Ty::result(Base::List),
-            )),
-            "path" if args.is_empty() => Ok((receiver.to_owned(), Ty::PATH)),
-            "display" | "to_string_lossy" => Ok((receiver.to_owned(), Ty::STR)),
-            "to_str" if args.is_empty() => {
-                Ok((receiver.to_owned(), Ty::OPT_STR))
-            }
-            "as_os_str" | "as_path" | "to_path_buf" if args.is_empty() => {
-                Ok((receiver.to_owned(), Ty::PATH))
-            }
-            "canonicalize" | "symlink_metadata" if args.is_empty() => {
-                Err(Error::at(
-                    call.method.span(),
-                    format!(
-                        "`{method}` has no API 57 member: the host resolves paths with expandPath, fileInfo and fileExists only"
-                    ),
-                ))
-            }
-            _ => return Ok(None),
-        };
-        Ok(Some(value?))
-    }
-
+impl Runtime {
     /// Whether a receiver whose type the compiler lost can still be a path.
     /// Rust only has these methods on `Path`, `PathBuf` and `OsStr`, so they
     /// stay path operations unless the plugin defines a method of that name.
-    fn claims_path_method(&self, method: &str) -> bool {
-        if self.program.defines_method(method) {
+    pub(crate) fn claims_path_method_rt<'emitter>(
+        emitter_ref: &Emitter<'emitter>,
+        method: &str,
+    ) -> bool {
+        if emitter_ref.program.defines_method(method) {
             return false;
         }
         matches!(
@@ -142,7 +43,7 @@ pub(super) fn path_join(receiver: &str, part: &str) -> String {
 
 /// The components of a path, so root, `.`, `..` and repeated separators keep
 /// Rust's meaning instead of a byte prefix's.
-const COMPONENTS: &str = "local __parts = {}; for __part in string.gmatch(__trim, \"[^/]+\") do __parts[#__parts + 1] = __part end";
+pub(crate) const COMPONENTS: &str = "local __parts = {}; for __part in string.gmatch(__trim, \"[^/]+\") do __parts[#__parts + 1] = __part end";
 
 /// `Path::parent`: the path without its last component, `\"\"` for a single
 /// component, `/` for a depth-one absolute path, and `nil` for the root.
@@ -162,7 +63,7 @@ fn name_prelude(receiver: &str) -> String {
 
 /// The last dot of a name, ignoring a leading one so `.bashrc` has no
 /// extension.
-const LAST_DOT: &str = "local __dot = nil; for __i = #__name, 2, -1 do if string.sub(__name, __i, __i) == \".\" then __dot = __i break end end";
+pub(crate) const LAST_DOT: &str = "local __dot = nil; for __i = #__name, 2, -1 do if string.sub(__name, __i, __i) == \".\" then __dot = __i break end end";
 
 /// `Path::file_name`: the last component, `nil` for the root, for `.` and for a
 /// path that ends in `..`.
@@ -221,4 +122,112 @@ fn path_ends_with(receiver: &str, suffix: &str) -> String {
     format!(
         "(function() local __path, __suffix = {receiver}, {suffix}; if __suffix == \"\" then return true end; __path = string.gsub(__path, \"//+\", \"/\"); __suffix = string.gsub(__suffix, \"//+\", \"/\"); while #__path > 1 and string.sub(__path, -1) == \"/\" do __path = string.sub(__path, 1, -2) end; while #__suffix > 1 and string.sub(__suffix, -1) == \"/\" do __suffix = string.sub(__suffix, 1, -2) end; if __suffix == \"/\" then return __path == \"/\" end; if #__path < #__suffix then return false end; local __at = #__path - #__suffix + 1; if string.sub(__path, __at) ~= __suffix then return false end; return __at == 1 or string.sub(__path, __at - 1, __at - 1) == \"/\" end)()"
     )
+}
+
+impl Runtime {
+    /// `std::path` receivers. A `Path` or `PathBuf` is the Luau string the host
+    /// returns, so every component operation is string surgery on that value.
+    pub(crate) fn path_method_rt<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        call: &ExprMethodCall,
+        method: &str,
+        args: &[&Expr],
+        receiver: &str,
+        ty: Ty,
+    ) -> Result<OptionalValue, Error> {
+        let typed = ty.base == Base::Path;
+        if !typed && !Runtime::claims_path_method_rt(emitter_ref, method) {
+            return Ok(None);
+        }
+        let value: Result<(String, Ty), Error> = match method {
+            "join" if typed => {
+                let part = Runtime::expr(emitter_ref, arg(args, 0, call)?)?.0;
+                Ok((path_join(receiver, &part), Ty::PATH))
+            }
+            "push" if typed && args.len() == 1 => {
+                let part = Runtime::expr(emitter_ref, arg(args, 0, call)?)?.0;
+                Runtime::line(
+                    emitter_ref,
+                    &format!("{receiver} = {}", path_join(receiver, &part)),
+                );
+                Ok((String::new(), Ty::VOID))
+            }
+            "parent" if args.is_empty() => {
+                Ok((path_parent(receiver), Ty::OPT_PATH))
+            }
+            "file_name" if args.is_empty() => {
+                Ok((path_file_name(receiver), Ty::OPT_PATH))
+            }
+            "file_stem" if args.is_empty() => {
+                Ok((path_stem(receiver, false), Ty::OPT_PATH))
+            }
+            "extension" if args.is_empty() => {
+                Ok((path_stem(receiver, true), Ty::OPT_PATH))
+            }
+            "with_extension" => {
+                let extension =
+                    Runtime::expr(emitter_ref, arg(args, 0, call)?)?.0;
+                Ok((path_with_extension(receiver, &extension), Ty::PATH))
+            }
+            "set_extension" => {
+                let extension =
+                    Runtime::expr(emitter_ref, arg(args, 0, call)?)?.0;
+                Runtime::line(
+                    emitter_ref,
+                    &format!(
+                        "{receiver} = {}",
+                        path_with_extension(receiver, &extension)
+                    ),
+                );
+                Ok((String::new(), Ty::VOID))
+            }
+            "exists" if args.is_empty() => {
+                Ok((format!("noctalia.fileExists({receiver})"), Ty::BOOL))
+            }
+            "is_dir" if args.is_empty() => {
+                Ok((path_is_dir(receiver), Ty::BOOL))
+            }
+            "is_file" if args.is_empty() => {
+                Ok((path_is_file(receiver), Ty::BOOL))
+            }
+            "is_absolute" if args.is_empty() => Ok((
+                format!("(string.sub({receiver}, 1, 1) == \"/\")"),
+                Ty::BOOL,
+            )),
+            "starts_with" if typed => {
+                let prefix = Runtime::expr(emitter_ref, arg(args, 0, call)?)?.0;
+                Ok((path_starts_with(receiver, &prefix), Ty::BOOL))
+            }
+            "ends_with" if typed => {
+                let suffix = Runtime::expr(emitter_ref, arg(args, 0, call)?)?.0;
+                Ok((path_ends_with(receiver, &suffix), Ty::BOOL))
+            }
+            "metadata" if args.is_empty() => Ok((
+                format!("noctalia.fileInfo({receiver})"),
+                Ty::result(Base::Info),
+            )),
+            "read_dir" if args.is_empty() => Ok((
+                format!("noctalia.listDir({receiver})"),
+                Ty::result(Base::List),
+            )),
+            "path" if args.is_empty() => Ok((receiver.to_owned(), Ty::PATH)),
+            "display" | "to_string_lossy" => Ok((receiver.to_owned(), Ty::STR)),
+            "to_str" if args.is_empty() => {
+                Ok((receiver.to_owned(), Ty::OPT_STR))
+            }
+            "as_os_str" | "as_path" | "to_path_buf" if args.is_empty() => {
+                Ok((receiver.to_owned(), Ty::PATH))
+            }
+            "canonicalize" | "symlink_metadata" if args.is_empty() => {
+                Err(Error::at(
+                    call.method.span(),
+                    format!(
+                        "`{method}` has no API 57 member: the host resolves paths with expandPath, fileInfo and fileExists only"
+                    ),
+                ))
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(value?))
+    }
 }

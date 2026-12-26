@@ -1,11 +1,9 @@
 use noctalia_rs::compat::Parts;
 use noctalia_rs::{Context, State, Value};
 use serde_json::json;
-use std::env;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(State)]
 #[state(key = "tests.counter")]
@@ -19,30 +17,23 @@ struct Counter {
     cache: i64,
 }
 
-struct Dir(PathBuf);
+struct Dir(tempfile::TempDir);
 
 impl Dir {
+    #[expect(clippy::expect_used, reason = "the test fixture needs a temp dir")]
     fn new() -> Self {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let path =
-            env::temp_dir().join(format!("noctalia-state-derive-{nanos}"));
-        let _ = fs::create_dir_all(&path);
-        Self(path)
+        let dir = tempfile::tempdir().expect("temp dir");
+        Self(dir)
     }
-}
 
-impl Drop for Dir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+    fn path(&self) -> PathBuf {
+        self.0.path().to_path_buf()
     }
 }
 
 fn context() -> (Context, Dir) {
     let dir = Dir::new();
-    let data_dir = dir.0.clone();
+    let data_dir = dir.path();
     let mut ctx = Context::new(
         Parts {
             entry: "entry".to_owned(),

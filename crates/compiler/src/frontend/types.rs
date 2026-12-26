@@ -8,6 +8,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use syn::{Expr, File, Item, Pat, ReturnType, Type};
 
+use super::support::{derive_traits, pattern_name, std_proven};
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum Ty {
     Named(String),
@@ -333,11 +335,11 @@ impl Traits {
                 let derived_owner = match item {
                     Item::Struct(item) => Some((
                         item.ident.to_string(),
-                        super::names::derive_traits(&item.attrs),
+                        derive_traits(&item.attrs),
                     )),
                     Item::Enum(item) => Some((
                         item.ident.to_string(),
-                        super::names::derive_traits(&item.attrs),
+                        derive_traits(&item.attrs),
                     )),
                     _ => None,
                 };
@@ -374,104 +376,6 @@ impl Traits {
                 .get(class)
                 .is_some_and(|traits| traits.contains(trait_name))
             || std_proven(class, trait_name)
-    }
-}
-
-const INT_TYPES: &[&str] = &[
-    "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64",
-    "u128", "usize",
-];
-
-/// Std trait impls the frontend can name without guessing. A class outside
-/// this table needs an explicit impl or a derive in the crate.
-pub(super) fn std_proven(class: &str, trait_name: &str) -> bool {
-    let primitive = INT_TYPES.contains(&class)
-        || matches!(class, "bool" | "char" | "f32" | "f64");
-    match trait_name {
-        "Default" => {
-            primitive
-                || matches!(
-                    class,
-                    "String"
-                        | "Vec"
-                        | "VecDeque"
-                        | "Option"
-                        | "Box"
-                        | "HashMap"
-                        | "HashSet"
-                        | "BTreeMap"
-                        | "BTreeSet"
-                        | "PathBuf"
-                        | "OsString"
-                        | "CString"
-                        | "Cow"
-                        | "Rc"
-                        | "Arc"
-                        | "Value"
-                        | "Ordering"
-                        | "SystemTime"
-                        | "Duration"
-                )
-        }
-        "Clone" => {
-            primitive
-                || matches!(
-                    class,
-                    "str"
-                        | "String"
-                        | "Vec"
-                        | "VecDeque"
-                        | "Option"
-                        | "Box"
-                        | "HashMap"
-                        | "HashSet"
-                        | "BTreeMap"
-                        | "BTreeSet"
-                        | "PathBuf"
-                        | "Path"
-                        | "OsString"
-                        | "OsStr"
-                        | "CString"
-                        | "Cow"
-                        | "Rc"
-                        | "Arc"
-                        | "Value"
-                        | "Ordering"
-                        | "Duration"
-                        | "SystemTime"
-                )
-        }
-        "ToOwned" => {
-            primitive
-                || matches!(
-                    class,
-                    "str"
-                        | "String"
-                        | "Vec"
-                        | "VecDeque"
-                        | "Option"
-                        | "Box"
-                        | "Path"
-                        | "PathBuf"
-                        | "OsStr"
-                        | "OsString"
-                        | "Value"
-                )
-        }
-        "ToString" | "Display" => {
-            primitive
-                || matches!(
-                    class,
-                    "str"
-                        | "String"
-                        | "Path"
-                        | "PathBuf"
-                        | "OsString"
-                        | "Value"
-                        | "Ordering"
-                )
-        }
-        _ => false,
     }
 }
 
@@ -516,7 +420,7 @@ pub(super) fn methods(files: &[File]) -> Result<MethodTable, crate::Error> {
                                 .iter()
                                 .filter_map(|input| match input {
                                     syn::FnArg::Typed(arg) => {
-                                        super::names::pattern_name(&arg.pat)
+                                        pattern_name(&arg.pat)
                                     }
                                     syn::FnArg::Receiver(_) => None,
                                 })

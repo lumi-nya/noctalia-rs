@@ -19,7 +19,6 @@ use crate::Result;
 use crate::bytes::{ByteBuf, decode_json_bytes};
 use crate::callback::Callback;
 use crate::clock::{os_clock, unix_seconds};
-use crate::compat::{OpSink, Parts};
 use crate::handles::{
     HttpHandle, HttpStreamHandle, RunHandle, StateWatchHandle,
 };
@@ -32,9 +31,22 @@ use crate::ui::callback;
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
-
 const QUERY_TIMEOUT: Duration = Duration::from_millis(250);
 static QUERY_SEQUENCE: AtomicUsize = AtomicUsize::new(0);
+
+/// Raw host snapshot assembled by the bridge helper.
+pub struct Parts {
+    pub entry: String,
+    pub event: String,
+    pub payload: Value,
+    pub config: Value,
+    pub state: Value,
+    pub host: Value,
+    pub data_dir: PathBuf,
+}
+
+/// Writes one op to the host as soon as a native query is issued.
+pub type OpSink = Arc<dyn Fn(&Op) + Send + Sync>;
 
 pub struct Context {
     pub entry: String,
@@ -48,7 +60,6 @@ pub struct Context {
     translations: Arc<Value>,
     pub(crate) op_sink: Mutex<Option<OpSink>>,
     pub(crate) pending_ops: Mutex<Vec<Op>>,
-    query_timeout: Duration,
 }
 
 impl Context {
@@ -73,7 +84,6 @@ impl Context {
             translations: translations.into(),
             op_sink: Mutex::new(None),
             pending_ops: Mutex::new(Vec::new()),
-            query_timeout: QUERY_TIMEOUT,
         }
     }
 
@@ -175,7 +185,7 @@ impl Context {
             args,
             response.to_string_lossy().to_string(),
         ));
-        read_response(&response, self.query_timeout)
+        read_response(&response, QUERY_TIMEOUT)
     }
 
     /// Returns a host query's value, if any.
@@ -1169,12 +1179,8 @@ mod tests {
     #[test]
     fn test_native_path_and_file_helpers() {
         let context = make_context();
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("time")
-            .as_nanos();
-        let dir = env::temp_dir().join(format!("noctalia-context-{unique}"));
-        let file = dir.join("nested/file.txt");
+        let dir = tempfile::tempdir().expect("temp dir");
+        let file = dir.path().join("nested/file.txt");
         let path = file.to_string_lossy();
 
         context.write_file(&path, "hello").expect("write");
@@ -1182,13 +1188,12 @@ mod tests {
         assert_eq!(context.read_file(&path).expect("read"), "hello");
         assert_eq!(
             context
-                .list_dir(dir.to_str().expect("dir"))
+                .list_dir(dir.path().to_str().expect("dir"))
                 .expect("list")
                 .len(),
             1
         );
         context.remove_file(&path).expect("remove");
-        fs::remove_dir_all(&dir).expect("cleanup");
         assert!(!context.file_exists(&path));
     }
 
@@ -1252,13 +1257,8 @@ mod tests {
     #[test]
     fn test_file_info_uses_host_names() {
         let context = make_context();
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("time")
-            .as_nanos();
-        let dir = env::temp_dir().join(format!("noctalia-info-{unique}"));
-        fs::create_dir_all(&dir).expect("create");
-        let file = dir.join("data.txt");
+        let dir = tempfile::tempdir().expect("temp dir");
+        let file = dir.path().join("data.txt");
         fs::write(&file, "hello").expect("write");
 
         let info = context
@@ -1268,7 +1268,6 @@ mod tests {
         assert_eq!(info.size, 5);
         assert!(!info.is_dir);
         assert!(info.mtime > 0);
-        fs::remove_dir_all(&dir).expect("cleanup");
     }
 
     #[test]

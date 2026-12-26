@@ -3,8 +3,7 @@ use std::fmt::Write as _;
 use crate::{is_identifier, is_luau_keyword};
 
 use super::ast::{
-    Block, Branch, Expr, ExprKind, Function, Script, Stmt, StmtKind,
-    TableField, TableFieldKind,
+    Block, Expr, ExprKind, Function, Script, Span, Stmt, StmtKind, TableField,
 };
 
 pub(crate) fn print_script(script: &Script) -> String {
@@ -39,7 +38,12 @@ fn print_stmt(statement: &Stmt, output: &mut String, depth: usize) {
             output.push_str(&names.join(", "));
             if !values.is_empty() {
                 output.push_str(" = ");
-                print_expressions(values, output);
+                for (index, expression) in values.iter().enumerate() {
+                    if index > 0 {
+                        output.push_str(", ");
+                    }
+                    print_expr(expression, output);
+                }
             }
         }
         StmtKind::LocalFunction { function } => {
@@ -53,16 +57,31 @@ fn print_stmt(statement: &Stmt, output: &mut String, depth: usize) {
             print_function(function, output, depth);
         }
         StmtKind::Assign { targets, values } => {
-            print_expressions(targets, output);
+            for (index, target) in targets.iter().enumerate() {
+                if index > 0 {
+                    output.push_str(", ");
+                }
+                print_expr(target, output);
+            }
             output.push_str(" = ");
-            print_expressions(values, output);
+            for (index, value) in values.iter().enumerate() {
+                if index > 0 {
+                    output.push_str(", ");
+                }
+                print_expr(value, output);
+            }
         }
         StmtKind::Call(expr) => print_expr(expr, output),
         StmtKind::Return(values) => {
             output.push_str("return");
             if !values.is_empty() {
                 output.push(' ');
-                print_expressions(values, output);
+                for (index, value) in values.iter().enumerate() {
+                    if index > 0 {
+                        output.push_str(", ");
+                    }
+                    print_expr(value, output);
+                }
             }
         }
         StmtKind::Break => output.push_str("break"),
@@ -152,23 +171,27 @@ fn separate(output: &mut String) {
     }
 }
 
+#[expect(
+    clippy::type_complexity,
+    reason = "the branch tuple keeps the AST below eight mutually recursive types"
+)]
 fn print_if(
-    branches: &[Branch],
+    branches: &[(Span, String, String, Expr, String, Block)],
     else_body: Option<&Block>,
     output: &mut String,
     depth: usize,
 ) {
-    for branch in branches {
-        output.push_str(&branch.keyword);
-        output.push_str(&branch.lead);
+    for (_, keyword, lead, condition, tail, body) in branches {
+        output.push_str(keyword);
+        output.push_str(lead);
         if !output.ends_with(' ') {
             output.push(' ');
         }
-        print_expr(&branch.condition, output);
-        output.push_str(&branch.tail);
+        print_expr(condition, output);
+        output.push_str(tail);
         separate(output);
         output.push_str("then\n");
-        print_block(&branch.body, "", output, depth.saturating_add(1));
+        print_block(body, "", output, depth.saturating_add(1));
     }
     if let Some(body) = else_body {
         output.push_str("else\n");
@@ -261,15 +284,6 @@ fn print_function(function: &Function, output: &mut String, depth: usize) {
     }
 }
 
-fn print_expressions(expressions: &[Expr], output: &mut String) {
-    for (index, expression) in expressions.iter().enumerate() {
-        if index > 0 {
-            output.push_str(", ");
-        }
-        print_expr(expression, output);
-    }
-}
-
 const UNARY_BINDING: u8 = 7;
 
 fn binding_power(expression: &Expr) -> u8 {
@@ -338,16 +352,6 @@ fn is_prefix(expression: &Expr) -> bool {
     }
 }
 
-fn print_receiver(expression: &Expr, output: &mut String) {
-    if is_prefix(expression) {
-        print_expr(expression, output);
-    } else {
-        output.push('(');
-        print_expr(expression, output);
-        output.push(')');
-    }
-}
-
 fn print_expr(expression: &Expr, output: &mut String) {
     if let ExprKind::Raw(text) = &expression.kind {
         output.push_str(text);
@@ -373,12 +377,24 @@ fn print_expr(expression: &Expr, output: &mut String) {
             field,
             separator,
         } => {
-            print_receiver(object, output);
+            if is_prefix(object) {
+                print_expr(object, output);
+            } else {
+                output.push('(');
+                print_expr(object, output);
+                output.push(')');
+            }
             output.push_str(separator);
             output.push_str(field);
         }
         ExprKind::Index { object, index } => {
-            print_receiver(object, output);
+            if is_prefix(object) {
+                print_expr(object, output);
+            } else {
+                output.push('(');
+                print_expr(object, output);
+                output.push(')');
+            }
             output.push('[');
             print_expr(index, output);
             output.push(']');
@@ -414,9 +430,20 @@ fn print_expr(expression: &Expr, output: &mut String) {
             output.push(')');
         }
         ExprKind::Call { callee, args } => {
-            print_receiver(callee, output);
+            if is_prefix(callee) {
+                print_expr(callee, output);
+            } else {
+                output.push('(');
+                print_expr(callee, output);
+                output.push(')');
+            }
             output.push('(');
-            print_expressions(args, output);
+            for (index, arg) in args.iter().enumerate() {
+                if index > 0 {
+                    output.push_str(", ");
+                }
+                print_expr(arg, output);
+            }
             output.push(')');
         }
         ExprKind::MethodCall {
@@ -424,11 +451,22 @@ fn print_expr(expression: &Expr, output: &mut String) {
             method,
             args,
         } => {
-            print_receiver(object, output);
+            if is_prefix(object) {
+                print_expr(object, output);
+            } else {
+                output.push('(');
+                print_expr(object, output);
+                output.push(')');
+            }
             output.push(':');
             output.push_str(method);
             output.push('(');
-            print_expressions(args, output);
+            for (index, arg) in args.iter().enumerate() {
+                if index > 0 {
+                    output.push_str(", ");
+                }
+                print_expr(arg, output);
+            }
             output.push(')');
         }
         ExprKind::Table(fields) => {
@@ -449,15 +487,20 @@ fn print_expr(expression: &Expr, output: &mut String) {
 }
 
 fn print_field(field: &TableField, output: &mut String) {
-    if let Some(text) = &field.original {
-        output.push_str(&field.leading);
+    let meta = match field {
+        TableField::Named { meta, .. }
+        | TableField::Keyed { meta, .. }
+        | TableField::Positional { meta, .. } => meta,
+    };
+    if let Some(text) = &meta.original {
+        output.push_str(&meta.leading);
         output.push_str(text);
-        output.push_str(&field.separator);
+        output.push_str(&meta.separator);
         return;
     }
-    output.push_str(&field.leading);
-    match &field.kind {
-        TableFieldKind::Named(name, value) => {
+    output.push_str(&meta.leading);
+    match field {
+        TableField::Named { name, value, .. } => {
             if is_identifier(name) && !is_luau_keyword(name) {
                 output.push_str(name);
             } else {
@@ -468,15 +511,15 @@ fn print_field(field: &TableField, output: &mut String) {
             output.push_str(" = ");
             print_expr(value, output);
         }
-        TableFieldKind::Keyed(key, value) => {
+        TableField::Keyed { key, value, .. } => {
             output.push('[');
             print_expr(key, output);
             output.push_str("] = ");
             print_expr(value, output);
         }
-        TableFieldKind::Positional(value) => print_expr(value, output),
+        TableField::Positional { value, .. } => print_expr(value, output),
     }
-    output.push_str(&field.separator);
+    output.push_str(&meta.separator);
 }
 
 fn quote(value: &str, output: &mut String) {
