@@ -1,7 +1,7 @@
 use super::*;
 
 /// Methods that would mutate a byte string in place, which a Luau string cannot do.
-const BYTE_MUTATORS: &[&str] = &[
+pub(crate) const BYTE_MUTATORS: &[&str] = &[
     "clear",
     "extend",
     "extend_from_slice",
@@ -20,13 +20,13 @@ const BYTE_MUTATORS: &[&str] = &[
 ];
 
 #[derive(Clone, Copy)]
-pub(super) enum SliceMiss {
+pub(crate) enum SliceMiss {
     Empty,
     Nil,
 }
 
 #[derive(Clone, Copy)]
-enum SliceKind {
+pub(crate) enum SliceKind {
     Text,
     List,
     Value,
@@ -45,9 +45,10 @@ fn empty_slice_default(expr: &Expr) -> bool {
         _ => false,
     }
 }
-impl<'a> Emitter<'a> {
-    pub(super) fn json_object_method(
-        &mut self,
+
+impl Runtime {
+    pub(crate) fn json_object_method_rt<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
         call: &ExprMethodCall,
         method: &str,
         args: &[&Expr],
@@ -56,16 +57,19 @@ impl<'a> Emitter<'a> {
         match method {
             "insert" => {
                 let key_expr = arg(args, 0, call)?;
-                let (key, _) = self.expr(key_expr)?;
+                let (key, _) = Runtime::expr(emitter_ref, key_expr)?;
                 let key = if key.starts_with('"') && key.ends_with('"') {
                     key
                 } else {
-                    let slot = self.temp();
-                    self.line(&format!("local {slot} = {key}"));
+                    let slot = Runtime::temp(emitter_ref);
+                    Runtime::line(
+                        emitter_ref,
+                        &format!("local {slot} = {key}"),
+                    );
                     slot
                 };
                 let value_expr = arg(args, 1, call)?;
-                let (value, ty) = self.expr(value_expr)?;
+                let (value, ty) = Runtime::expr(emitter_ref, value_expr)?;
                 if ty.null {
                     return Err(Error::at(
                         value_expr.span(),
@@ -79,26 +83,35 @@ impl<'a> Emitter<'a> {
                     ));
                 }
                 if value != "nil" && (ty.optional || ty.absent) {
-                    let slot = self.temp();
-                    self.line(&format!("local {slot} = {value}"));
-                    self.line(&format!(
-                        "if {slot} ~= nil then {receiver}[{key}] = {slot} end"
-                    ));
+                    let slot = Runtime::temp(emitter_ref);
+                    Runtime::line(
+                        emitter_ref,
+                        &format!("local {slot} = {value}"),
+                    );
+                    Runtime::line(
+                        emitter_ref,
+                        &format!(
+                            "if {slot} ~= nil then {receiver}[{key}] = {slot} end"
+                        ),
+                    );
                 } else if value != "nil" {
-                    self.line(&format!("{receiver}[{key}] = {value}"));
+                    Runtime::line(
+                        emitter_ref,
+                        &format!("{receiver}[{key}] = {value}"),
+                    );
                 }
                 Ok(Some((receiver.to_owned(), Ty::VALUE)))
             }
             "get" => {
-                let (key, _) = self.expr(arg(args, 0, call)?)?;
+                let (key, _) = Runtime::expr(emitter_ref, arg(args, 0, call)?)?;
                 Ok(Some((format!("{receiver}[{key}]"), Ty::OPT_VALUE)))
             }
             _ => Ok(None),
         }
     }
 
-    pub(super) fn json_array_method(
-        &mut self,
+    pub(crate) fn json_array_method_rt<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
         call: &ExprMethodCall,
         method: &str,
         args: &[&Expr],
@@ -107,20 +120,24 @@ impl<'a> Emitter<'a> {
         match method {
             "push" => {
                 let value = arg(args, 0, call)?;
-                let (text, ty) = self.expr(value)?;
+                let (text, ty) = Runtime::expr(emitter_ref, value)?;
                 reject_null(
                     &text,
                     ty,
                     value.span(),
                     "Array::push",
                     true,
-                    self.proven_present(value),
+                    Runtime::proven_present(emitter_ref, value),
                 )?;
-                self.line(&format!("table.insert({receiver}, {text})"));
+                Runtime::line(
+                    emitter_ref,
+                    &format!("table.insert({receiver}, {text})"),
+                );
                 Ok(Some((receiver.to_owned(), Ty::LIST)))
             }
             "get" => {
-                let (index, _) = self.expr(arg(args, 0, call)?)?;
+                let (index, _) =
+                    Runtime::expr(emitter_ref, arg(args, 0, call)?)?;
                 Ok(Some((
                     format!(
                         "(function(__v, __i) if type(__v) == \"string\" then if __i < 0 or __i >= #__v then return nil end return string.byte(__v, __i + 1) end return __v[__i + 1] end)({receiver}, {index})"
@@ -132,21 +149,21 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    pub(super) fn range_contains(
-        &mut self,
+    pub(crate) fn range_contains_rt<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
         call: &ExprMethodCall,
         args: &[&Expr],
         range: &syn::ExprRange,
     ) -> Result<(String, Ty), Error> {
         let start = match &range.start {
-            Some(expr) => self.expr(expr)?.0,
+            Some(expr) => Runtime::expr(emitter_ref, expr)?.0,
             None => "(-math.huge)".to_owned(),
         };
         let end = match &range.end {
-            Some(expr) => self.expr(expr)?.0,
+            Some(expr) => Runtime::expr(emitter_ref, expr)?.0,
             None => "math.huge".to_owned(),
         };
-        let value = self.expr(arg(args, 0, call)?)?.0;
+        let value = Runtime::expr(emitter_ref, arg(args, 0, call)?)?.0;
         let upper = match range.limits {
             syn::RangeLimits::HalfOpen(_) => "<",
             syn::RangeLimits::Closed(_) => "<=",
@@ -168,8 +185,8 @@ impl<'a> Emitter<'a> {
     /// Char boundaries are checked only for text receivers. The value kind
     /// is gated to bindings proven byte slices at declaration, because
     /// `&[u8]` parameters type as value while text holders share that type.
-    pub(super) fn slice_get_range(
-        &mut self,
+    pub(crate) fn slice_get_range_rt<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
         get_call: &ExprMethodCall,
         range: &syn::ExprRange,
         miss: SliceMiss,
@@ -177,8 +194,8 @@ impl<'a> Emitter<'a> {
         // Probe the receiver type on a clone so bail paths emit nothing on
         // this emitter and the generic path cannot run the receiver twice.
         let recv_ty = {
-            let mut probe = self.clone();
-            probe.expr(&get_call.receiver)?.1
+            let mut probe = emitter_ref.clone();
+            Runtime::expr(&mut probe, &get_call.receiver)?.1
         };
         let boundary = matches!(recv_ty.base, Base::Str | Base::Text);
         let kind = match recv_ty.base {
@@ -198,17 +215,17 @@ impl<'a> Emitter<'a> {
                 strip_reference(&get_call.receiver),
                 Expr::Path(path)
                     if path.path.get_ident().is_some_and(|ident| {
-                        self.byte_slice_binding(&ident.to_string())
+                        Runtime::byte_slice_binding(emitter_ref, &ident.to_string())
                     })
             );
             if !proven {
                 return Ok(None);
             }
         }
-        let (receiver, _) = self.expr(&get_call.receiver)?;
+        let (receiver, _) = Runtime::expr(emitter_ref, &get_call.receiver)?;
         let bound =
-            |emitter: &mut Self, expr: &Expr| -> Result<String, Error> {
-                let (text, ty) = emitter.expr(strip_reference(expr))?;
+            |emitter: &mut Emitter, expr: &Expr| -> Result<String, Error> {
+                let (text, ty) = Runtime::expr(emitter, strip_reference(expr))?;
                 if !matches!(ty.base, Base::Int | Base::Value) {
                     return Err(Error::at(
                         expr.span(),
@@ -218,12 +235,12 @@ impl<'a> Emitter<'a> {
                 Ok(text)
             };
         let start = match &range.start {
-            Some(expr) => bound(self, expr)?,
+            Some(expr) => bound(emitter_ref, expr)?,
             None => "0".to_owned(),
         };
         let inclusive = matches!(range.limits, syn::RangeLimits::Closed(_));
         let end = match &range.end {
-            Some(expr) => bound(self, expr)?,
+            Some(expr) => bound(emitter_ref, expr)?,
             None => "nil".to_owned(),
         };
         let hi_init = if inclusive {
@@ -280,8 +297,8 @@ impl<'a> Emitter<'a> {
 
     /// The whole `get(range).unwrap_or(<empty>)` shape, or `None` when the
     /// call is some other `unwrap_or` and must take the generic path.
-    pub(super) fn slice_unwrap_or_method(
-        &mut self,
+    pub(crate) fn slice_unwrap_or_method_rt<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
         call: &ExprMethodCall,
         method: &str,
         args: &[&Expr],
@@ -301,10 +318,16 @@ impl<'a> Emitter<'a> {
         let Expr::Range(range) = strip_reference(&get_call.args[0]) else {
             return Ok(None);
         };
-        if self.class_of_receiver(&get_call.receiver).is_some() {
+        if Runtime::class_of_receiver(emitter_ref, &get_call.receiver).is_some()
+        {
             return Ok(None);
         }
-        self.slice_get_range(get_call, range, SliceMiss::Empty)
+        Runtime::slice_get_range_rt(
+            emitter_ref,
+            get_call,
+            range,
+            SliceMiss::Empty,
+        )
     }
 
     /// Plain `recv.get(range)` as an Option: a miss is nil, so let-else,
@@ -312,8 +335,8 @@ impl<'a> Emitter<'a> {
     /// keeps the subslice (including an empty slice at the end). Class
     /// receivers and unproven value receivers bail to the generic path,
     /// which rejects the range instead of guessing.
-    pub(super) fn plain_slice_get_method(
-        &mut self,
+    pub(crate) fn plain_slice_get_method_rt<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
         call: &ExprMethodCall,
         method: &str,
         args: &[&Expr],
@@ -324,20 +347,21 @@ impl<'a> Emitter<'a> {
         let Expr::Range(range) = strip_reference(args[0]) else {
             return Ok(None);
         };
-        if self.class_of_receiver(&call.receiver).is_some() {
+        if Runtime::class_of_receiver(emitter_ref, &call.receiver).is_some() {
             return Ok(None);
         }
-        self.slice_get_range(call, range, SliceMiss::Nil)
+        Runtime::slice_get_range_rt(emitter_ref, call, range, SliceMiss::Nil)
     }
-    pub(super) fn collection_method(
-        &mut self,
+
+    pub(crate) fn collection_method_rt<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
         call: &ExprMethodCall,
         method: &str,
         args: &[&Expr],
         receiver: &str,
         ty: Ty,
     ) -> Result<OptionalValue, Error> {
-        if self.strict()
+        if Runtime::strict(emitter_ref)
             && ty.base == Base::Bytes
             && BYTE_MUTATORS.contains(&method)
         {
@@ -356,10 +380,12 @@ impl<'a> Emitter<'a> {
                     Base::Value | Base::Table | Base::List
                 ) =>
             {
-                self.uses_deep_clone = true;
+                emitter_ref.uses_deep_clone = true;
                 Ok((format!("deep_clone({receiver})"), ty))
             }
-            "into_vec" if self.strict() => Ok((receiver.to_owned(), ty)),
+            "into_vec" if Runtime::strict(emitter_ref) => {
+                Ok((receiver.to_owned(), ty))
+            }
             "into_owned" | "to_owned" | "clone" | "as_ref" | "as_deref"
             | "cloned" | "into_inner" | "into" | "as_mut" | "as_slice"
             | "as_bytes" | "into_bytes" | "copied" | "peekable"
@@ -379,27 +405,27 @@ impl<'a> Emitter<'a> {
             "pop" => Ok((format!("table.remove({receiver})"), Ty::OPT_VALUE)),
             "push_back" => {
                 let item = arg(args, 0, call)?;
-                let (text, value_ty) = self.expr(item)?;
+                let (text, value_ty) = Runtime::expr(emitter_ref, item)?;
                 reject_null(
                     &text,
                     value_ty,
                     item.span(),
                     "push_back",
-                    self.strict(),
-                    self.proven_present(item),
+                    Runtime::strict(emitter_ref),
+                    Runtime::proven_present(emitter_ref, item),
                 )?;
                 Ok((format!("table.insert({receiver}, {text})"), Ty::VOID))
             }
             "push" if args.len() == 1 && ty.base != Base::Ops => {
                 let item = arg(args, 0, call)?;
-                let (text, value_ty) = self.expr(item)?;
+                let (text, value_ty) = Runtime::expr(emitter_ref, item)?;
                 reject_null(
                     &text,
                     value_ty,
                     item.span(),
                     "push",
-                    self.strict(),
-                    self.proven_present(item),
+                    Runtime::strict(emitter_ref),
+                    Runtime::proven_present(emitter_ref, item),
                 )?;
                 Ok((format!("table.insert({receiver}, {text})"), Ty::VOID))
             }
@@ -416,7 +442,7 @@ impl<'a> Emitter<'a> {
                 }
             }
             "skip" if ty.base == Base::List && !ty.optional => {
-                let count = self.expr(arg(args, 0, call)?)?.0;
+                let count = Runtime::expr(emitter_ref, arg(args, 0, call)?)?.0;
                 Ok((
                     format!(
                         "(function() local __out = {{}}; local __n = math.max(0, {count}); for __i = __n + 1, #{receiver} do __out[#__out + 1] = {receiver}[__i] end; __out.__next = 1; return __out end)()"
@@ -425,7 +451,7 @@ impl<'a> Emitter<'a> {
                 ))
             }
             "take" if ty.base == Base::List && !ty.optional => {
-                let count = self.expr(arg(args, 0, call)?)?.0;
+                let count = Runtime::expr(emitter_ref, arg(args, 0, call)?)?.0;
                 Ok((
                     format!(
                         "(function() local __out = {{}}; local __n = math.min(math.max(0, {count}), #{receiver}); for __i = 1, __n do __out[#__out + 1] = {receiver}[__i] end; __out.__next = 1; return __out end)()"
@@ -434,18 +460,25 @@ impl<'a> Emitter<'a> {
                 ))
             }
             "extend_from_slice" => {
-                let (value, _) = self.expr(arg(args, 0, call)?)?;
-                let item = self.temp();
-                self.line(&format!(
-                    "for _, {item} in ipairs({value}) do table.insert({receiver}, {item}) end"
-                ));
+                let (value, _) =
+                    Runtime::expr(emitter_ref, arg(args, 0, call)?)?;
+                let item = Runtime::temp(emitter_ref);
+                Runtime::line(
+                    emitter_ref,
+                    &format!(
+                        "for _, {item} in ipairs({value}) do table.insert({receiver}, {item}) end"
+                    ),
+                );
                 Ok((String::new(), Ty::VOID))
             }
             "truncate" if ty.base == Base::List && !ty.optional => {
-                let length = self.expr(arg(args, 0, call)?)?.0;
-                self.line(&format!(
-                    "for __i = #{receiver}, ({length}) + 1, -1 do table.remove({receiver}, __i) end"
-                ));
+                let length = Runtime::expr(emitter_ref, arg(args, 0, call)?)?.0;
+                Runtime::line(
+                    emitter_ref,
+                    &format!(
+                        "for __i = #{receiver}, ({length}) + 1, -1 do table.remove({receiver}, __i) end"
+                    ),
+                );
                 Ok((String::new(), Ty::VOID))
             }
             "retain" => {
@@ -463,19 +496,26 @@ impl<'a> Emitter<'a> {
                             "retain() on a map needs a closure with key and value",
                         ));
                     }
-                    let key = self.temp();
-                    let value = self.temp();
-                    self.line(&format!(
-                        "for {key}, {value} in pairs({receiver}) do"
-                    ));
-                    self.indent = self.indent.saturating_add(1);
-                    let (text, _) = self
-                        .invoke_arg(closure, &[key.clone(), value.clone()])?;
-                    self.line(&format!(
-                        "if not ({text}) then {receiver}[{key}] = nil end"
-                    ));
-                    self.indent = self.indent.saturating_sub(1);
-                    self.line("end");
+                    let key = Runtime::temp(emitter_ref);
+                    let value = Runtime::temp(emitter_ref);
+                    Runtime::line(
+                        emitter_ref,
+                        &format!("for {key}, {value} in pairs({receiver}) do"),
+                    );
+                    emitter_ref.indent = emitter_ref.indent.saturating_add(1);
+                    let (text, _) = Runtime::invoke_arg(
+                        emitter_ref,
+                        closure,
+                        &[key.clone(), value.clone()],
+                    )?;
+                    Runtime::line(
+                        emitter_ref,
+                        &format!(
+                            "if not ({text}) then {receiver}[{key}] = nil end"
+                        ),
+                    );
+                    emitter_ref.indent = emitter_ref.indent.saturating_sub(1);
+                    Runtime::line(emitter_ref, "end");
                 } else if matches!(
                     ty.base,
                     Base::List | Base::Ops | Base::Value
@@ -486,24 +526,42 @@ impl<'a> Emitter<'a> {
                             "retain() on a list needs a closure with one argument",
                         ));
                     }
-                    let index = self.temp();
-                    let rejected = self.temp();
-                    let position = self.temp();
-                    self.line(&format!("local {rejected} = {{}}"));
-                    self.line(&format!("for {index} = 1, #{receiver} do"));
-                    self.indent = self.indent.saturating_add(1);
-                    let item = self.temp();
-                    self.line(&format!("local {item} = {receiver}[{index}]"));
-                    let (text, _) =
-                        self.invoke_arg(closure, std::slice::from_ref(&item))?;
-                    self.line(&format!(
-                        "if not ({text}) then {rejected}[#{rejected} + 1] = {index} end"
-                    ));
-                    self.indent = self.indent.saturating_sub(1);
-                    self.line("end");
-                    self.line(&format!(
-                        "for {position} = #{rejected}, 1, -1 do table.remove({receiver}, {rejected}[{position}]) end"
-                    ));
+                    let index = Runtime::temp(emitter_ref);
+                    let rejected = Runtime::temp(emitter_ref);
+                    let position = Runtime::temp(emitter_ref);
+                    Runtime::line(
+                        emitter_ref,
+                        &format!("local {rejected} = {{}}"),
+                    );
+                    Runtime::line(
+                        emitter_ref,
+                        &format!("for {index} = 1, #{receiver} do"),
+                    );
+                    emitter_ref.indent = emitter_ref.indent.saturating_add(1);
+                    let item = Runtime::temp(emitter_ref);
+                    Runtime::line(
+                        emitter_ref,
+                        &format!("local {item} = {receiver}[{index}]"),
+                    );
+                    let (text, _) = Runtime::invoke_arg(
+                        emitter_ref,
+                        closure,
+                        std::slice::from_ref(&item),
+                    )?;
+                    Runtime::line(
+                        emitter_ref,
+                        &format!(
+                            "if not ({text}) then {rejected}[#{rejected} + 1] = {index} end"
+                        ),
+                    );
+                    emitter_ref.indent = emitter_ref.indent.saturating_sub(1);
+                    Runtime::line(emitter_ref, "end");
+                    Runtime::line(
+                        emitter_ref,
+                        &format!(
+                            "for {position} = #{rejected}, 1, -1 do table.remove({receiver}, {rejected}[{position}]) end"
+                        ),
+                    );
                 } else {
                     return Err(Error::at(
                         call.method.span(),
@@ -517,82 +575,113 @@ impl<'a> Emitter<'a> {
                     && args.is_empty() =>
             {
                 let location = call.method.span().start();
-                let indices = self.temp();
-                let left = self.temp();
-                let right = self.temp();
-                let sorted = self.temp();
-                let position = self.temp();
-                self.line(&format!("local {indices} = {{}}"));
-                self.line(&format!(
-                    "for {position} = 1, #{receiver} do {indices}[{position}] = {position} end"
-                ));
-                self.line(&format!(
-                    "table.sort({indices}, function({left}, {right})"
-                ));
-                self.indent = self.indent.saturating_add(1);
-                self.line(&format!(
-                    "local __ka, __kb = {receiver}[{left}], {receiver}[{right}]; if type(__ka) ~= \"string\" and type(__ka) ~= \"number\" then error(\"{module}:{line}:{column}: unsupported sort key\") end; if __ka < __kb then return true end",
-                    module = self.module,
-                    line = location.line,
-                    column = location.column + 1
-                ));
-                self.line("if __kb < __ka then return false end");
-                self.line(&format!("return {left} < {right}"));
-                self.indent = self.indent.saturating_sub(1);
-                self.line("end)");
-                self.line(&format!("local {sorted} = {{}}"));
-                self.line(&format!(
-                    "for {position} = 1, #{indices} do {sorted}[{position}] = {receiver}[{indices}[{position}]] end"
-                ));
-                self.line(&format!(
-                    "for {position} = 1, #{sorted} do {receiver}[{position}] = {sorted}[{position}] end"
-                ));
+                let indices = Runtime::temp(emitter_ref);
+                let left = Runtime::temp(emitter_ref);
+                let right = Runtime::temp(emitter_ref);
+                let sorted = Runtime::temp(emitter_ref);
+                let position = Runtime::temp(emitter_ref);
+                Runtime::line(emitter_ref, &format!("local {indices} = {{}}"));
+                Runtime::line(
+                    emitter_ref,
+                    &format!(
+                        "for {position} = 1, #{receiver} do {indices}[{position}] = {position} end"
+                    ),
+                );
+                Runtime::line(
+                    emitter_ref,
+                    &format!("table.sort({indices}, function({left}, {right})"),
+                );
+                emitter_ref.indent = emitter_ref.indent.saturating_add(1);
+                Runtime::line(
+                    emitter_ref,
+                    &format!(
+                        "local __ka, __kb = {receiver}[{left}], {receiver}[{right}]; if type(__ka) ~= \"string\" and type(__ka) ~= \"number\" then error(\"{module}:{line}:{column}: unsupported sort key\") end; if __ka < __kb then return true end",
+                        module = emitter_ref.module,
+                        line = location.line,
+                        column = location.column + 1
+                    ),
+                );
+                Runtime::line(
+                    emitter_ref,
+                    "if __kb < __ka then return false end",
+                );
+                Runtime::line(emitter_ref, &format!("return {left} < {right}"));
+                emitter_ref.indent = emitter_ref.indent.saturating_sub(1);
+                Runtime::line(emitter_ref, "end)");
+                Runtime::line(emitter_ref, &format!("local {sorted} = {{}}"));
+                Runtime::line(
+                    emitter_ref,
+                    &format!(
+                        "for {position} = 1, #{indices} do {sorted}[{position}] = {receiver}[{indices}[{position}]] end"
+                    ),
+                );
+                Runtime::line(
+                    emitter_ref,
+                    &format!(
+                        "for {position} = 1, #{sorted} do {receiver}[{position}] = {sorted}[{position}] end"
+                    ),
+                );
                 Ok((String::new(), Ty::VOID))
             }
             "sort_by"
                 if matches!(ty.base, Base::List | Base::Ops | Base::Value) =>
             {
                 let closure = arg(args, 0, call)?;
-                let indices = self.temp();
-                let left = self.temp();
-                let right = self.temp();
-                let sorted = self.temp();
-                let position = self.temp();
-                self.line(&format!("local {indices} = {{}}"));
-                self.line(&format!(
-                    "for {position} = 1, #{receiver} do {indices}[{position}] = {position} end"
-                ));
-                self.line(&format!(
-                    "table.sort({indices}, function({left}, {right})"
-                ));
-                self.indent = self.indent.saturating_add(1);
-                self.line("do");
-                self.indent = self.indent.saturating_add(1);
-                let (order, _) = self.invoke_arg(
+                let indices = Runtime::temp(emitter_ref);
+                let left = Runtime::temp(emitter_ref);
+                let right = Runtime::temp(emitter_ref);
+                let sorted = Runtime::temp(emitter_ref);
+                let position = Runtime::temp(emitter_ref);
+                Runtime::line(emitter_ref, &format!("local {indices} = {{}}"));
+                Runtime::line(
+                    emitter_ref,
+                    &format!(
+                        "for {position} = 1, #{receiver} do {indices}[{position}] = {position} end"
+                    ),
+                );
+                Runtime::line(
+                    emitter_ref,
+                    &format!("table.sort({indices}, function({left}, {right})"),
+                );
+                emitter_ref.indent = emitter_ref.indent.saturating_add(1);
+                Runtime::line(emitter_ref, "do");
+                emitter_ref.indent = emitter_ref.indent.saturating_add(1);
+                let (order, _) = Runtime::invoke_arg(
+                    emitter_ref,
                     closure,
                     &[
                         format!("{receiver}[{left}]"),
                         format!("{receiver}[{right}]"),
                     ],
                 )?;
-                self.line(&format!(
-                    "if ({order}) == \"Less\" then return true end"
-                ));
-                self.line(&format!(
-                    "if ({order}) == \"Greater\" then return false end"
-                ));
-                self.indent = self.indent.saturating_sub(1);
-                self.line("end");
-                self.line(&format!("return {left} < {right}"));
-                self.indent = self.indent.saturating_sub(1);
-                self.line("end)");
-                self.line(&format!("local {sorted} = {{}}"));
-                self.line(&format!(
-                    "for {position} = 1, #{indices} do {sorted}[{position}] = {receiver}[{indices}[{position}]] end"
-                ));
-                self.line(&format!(
-                    "for {position} = 1, #{sorted} do {receiver}[{position}] = {sorted}[{position}] end"
-                ));
+                Runtime::line(
+                    emitter_ref,
+                    &format!("if ({order}) == \"Less\" then return true end"),
+                );
+                Runtime::line(
+                    emitter_ref,
+                    &format!(
+                        "if ({order}) == \"Greater\" then return false end"
+                    ),
+                );
+                emitter_ref.indent = emitter_ref.indent.saturating_sub(1);
+                Runtime::line(emitter_ref, "end");
+                Runtime::line(emitter_ref, &format!("return {left} < {right}"));
+                emitter_ref.indent = emitter_ref.indent.saturating_sub(1);
+                Runtime::line(emitter_ref, "end)");
+                Runtime::line(emitter_ref, &format!("local {sorted} = {{}}"));
+                Runtime::line(
+                    emitter_ref,
+                    &format!(
+                        "for {position} = 1, #{indices} do {sorted}[{position}] = {receiver}[{indices}[{position}]] end"
+                    ),
+                );
+                Runtime::line(
+                    emitter_ref,
+                    &format!(
+                        "for {position} = 1, #{sorted} do {receiver}[{position}] = {sorted}[{position}] end"
+                    ),
+                );
                 Ok((String::new(), Ty::VOID))
             }
             "sort_by_key"
@@ -600,54 +689,80 @@ impl<'a> Emitter<'a> {
             {
                 let location = call.method.span().start();
                 let closure = arg(args, 0, call)?;
-                let indices = self.temp();
-                let keys = self.temp();
-                let left = self.temp();
-                let right = self.temp();
-                let sorted = self.temp();
-                let position = self.temp();
-                self.line(&format!("local {indices}, {keys} = {{}}, {{}}"));
-                self.line(&format!("for {position} = 1, #{receiver} do"));
-                self.indent = self.indent.saturating_add(1);
-                self.line("do");
-                self.indent = self.indent.saturating_add(1);
-                let (key, _) = self.invoke_arg(
+                let indices = Runtime::temp(emitter_ref);
+                let keys = Runtime::temp(emitter_ref);
+                let left = Runtime::temp(emitter_ref);
+                let right = Runtime::temp(emitter_ref);
+                let sorted = Runtime::temp(emitter_ref);
+                let position = Runtime::temp(emitter_ref);
+                Runtime::line(
+                    emitter_ref,
+                    &format!("local {indices}, {keys} = {{}}, {{}}"),
+                );
+                Runtime::line(
+                    emitter_ref,
+                    &format!("for {position} = 1, #{receiver} do"),
+                );
+                emitter_ref.indent = emitter_ref.indent.saturating_add(1);
+                Runtime::line(emitter_ref, "do");
+                emitter_ref.indent = emitter_ref.indent.saturating_add(1);
+                let (key, _) = Runtime::invoke_arg(
+                    emitter_ref,
                     closure,
                     std::slice::from_ref(&format!("{receiver}[{position}]")),
                 )?;
-                self.line(&format!(
-                    "if type({key}) ~= \"string\" and type({key}) ~= \"number\" then error(\"{}:{}:{}: unsupported sort key\") end; {keys}[{position}] = {key}",
-                    self.module,
-                    location.line,
-                    location.column + 1,
-                ));
-                self.indent = self.indent.saturating_sub(1);
-                self.line("end");
-                self.indent = self.indent.saturating_sub(1);
-                self.line("end");
-                self.line(&format!(
-                    "for {position} = 1, #{receiver} do {indices}[{position}] = {position} end"
-                ));
-                self.line(&format!(
-                    "table.sort({indices}, function({left}, {right})"
-                ));
-                self.indent = self.indent.saturating_add(1);
-                self.line(&format!(
-                    "if ({keys}[{left}]) < ({keys}[{right}]) then return true end"
-                ));
-                self.line(&format!(
-                    "if ({keys}[{right}]) < ({keys}[{left}]) then return false end"
-                ));
-                self.line(&format!("return {left} < {right}"));
-                self.indent = self.indent.saturating_sub(1);
-                self.line("end)");
-                self.line(&format!("local {sorted} = {{}}"));
-                self.line(&format!(
-                    "for {position} = 1, #{indices} do {sorted}[{position}] = {receiver}[{indices}[{position}]] end"
-                ));
-                self.line(&format!(
-                    "for {position} = 1, #{sorted} do {receiver}[{position}] = {sorted}[{position}] end"
-                ));
+                Runtime::line(
+                    emitter_ref,
+                    &format!(
+                        "if type({key}) ~= \"string\" and type({key}) ~= \"number\" then error(\"{}:{}:{}: unsupported sort key\") end; {keys}[{position}] = {key}",
+                        emitter_ref.module,
+                        location.line,
+                        location.column + 1,
+                    ),
+                );
+                emitter_ref.indent = emitter_ref.indent.saturating_sub(1);
+                Runtime::line(emitter_ref, "end");
+                emitter_ref.indent = emitter_ref.indent.saturating_sub(1);
+                Runtime::line(emitter_ref, "end");
+                Runtime::line(
+                    emitter_ref,
+                    &format!(
+                        "for {position} = 1, #{receiver} do {indices}[{position}] = {position} end"
+                    ),
+                );
+                Runtime::line(
+                    emitter_ref,
+                    &format!("table.sort({indices}, function({left}, {right})"),
+                );
+                emitter_ref.indent = emitter_ref.indent.saturating_add(1);
+                Runtime::line(
+                    emitter_ref,
+                    &format!(
+                        "if ({keys}[{left}]) < ({keys}[{right}]) then return true end"
+                    ),
+                );
+                Runtime::line(
+                    emitter_ref,
+                    &format!(
+                        "if ({keys}[{right}]) < ({keys}[{left}]) then return false end"
+                    ),
+                );
+                Runtime::line(emitter_ref, &format!("return {left} < {right}"));
+                emitter_ref.indent = emitter_ref.indent.saturating_sub(1);
+                Runtime::line(emitter_ref, "end)");
+                Runtime::line(emitter_ref, &format!("local {sorted} = {{}}"));
+                Runtime::line(
+                    emitter_ref,
+                    &format!(
+                        "for {position} = 1, #{indices} do {sorted}[{position}] = {receiver}[{indices}[{position}]] end"
+                    ),
+                );
+                Runtime::line(
+                    emitter_ref,
+                    &format!(
+                        "for {position} = 1, #{sorted} do {receiver}[{position}] = {sorted}[{position}] end"
+                    ),
+                );
                 Ok((String::new(), Ty::VOID))
             }
             "sort_unstable_by" | "sort_unstable_by_key" => {
@@ -660,40 +775,56 @@ impl<'a> Emitter<'a> {
             }
             "then" if matches!(args.first(), Some(Expr::Closure(_))) => {
                 let closure = arg(args, 0, call)?;
-                let flag = self.temp();
-                let result = self.temp();
-                self.line(&format!("local {flag} = {receiver}"));
-                self.line(&format!("local {result}"));
-                self.line(&format!("if {flag} then"));
-                self.indent = self.indent.saturating_add(1);
-                let (text, value_ty) = self.invoke_arg(closure, &[])?;
-                self.line(&format!("{result} = {text}"));
-                self.indent = self.indent.saturating_sub(1);
-                self.line("end");
+                let flag = Runtime::temp(emitter_ref);
+                let result = Runtime::temp(emitter_ref);
+                Runtime::line(
+                    emitter_ref,
+                    &format!("local {flag} = {receiver}"),
+                );
+                Runtime::line(emitter_ref, &format!("local {result}"));
+                Runtime::line(emitter_ref, &format!("if {flag} then"));
+                emitter_ref.indent = emitter_ref.indent.saturating_add(1);
+                let (text, value_ty) =
+                    Runtime::invoke_arg(emitter_ref, closure, &[])?;
+                Runtime::line(emitter_ref, &format!("{result} = {text}"));
+                emitter_ref.indent = emitter_ref.indent.saturating_sub(1);
+                Runtime::line(emitter_ref, "end");
                 Ok((result, Ty::opt(value_ty.base)))
             }
             "then_with" => {
                 let closure = arg(args, 0, call)?;
-                let order = self.temp();
-                self.line(&format!("local {order} = {receiver}"));
-                self.line(&format!("if {order} == \"Equal\" then"));
-                self.indent = self.indent.saturating_add(1);
-                let (text, _) = self.invoke_arg(closure, &[])?;
-                self.line(&format!("{order} = {text}"));
-                self.indent = self.indent.saturating_sub(1);
-                self.line("end");
+                let order = Runtime::temp(emitter_ref);
+                Runtime::line(
+                    emitter_ref,
+                    &format!("local {order} = {receiver}"),
+                );
+                Runtime::line(
+                    emitter_ref,
+                    &format!("if {order} == \"Equal\" then"),
+                );
+                emitter_ref.indent = emitter_ref.indent.saturating_add(1);
+                let (text, _) = Runtime::invoke_arg(emitter_ref, closure, &[])?;
+                Runtime::line(emitter_ref, &format!("{order} = {text}"));
+                emitter_ref.indent = emitter_ref.indent.saturating_sub(1);
+                Runtime::line(emitter_ref, "end");
                 Ok((order, Ty::VALUE))
             }
             "reverse" if ty.base == Base::Value => {
-                let order = self.temp();
+                let order = Runtime::temp(emitter_ref);
                 let mapping = "(function(__o) if __o == \"Less\" then return \"Greater\" elseif __o == \"Greater\" then return \"Less\" end return __o end)";
-                self.line(&format!("local {order} = {mapping}({receiver})"));
+                Runtime::line(
+                    emitter_ref,
+                    &format!("local {order} = {mapping}({receiver})"),
+                );
                 Ok((order, Ty::VALUE))
             }
             "then_some" => {
-                let value = self.expr(arg(args, 0, call)?)?.0;
-                let stored = self.temp();
-                self.line(&format!("local {stored} = {value}"));
+                let value = Runtime::expr(emitter_ref, arg(args, 0, call)?)?.0;
+                let stored = Runtime::temp(emitter_ref);
+                Runtime::line(
+                    emitter_ref,
+                    &format!("local {stored} = {value}"),
+                );
                 Ok((
                     format!(
                         "(function() if {receiver} then return {stored} end end)()"
@@ -703,23 +834,32 @@ impl<'a> Emitter<'a> {
             }
             "is_none_or" => {
                 let closure = arg(args, 0, call)?;
-                let value = self.temp();
-                let result = self.temp();
-                self.line(&format!("local {value} = {receiver}"));
-                self.line(&format!("local {result} = true"));
-                self.line(&format!("if {value} ~= nil then"));
-                self.indent = self.indent.saturating_add(1);
-                let (text, _) =
-                    self.invoke_arg(closure, std::slice::from_ref(&value))?;
-                self.line(&format!("{result} = {text}"));
-                self.indent = self.indent.saturating_sub(1);
-                self.line("end");
+                let value = Runtime::temp(emitter_ref);
+                let result = Runtime::temp(emitter_ref);
+                Runtime::line(
+                    emitter_ref,
+                    &format!("local {value} = {receiver}"),
+                );
+                Runtime::line(emitter_ref, &format!("local {result} = true"));
+                Runtime::line(emitter_ref, &format!("if {value} ~= nil then"));
+                emitter_ref.indent = emitter_ref.indent.saturating_add(1);
+                let (text, _) = Runtime::invoke_arg(
+                    emitter_ref,
+                    closure,
+                    std::slice::from_ref(&value),
+                )?;
+                Runtime::line(emitter_ref, &format!("{result} = {text}"));
+                emitter_ref.indent = emitter_ref.indent.saturating_sub(1);
+                Runtime::line(emitter_ref, "end");
                 Ok((result, Ty::BOOL))
             }
             "or" if ty.optional => {
-                let other = self.expr(arg(args, 0, call)?)?.0;
-                let value = self.temp();
-                self.line(&format!("local {value} = {receiver}"));
+                let other = Runtime::expr(emitter_ref, arg(args, 0, call)?)?.0;
+                let value = Runtime::temp(emitter_ref);
+                Runtime::line(
+                    emitter_ref,
+                    &format!("local {value} = {receiver}"),
+                );
                 Ok((
                     format!(
                         "(function() if {value} ~= nil then return {value} end return {other} end)()"
@@ -732,7 +872,7 @@ impl<'a> Emitter<'a> {
             "is_ok" => Ok((format!("({receiver} ~= nil)"), Ty::BOOL)),
             "is_err" => Ok((format!("({receiver} == nil)"), Ty::BOOL)),
             "join" if args.len() == 1 => {
-                let part = self.expr(arg(args, 0, call)?)?.0;
+                let part = Runtime::expr(emitter_ref, arg(args, 0, call)?)?.0;
                 if ty.base == Base::List {
                     return Ok(Some((
                         format!("table.concat({receiver}, {part})"),
@@ -740,7 +880,7 @@ impl<'a> Emitter<'a> {
                     )));
                 }
                 if ty.base != Base::Str {
-                    self.uses_join = true;
+                    emitter_ref.uses_join = true;
                     return Ok(Some((
                         format!("join({receiver}, {part})"),
                         Ty::STR,
@@ -749,10 +889,13 @@ impl<'a> Emitter<'a> {
                 Ok((super::path::path_join(receiver, &part), Ty::PATH))
             }
             "values" if matches!(ty.base, Base::Value | Base::Table) => {
-                let values = self.temp();
-                self.line(&format!(
-                    "local {values} = (function() local __keys = {{}} for __key in pairs({receiver}) do __keys[#__keys + 1] = __key end table.sort(__keys, function(a, b) return tostring(a) < tostring(b) end) local __out = {{}} for __index, __key in ipairs(__keys) do __out[__index] = {receiver}[__key] end __out.__next = 1; return __out end)()"
-                ));
+                let values = Runtime::temp(emitter_ref);
+                Runtime::line(
+                    emitter_ref,
+                    &format!(
+                        "local {values} = (function() local __keys = {{}} for __key in pairs({receiver}) do __keys[#__keys + 1] = __key end table.sort(__keys, function(a, b) return tostring(a) < tostring(b) end) local __out = {{}} for __index, __key in ipairs(__keys) do __out[__index] = {receiver}[__key] end __out.__next = 1; return __out end)()"
+                    ),
+                );
                 Ok((values, Ty::LIST))
             }
             "iter" | "into_iter"
@@ -776,45 +919,69 @@ impl<'a> Emitter<'a> {
             }
             "iter" | "into_iter" | "values" => Ok((receiver.to_owned(), ty)),
             "next" => {
-                let staged = self.temp();
-                self.line(&format!("local {staged} = {receiver}"));
+                let staged = Runtime::temp(emitter_ref);
+                Runtime::line(
+                    emitter_ref,
+                    &format!("local {staged} = {receiver}"),
+                );
                 let receiver = staged.clone();
-                let value = self.temp();
-                let meta = self.temp();
-                let mark = self.temp();
-                let index = self.temp();
-                self.line(&format!("local {meta} = getmetatable({receiver})"));
-                self.line(&format!(
-                    "local {mark} = type({meta}) == \"table\" and {meta}.{CURSOR_MARKER} or nil"
-                ));
-                self.line(&format!("local {index}"));
-                self.line(&format!("if {mark} ~= nil then"));
-                self.indent = self.indent.saturating_add(1);
-                self.line(&format!("{index} = {mark} + 1"));
-                self.indent = self.indent.saturating_sub(1);
-                self.line("else");
-                self.indent = self.indent.saturating_add(1);
-                self.line(&format!("{index} = {receiver}.__next or 1"));
-                self.indent = self.indent.saturating_sub(1);
-                self.line("end");
-                self.line(&format!("local {value} = {receiver}[{index}]"));
-                self.line(&format!("if {value} ~= nil then"));
-                self.indent = self.indent.saturating_add(1);
-                self.line(&format!(
-                    "if type({meta}) == \"table\" and {meta}.{CURSOR_MARKER} ~= nil then"
-                ));
-                self.indent = self.indent.saturating_add(1);
-                self.line(&format!("{meta}.{CURSOR_MARKER} = {index}"));
-                self.indent = self.indent.saturating_sub(1);
-                self.line("else");
-                self.indent = self.indent.saturating_add(1);
-                self.line(&format!(
-                    "if {receiver}.__next ~= nil then {receiver}.__next = {index} + 1 end"
-                ));
-                self.indent = self.indent.saturating_sub(1);
-                self.line("end");
-                self.indent = self.indent.saturating_sub(1);
-                self.line("end");
+                let value = Runtime::temp(emitter_ref);
+                let meta = Runtime::temp(emitter_ref);
+                let mark = Runtime::temp(emitter_ref);
+                let index = Runtime::temp(emitter_ref);
+                Runtime::line(
+                    emitter_ref,
+                    &format!("local {meta} = getmetatable({receiver})"),
+                );
+                Runtime::line(
+                    emitter_ref,
+                    &format!(
+                        "local {mark} = type({meta}) == \"table\" and {meta}.{CURSOR_MARKER} or nil"
+                    ),
+                );
+                Runtime::line(emitter_ref, &format!("local {index}"));
+                Runtime::line(emitter_ref, &format!("if {mark} ~= nil then"));
+                emitter_ref.indent = emitter_ref.indent.saturating_add(1);
+                Runtime::line(emitter_ref, &format!("{index} = {mark} + 1"));
+                emitter_ref.indent = emitter_ref.indent.saturating_sub(1);
+                Runtime::line(emitter_ref, "else");
+                emitter_ref.indent = emitter_ref.indent.saturating_add(1);
+                Runtime::line(
+                    emitter_ref,
+                    &format!("{index} = {receiver}.__next or 1"),
+                );
+                emitter_ref.indent = emitter_ref.indent.saturating_sub(1);
+                Runtime::line(emitter_ref, "end");
+                Runtime::line(
+                    emitter_ref,
+                    &format!("local {value} = {receiver}[{index}]"),
+                );
+                Runtime::line(emitter_ref, &format!("if {value} ~= nil then"));
+                emitter_ref.indent = emitter_ref.indent.saturating_add(1);
+                Runtime::line(
+                    emitter_ref,
+                    &format!(
+                        "if type({meta}) == \"table\" and {meta}.{CURSOR_MARKER} ~= nil then"
+                    ),
+                );
+                emitter_ref.indent = emitter_ref.indent.saturating_add(1);
+                Runtime::line(
+                    emitter_ref,
+                    &format!("{meta}.{CURSOR_MARKER} = {index}"),
+                );
+                emitter_ref.indent = emitter_ref.indent.saturating_sub(1);
+                Runtime::line(emitter_ref, "else");
+                emitter_ref.indent = emitter_ref.indent.saturating_add(1);
+                Runtime::line(
+                    emitter_ref,
+                    &format!(
+                        "if {receiver}.__next ~= nil then {receiver}.__next = {index} + 1 end"
+                    ),
+                );
+                emitter_ref.indent = emitter_ref.indent.saturating_sub(1);
+                Runtime::line(emitter_ref, "end");
+                emitter_ref.indent = emitter_ref.indent.saturating_sub(1);
+                Runtime::line(emitter_ref, "end");
                 let element = ty.element.unwrap_or(Base::Value);
                 Ok((value, Ty::opt(element)))
             }
@@ -822,81 +989,128 @@ impl<'a> Emitter<'a> {
                 Ok((receiver.to_owned(), Ty::VALUE))
             }
             "clear" => {
-                self.line(&format!("table.clear({receiver})"));
+                Runtime::line(emitter_ref, &format!("table.clear({receiver})"));
                 Ok((String::new(), Ty::VOID))
             }
             "insert" if args.len() == 1 => {
-                let value = self.expr(arg(args, 0, call)?)?.0;
-                self.line(&format!("{receiver}[{value}] = true"));
+                let value = Runtime::expr(emitter_ref, arg(args, 0, call)?)?.0;
+                Runtime::line(
+                    emitter_ref,
+                    &format!("{receiver}[{value}] = true"),
+                );
                 Ok((String::new(), Ty::VOID))
             }
             "insert" if args.len() == 2 => {
-                let key = self.expr(arg(args, 0, call)?)?.0;
+                let key = Runtime::expr(emitter_ref, arg(args, 0, call)?)?.0;
                 let item = arg(args, 1, call)?;
-                let (value, value_ty) = self.expr(item)?;
+                let (value, value_ty) = Runtime::expr(emitter_ref, item)?;
                 reject_null(
                     &value,
                     value_ty,
                     item.span(),
                     "insert",
-                    self.strict(),
-                    self.proven_present(item),
+                    Runtime::strict(emitter_ref),
+                    Runtime::proven_present(emitter_ref, item),
                 )?;
                 if ty.base != Base::Table {
-                    self.line(&format!(
-                        "table.insert({receiver}, ({key}) + 1, {value})"
-                    ));
+                    Runtime::line(
+                        emitter_ref,
+                        &format!(
+                            "table.insert({receiver}, ({key}) + 1, {value})"
+                        ),
+                    );
                     return Ok(Some((String::new(), Ty::VOID)));
                 }
-                if self.in_statement {
-                    self.line(&format!("{receiver}[{key}] = {value}"));
+                if emitter_ref.in_statement {
+                    Runtime::line(
+                        emitter_ref,
+                        &format!("{receiver}[{key}] = {value}"),
+                    );
                     return Ok(Some((String::new(), Ty::VOID)));
                 }
-                let previous = self.temp();
-                self.line(&format!("local {previous} = {receiver}[{key}]"));
-                self.line(&format!("{receiver}[{key}] = {value}"));
+                let previous = Runtime::temp(emitter_ref);
+                Runtime::line(
+                    emitter_ref,
+                    &format!("local {previous} = {receiver}[{key}]"),
+                );
+                Runtime::line(
+                    emitter_ref,
+                    &format!("{receiver}[{key}] = {value}"),
+                );
                 Ok((previous, Ty::OPT_VALUE))
             }
             "remove" if args.len() == 1 => {
-                let (key, key_ty) = self.expr(arg(args, 0, call)?)?;
-                let removed = self.temp();
+                let (key, key_ty) =
+                    Runtime::expr(emitter_ref, arg(args, 0, call)?)?;
+                let removed = Runtime::temp(emitter_ref);
                 if ty.base == Base::Table {
-                    self.line(&format!("local {removed} = {receiver}[{key}]"));
-                    self.line(&format!("{receiver}[{key}] = nil"));
+                    Runtime::line(
+                        emitter_ref,
+                        &format!("local {removed} = {receiver}[{key}]"),
+                    );
+                    Runtime::line(
+                        emitter_ref,
+                        &format!("{receiver}[{key}] = nil"),
+                    );
                     return Ok(Some((removed, Ty::OPT_VALUE)));
                 }
                 if ty.base == Base::List && key_ty.base == Base::Int {
-                    self.line(&format!(
-                        "local {removed} = table.remove({receiver}, ({key}) + 1)"
-                    ));
+                    Runtime::line(
+                        emitter_ref,
+                        &format!(
+                            "local {removed} = table.remove({receiver}, ({key}) + 1)"
+                        ),
+                    );
                     return Ok(Some((removed, Ty::VALUE)));
                 }
                 if key_ty.base != Base::Int {
-                    self.line(&format!("local {removed} = {receiver}[{key}]"));
-                    self.line(&format!("{receiver}[{key}] = nil"));
+                    Runtime::line(
+                        emitter_ref,
+                        &format!("local {removed} = {receiver}[{key}]"),
+                    );
+                    Runtime::line(
+                        emitter_ref,
+                        &format!("{receiver}[{key}] = nil"),
+                    );
                     return Ok(Some((removed, Ty::OPT_VALUE)));
                 }
                 // A JSON object key is a string, so an integer key on a value
                 // whose container kind is not known indexes an array.
-                self.line(&format!(
-                    "local {removed} = table.remove({receiver}, ({key}) + 1)"
-                ));
+                Runtime::line(
+                    emitter_ref,
+                    &format!(
+                        "local {removed} = table.remove({receiver}, ({key}) + 1)"
+                    ),
+                );
                 Ok((removed, Ty::VALUE))
             }
             "expect" => {
-                let (message, _) = self.expr(arg(args, 0, call)?)?;
-                let value = self.temp();
+                let (message, _) =
+                    Runtime::expr(emitter_ref, arg(args, 0, call)?)?;
+                let value = Runtime::temp(emitter_ref);
                 if ty.result {
-                    let error = self.temp();
-                    self.line(&format!("local {value}, {error} = {receiver}"));
-                    self.line(&format!(
-                        "if {error} ~= nil then error(tostring({message})) end"
-                    ));
+                    let error = Runtime::temp(emitter_ref);
+                    Runtime::line(
+                        emitter_ref,
+                        &format!("local {value}, {error} = {receiver}"),
+                    );
+                    Runtime::line(
+                        emitter_ref,
+                        &format!(
+                            "if {error} ~= nil then error(tostring({message})) end"
+                        ),
+                    );
                 } else {
-                    self.line(&format!("local {value} = {receiver}"));
-                    self.line(&format!(
-                        "if {value} == nil then error(tostring({message})) end"
-                    ));
+                    Runtime::line(
+                        emitter_ref,
+                        &format!("local {value} = {receiver}"),
+                    );
+                    Runtime::line(
+                        emitter_ref,
+                        &format!(
+                            "if {value} == nil then error(tostring({message})) end"
+                        ),
+                    );
                 }
                 Ok((value, Ty::new(ty.base)))
             }
@@ -927,7 +1141,7 @@ impl<'a> Emitter<'a> {
                 let span = call.method.span().start();
                 let location = format!(
                     "{}.rs:{}:{}",
-                    self.module,
+                    emitter_ref.module,
                     span.line,
                     span.column + 1
                 );
@@ -954,9 +1168,12 @@ impl<'a> Emitter<'a> {
                 Ok((body, Ty::result(parsed_ty.base)))
             }
             "ok" if ty.result => {
-                let value = self.temp();
-                let error = self.temp();
-                self.line(&format!("local {value}, {error} = {receiver}"));
+                let value = Runtime::temp(emitter_ref);
+                let error = Runtime::temp(emitter_ref);
+                Runtime::line(
+                    emitter_ref,
+                    &format!("local {value}, {error} = {receiver}"),
+                );
                 Ok((value, Ty::opt(ty.base)))
             }
             "ok" => Ok((
@@ -969,32 +1186,41 @@ impl<'a> Emitter<'a> {
             "get_or_insert" | "get_or_insert_with" => {
                 let value = arg(args, 0, call)?;
                 let (text, value_ty) = if method == "get_or_insert" {
-                    self.expr(value)?
+                    Runtime::expr(emitter_ref, value)?
                 } else {
-                    self.invoke_arg(value, &[])?
+                    Runtime::invoke_arg(emitter_ref, value, &[])?
                 };
-                self.line(&format!("if {receiver} == nil then"));
-                self.indent = self.indent.saturating_add(1);
+                Runtime::line(
+                    emitter_ref,
+                    &format!("if {receiver} == nil then"),
+                );
+                emitter_ref.indent = emitter_ref.indent.saturating_add(1);
                 if text.is_empty() || value_ty.base == Base::Void {
-                    self.line(&format!("{receiver} = true"));
+                    Runtime::line(emitter_ref, &format!("{receiver} = true"));
                 } else {
-                    self.line(&format!("{receiver} = {text}"));
+                    Runtime::line(emitter_ref, &format!("{receiver} = {text}"));
                 }
-                self.indent = self.indent.saturating_sub(1);
-                self.line("end");
+                emitter_ref.indent = emitter_ref.indent.saturating_sub(1);
+                Runtime::line(emitter_ref, "end");
                 Ok((receiver.to_owned(), value_ty))
             }
             "unwrap" if ty.result => {
-                let value = self.temp();
-                let error = self.temp();
-                self.line(&format!("local {value}, {error} = {receiver}"));
-                self.line(&format!(
-                    "if {error} ~= nil then error(tostring({error})) end"
-                ));
+                let value = Runtime::temp(emitter_ref);
+                let error = Runtime::temp(emitter_ref);
+                Runtime::line(
+                    emitter_ref,
+                    &format!("local {value}, {error} = {receiver}"),
+                );
+                Runtime::line(
+                    emitter_ref,
+                    &format!(
+                        "if {error} ~= nil then error(tostring({error})) end"
+                    ),
+                );
                 Ok((value, Ty::new(ty.base)))
             }
             "unwrap" => {
-                self.uses_unwrap = true;
+                emitter_ref.uses_unwrap = true;
                 Ok((format!("unwrap({receiver})"), Ty::new(ty.base)))
             }
             "unwrap_or" => {
@@ -1010,43 +1236,62 @@ impl<'a> Emitter<'a> {
                         Some(name) if name.ends_with("Ordering::Greater") => {
                             ("\"Greater\"".to_owned(), Ty::VALUE)
                         }
-                        _ => self.expr(fallback)?,
+                        _ => Runtime::expr(emitter_ref, fallback)?,
                     };
                 if !ty.result
                     && (ty.base == Base::Bool || default_ty.base == Base::Bool)
                 {
-                    self.uses_bool_or = true;
+                    emitter_ref.uses_bool_or = true;
                     return Ok(Some((
                         format!("bool_or({receiver}, {default})"),
                         Ty::BOOL,
                     )));
                 }
                 if ty.result {
-                    let value = self.temp();
-                    let error = self.temp();
-                    let result = self.temp();
-                    self.line(&format!("local {value}, {error} = {receiver}"));
-                    self.line(&format!("local {result} = {value}"));
-                    self.line(&format!(
-                        "if {error} ~= nil then {result} = {default} end"
-                    ));
+                    let value = Runtime::temp(emitter_ref);
+                    let error = Runtime::temp(emitter_ref);
+                    let result = Runtime::temp(emitter_ref);
+                    Runtime::line(
+                        emitter_ref,
+                        &format!("local {value}, {error} = {receiver}"),
+                    );
+                    Runtime::line(
+                        emitter_ref,
+                        &format!("local {result} = {value}"),
+                    );
+                    Runtime::line(
+                        emitter_ref,
+                        &format!(
+                            "if {error} ~= nil then {result} = {default} end"
+                        ),
+                    );
                     return Ok(Some((
                         result,
                         Ty::new(wider(ty, default_ty).base),
                     )));
                 }
-                let value = self.temp();
-                let result = self.temp();
-                self.line(&format!("local {value} = {receiver}"));
+                let value = Runtime::temp(emitter_ref);
+                let result = Runtime::temp(emitter_ref);
+                Runtime::line(
+                    emitter_ref,
+                    &format!("local {value} = {receiver}"),
+                );
                 if ty.base == Base::Value || default_ty.base == Base::Value {
-                    self.line(&format!("local {result} = {value}"));
-                    self.line(&format!(
-                        "if {value} == nil then {result} = {default} end"
-                    ));
+                    Runtime::line(
+                        emitter_ref,
+                        &format!("local {result} = {value}"),
+                    );
+                    Runtime::line(
+                        emitter_ref,
+                        &format!(
+                            "if {value} == nil then {result} = {default} end"
+                        ),
+                    );
                 } else {
-                    self.line(&format!(
-                        "local {result} = {value} or {default}"
-                    ));
+                    Runtime::line(
+                        emitter_ref,
+                        &format!("local {result} = {value} or {default}"),
+                    );
                 }
                 let mut out = Ty::new(wider(ty, default_ty).base);
                 out.null = default == "nil" && ty.null;
@@ -1065,30 +1310,49 @@ impl<'a> Emitter<'a> {
                     })?.to_owned()
                 };
                 if ty.result {
-                    let value = self.temp();
-                    let error = self.temp();
-                    let result = self.temp();
-                    self.line(&format!("local {value}, {error} = {receiver}"));
-                    self.line(&format!("local {result} = {value}"));
-                    self.line(&format!(
-                        "if {error} ~= nil then {result} = {default} end"
-                    ));
+                    let value = Runtime::temp(emitter_ref);
+                    let error = Runtime::temp(emitter_ref);
+                    let result = Runtime::temp(emitter_ref);
+                    Runtime::line(
+                        emitter_ref,
+                        &format!("local {value}, {error} = {receiver}"),
+                    );
+                    Runtime::line(
+                        emitter_ref,
+                        &format!("local {result} = {value}"),
+                    );
+                    Runtime::line(
+                        emitter_ref,
+                        &format!(
+                            "if {error} ~= nil then {result} = {default} end"
+                        ),
+                    );
                     let mut out = Ty::new(ty.base);
                     out.null = nil_default && ty.null;
                     return Ok(Some((result, out)));
                 }
-                let value = self.temp();
-                let result = self.temp();
-                self.line(&format!("local {value} = {receiver}"));
+                let value = Runtime::temp(emitter_ref);
+                let result = Runtime::temp(emitter_ref);
+                Runtime::line(
+                    emitter_ref,
+                    &format!("local {value} = {receiver}"),
+                );
                 if ty.base == Base::Bool || ty.base == Base::Value {
-                    self.line(&format!("local {result} = {value}"));
-                    self.line(&format!(
-                        "if {value} == nil then {result} = {default} end"
-                    ));
+                    Runtime::line(
+                        emitter_ref,
+                        &format!("local {result} = {value}"),
+                    );
+                    Runtime::line(
+                        emitter_ref,
+                        &format!(
+                            "if {value} == nil then {result} = {default} end"
+                        ),
+                    );
                 } else {
-                    self.line(&format!(
-                        "local {result} = {value} or {default}"
-                    ));
+                    Runtime::line(
+                        emitter_ref,
+                        &format!("local {result} = {value} or {default}"),
+                    );
                 }
                 let mut out = Ty::new(ty.base);
                 out.null = nil_default && ty.null;
@@ -1096,11 +1360,11 @@ impl<'a> Emitter<'a> {
             }
             "len" => Ok((format!("#{receiver}"), Ty::INT)),
             "is_empty" if ty.base == Base::Table => {
-                self.uses_count_keys = true;
+                emitter_ref.uses_count_keys = true;
                 Ok((format!("(count_keys({receiver}) == 0)"), Ty::BOOL))
             }
             "is_empty" if ty.base == Base::Value => {
-                self.uses_count_keys = true;
+                emitter_ref.uses_count_keys = true;
                 Ok((
                     format!(
                         "((type({receiver}) == \"table\" and count_keys({receiver}) == 0) or (type({receiver}) == \"string\" and #{receiver} == 0))"
@@ -1110,7 +1374,8 @@ impl<'a> Emitter<'a> {
             }
             "is_empty" => Ok((format!("(#{receiver} == 0)"), Ty::BOOL)),
             "get" | "get_mut" => {
-                let (key, key_ty) = self.expr(arg(args, 0, call)?)?;
+                let (key, key_ty) =
+                    Runtime::expr(emitter_ref, arg(args, 0, call)?)?;
                 if ty.base == Base::Bytes && key_ty.base == Base::Int {
                     return Err(Error::at(
                         call.method.span(),
@@ -1126,27 +1391,34 @@ impl<'a> Emitter<'a> {
             "push" if ty.base == Base::Ops => {
                 let value = arg(args, 0, call)?;
                 if is_op_expr(value) {
-                    self.op_expr(value)?;
+                    Runtime::op_expr(emitter_ref, value)?;
                 } else {
-                    let (text, value_ty) = self.expr(value)?;
+                    let (text, value_ty) = Runtime::expr(emitter_ref, value)?;
                     reject_null(
                         &text,
                         value_ty,
                         value.span(),
                         "push",
-                        self.strict(),
-                        self.proven_present(value),
+                        Runtime::strict(emitter_ref),
+                        Runtime::proven_present(emitter_ref, value),
                     )?;
-                    self.line(&format!("table.insert({receiver}, {text})"));
+                    Runtime::line(
+                        emitter_ref,
+                        &format!("table.insert({receiver}, {text})"),
+                    );
                 }
                 Ok((String::new(), Ty::VOID))
             }
             "extend" => {
-                let (value, _) = self.expr(arg(args, 0, call)?)?;
-                let item = self.temp();
-                self.line(&format!(
-                    "for _, {item} in ipairs({value}) do {receiver}[#({receiver}) + 1] = {item} end"
-                ));
+                let (value, _) =
+                    Runtime::expr(emitter_ref, arg(args, 0, call)?)?;
+                let item = Runtime::temp(emitter_ref);
+                Runtime::line(
+                    emitter_ref,
+                    &format!(
+                        "for _, {item} in ipairs({value}) do {receiver}[#({receiver}) + 1] = {item} end"
+                    ),
+                );
                 Ok((String::new(), Ty::VOID))
             }
             _ => return Ok(None),

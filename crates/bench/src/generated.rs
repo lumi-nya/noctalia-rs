@@ -195,6 +195,17 @@ impl Plan {
             Side::Handwritten => self.handwritten_entry,
         }
     }
+
+    fn renders_on_load(&self) -> bool {
+        self.kind.renders_on_load()
+    }
+
+    fn load_event(&self) -> &'static str {
+        match self.kind {
+            EntryKind::Service | EntryKind::Shortcut => "load",
+            _ => self.kind.update_event(),
+        }
+    }
 }
 
 /// On the two small fixtures the ~2 us dispatch floor dominates: the generated
@@ -494,11 +505,8 @@ fn validate_event(fixture: &Fixture, event: &str, dir: &Path) -> Result<()> {
     }
 
     let mut native = Vec::new();
-    if fixture.plan.kind.renders_on_load() {
-        let load_event = match fixture.plan.kind {
-            EntryKind::Service | EntryKind::Shortcut => "load",
-            _ => fixture.plan.kind.update_event(),
-        };
+    if fixture.plan.renders_on_load() {
+        let load_event = fixture.plan.load_event();
         let load = context(
             (fixture.workload(), load_event),
             dir,

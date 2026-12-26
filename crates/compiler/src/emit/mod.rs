@@ -7,6 +7,7 @@
 //! the native boundary, `inline.rs` helper inlining, `constants.rs` constants
 //! and statics, and `types.rs` the type model.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::strict;
@@ -30,1388 +31,1210 @@ use crate::{
 
 mod batch;
 mod calls;
-mod config;
-mod constants;
+mod core;
 mod expressions;
 mod handles;
 mod inline;
 mod local;
-mod macros;
 mod methods;
 mod native;
 mod ops;
 mod props;
-mod state;
 mod statements;
-pub(super) mod timers;
-mod types;
+pub(super) mod support;
+pub(super) mod types;
+pub(crate) use support::timers;
+
+pub(crate) use core::*;
+use methods::number::{Width, WidthScope};
+
+pub(crate) struct Runtime;
 
 #[allow(unused_imports)]
 use {
-    batch::*, calls::*, config::*, expressions::*, inline::*, local::*,
-    macros::*, methods::*, native::*, ops::*, props::*, state::*,
-    statements::*, types::*,
+    batch::*, calls::*, expressions::*, inline::*, local::*, methods::*,
+    native::*, ops::*, props::*, statements::*, support::*, types::*,
 };
 
 pub(crate) use handles::runtime as handles_runtime;
-pub(crate) use inline::Helper;
-pub(crate) use native::{forced_native, native_runtime, stub_source};
-
-/// Whether a declared type proves a byte slice: `&[u8]`, `[u8; N]`, or a
-/// `Box`/`Rc`/`Arc`/`Cow`/`Vec` wrapping one of those.
-pub(super) fn declared_byte_slice_type(ty: &Type) -> bool {
-    fn is_u8(ty: &Type) -> bool {
-        match ty {
-            Type::Reference(reference) => is_u8(&reference.elem),
-            Type::Paren(paren) => is_u8(&paren.elem),
-            Type::Group(group) => is_u8(&group.elem),
-            Type::Path(path) => path
-                .path
-                .segments
-                .last()
-                .is_some_and(|segment| segment.ident == "u8"),
-            _ => false,
-        }
+pub(crate) use native::{native_runtime, stub_source};
+impl Runtime {
+    /// Emits a maximal run of adjacent native calls as one helper request.
+    ///
+    /// Returns the number of statements consumed. A call qualifies only when
+    /// the binding is a plain local and every argument is a literal or an
+    /// existing local, so argument evaluation stays ahead of the request in
+    /// exactly the same order as the unbatched calls. Calls run in order on
+    /// the helper, so a call that uses an earlier result splits the batch.
+    pub(crate) fn native_batch<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        stmts: &[Stmt],
+    ) -> Result<usize, Error> {
+        Runtime::native_batch_rt(emitter_ref, stmts)
     }
-    match ty {
-        Type::Reference(reference) => declared_byte_slice_type(&reference.elem),
-        Type::Paren(paren) => declared_byte_slice_type(&paren.elem),
-        Type::Group(group) => declared_byte_slice_type(&group.elem),
-        Type::Slice(slice) => is_u8(&slice.elem),
-        Type::Array(array) => is_u8(&array.elem),
-        Type::Path(path) => {
-            let Some(segment) = path.path.segments.last() else {
-                return false;
-            };
-            if !matches!(
-                segment.ident.to_string().as_str(),
-                "Box" | "Rc" | "Arc" | "Cow" | "Vec"
-            ) {
-                return false;
-            }
-            let syn::PathArguments::AngleBracketed(args) = &segment.arguments
-            else {
-                return false;
-            };
-            let Some(syn::GenericArgument::Type(inner)) = args.args.first()
-            else {
-                return false;
-            };
-            declared_byte_slice_type(inner)
-        }
-        _ => false,
+
+    /// A `unwrap_or_else` fallback, which may be `Default::default` itself.
+    pub(crate) fn fallback<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        expr: &Expr,
+        ty: Ty,
+    ) -> Result<(String, Ty), Error> {
+        Runtime::fallback_rt(emitter_ref, expr, ty)
+    }
+
+    /// Inlines a crate function used as a callback value, such as
+    /// `map(lua_text)` or `unwrap_or_else(default_snapshot)`.
+    pub(crate) fn function_reference<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        expr: &Expr,
+        values: &[String],
+    ) -> Result<OptionalValue, Error> {
+        Runtime::function_reference_rt(emitter_ref, expr, values)
+    }
+
+    pub(crate) fn call<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        call: &ExprCall,
+    ) -> Result<(String, Ty), Error> {
+        Runtime::call_rt(emitter_ref, call)
+    }
+
+    /// A byte string for a strict `ByteBuf`.
+    ///
+    /// A byte array becomes `string.char(...)` so it stays a Lua string. Any
+    /// other expression (a `String`, `&str`, or a value already carrying
+    /// bytes) is used as is. Literal elements outside `0..=255` fail here
+    /// Whether an expression can carry raw bytes into a JSON encoder.
+    ///
+    /// Only aggregates are inspected, plus a direct byte constructor. A call,
+    /// method result or arithmetic expression is judged by its own emitted
+    /// type at the boundary, so `Bytes::new(..).len()` stays a number.
+    pub(crate) fn carries_bytes<'emitter>(
+        emitter_ref: &Emitter<'emitter>,
+        expr: &Expr,
+    ) -> bool {
+        Runtime::carries_bytes_rt(emitter_ref, expr)
+    }
+
+    /// instead of producing an invalid Luau string.
+    pub(crate) fn byte_string<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        expr: &Expr,
+    ) -> Result<(String, Ty), Error> {
+        Runtime::byte_string_rt(emitter_ref, expr)
+    }
+
+    /// Whether a call path is the library `Props::new` rather than a crate
+    /// type that happens to share the name.
+    ///
+    /// A path rooted at `noctalia_rs` is always the library. A bare
+    /// `Props::new` is the library only when this crate does not define its
+    /// own `Props`.
+    pub(crate) fn is_library_props_new<'emitter>(
+        emitter_ref: &Emitter<'emitter>,
+        name: &str,
+    ) -> bool {
+        Runtime::is_library_props_new_rt(emitter_ref, name)
+    }
+
+    /// Whether the entry's generated table carries this key.
+    pub(crate) fn declares_config_key<'emitter>(
+        emitter_ref: &Emitter<'emitter>,
+        key: &str,
+    ) -> bool {
+        Runtime::declares_config_key_rt(emitter_ref, key)
+    }
+
+    /// Whether this key expression is a string literal naming a declared key.
+    /// A dynamic expression never qualifies, even when its emitted Lua text
+    /// coincides with a declared key name.
+    pub(crate) fn is_declared_config_key<'emitter>(
+        emitter_ref: &Emitter<'emitter>,
+        expr: &Expr,
+    ) -> bool {
+        Runtime::is_declared_config_key_rt(emitter_ref, expr)
+    }
+
+    pub(crate) fn config_from_ctx<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        call: &ExprCall,
+        args: &[&Expr],
+    ) -> Result<OptionalValue, Error> {
+        Runtime::config_from_ctx_rt(emitter_ref, call, args)
+    }
+
+    pub(crate) fn register_static<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        module: &str,
+        name: &str,
+    ) -> Result<StaticDef, Error> {
+        Runtime::register_static_rt(emitter_ref, module, name)
+    }
+
+    pub(crate) fn static_value<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        expr: &Expr,
+    ) -> Result<String, Error> {
+        Runtime::static_value_rt(emitter_ref, expr)
+    }
+
+    pub(crate) fn constant<'emitter>(
+        emitter_ref: &Emitter<'emitter>,
+        name: &str,
+    ) -> Option<Constant> {
+        Runtime::constant_rt(emitter_ref, name)
+    }
+
+    pub(crate) fn module_constants<'emitter>(
+        emitter_ref: &Emitter<'emitter>,
+        module: &str,
+    ) -> Constants {
+        Runtime::module_constants_rt(emitter_ref, module)
+    }
+
+    pub(crate) fn local_static<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        item: &syn::ItemStatic,
+    ) -> Result<(), Error> {
+        Runtime::local_static_rt(emitter_ref, item)
+    }
+
+    pub(crate) fn list<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        items: &[Expr],
+    ) -> Result<(String, Ty), Error> {
+        Runtime::list_rt(emitter_ref, items)
+    }
+
+    pub(crate) fn expr<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        expr: &Expr,
+    ) -> Result<(String, Ty), Error> {
+        Runtime::expr_rt(emitter_ref, expr)
+    }
+
+    /// The struct class a declared type proves for field access. Lock
+    /// guards and deref wrappers (`Box`, `Rc`, `Arc`) pass through to the
+    /// wrapped struct in their first type argument. Lock values, options,
+    /// results, containers, and undeclared names prove nothing and return
+    /// `None`, so callers keep the unknown field type and fail closed.
+    pub(crate) fn declared_class<'emitter>(
+        emitter_ref: &Emitter<'emitter>,
+        ty: &Type,
+    ) -> Option<String> {
+        Runtime::declared_class_rt(emitter_ref, ty)
+    }
+
+    pub(crate) fn statementisable_match<'emitter>(
+        emitter_ref: &Emitter<'emitter>,
+        item: &syn::ExprMatch,
+        result_hint: bool,
+    ) -> bool {
+        Runtime::statementisable_match_rt(emitter_ref, item, result_hint)
+    }
+
+    pub(crate) fn statement_match<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        item: &syn::ExprMatch,
+    ) -> Result<(String, Ty), Error> {
+        Runtime::statement_match_rt(emitter_ref, item)
+    }
+
+    pub(crate) fn closure_value<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        closure: &syn::ExprClosure,
+        args: &[String],
+    ) -> Result<(String, Ty), Error> {
+        Runtime::closure_value_rt(emitter_ref, closure, args)
+    }
+
+    pub(crate) fn closure_value_typed<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        closure: &syn::ExprClosure,
+        args: &[String],
+        types: &[Option<Ty>],
+        pair_types: Option<(Ty, Ty)>,
+    ) -> Result<(String, Ty), Error> {
+        Runtime::closure_value_typed_rt(
+            emitter_ref,
+            closure,
+            args,
+            types,
+            pair_types,
+        )
+    }
+
+    pub(crate) fn default_value<'emitter>(
+        emitter_ref: &Emitter<'emitter>,
+        ty: &Type,
+        span: proc_macro2::Span,
+    ) -> Result<String, Error> {
+        Runtime::default_value_rt(emitter_ref, ty, span)
+    }
+
+    pub(crate) fn helper<'emitter>(
+        emitter_ref: &Emitter<'emitter>,
+        call: &ExprCall,
+    ) -> Option<Helper> {
+        Runtime::helper_rt(emitter_ref, call)
+    }
+
+    pub(crate) fn bindings<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        helper: &Helper,
+        call: &ExprCall,
+    ) -> Result<Vec<Binding>, Error> {
+        Runtime::bindings_rt(emitter_ref, helper, call)
+    }
+
+    pub(crate) fn binding<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        pattern: &Pat,
+        ty: &Type,
+        argument: &Expr,
+    ) -> Result<Binding, Error> {
+        Runtime::binding_rt(emitter_ref, pattern, ty, argument)
+    }
+
+    pub(crate) fn inline_call<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        call: &ExprCall,
+        mode: Inline,
+    ) -> Result<Inlined, Error> {
+        Runtime::inline_call_rt(emitter_ref, call, mode)
+    }
+
+    pub(crate) fn inline_resolved<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        helper: Helper,
+        mode: Inline,
+        span: proc_macro2::Span,
+        bindings: Vec<Binding>,
+    ) -> Result<Inlined, Error> {
+        Runtime::inline_resolved_rt(emitter_ref, helper, mode, span, bindings)
+    }
+
+    pub(crate) fn ops_body<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        block: &syn::Block,
+    ) -> Result<(), Error> {
+        Runtime::ops_body_rt(emitter_ref, block)
+    }
+
+    pub(crate) fn inline_block<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        block: &syn::Block,
+        tail: bool,
+    ) -> Result<(), Error> {
+        Runtime::inline_block_rt(emitter_ref, block, tail)
+    }
+
+    pub(crate) fn inline_arm<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        body: &Expr,
+        tail: bool,
+    ) -> Result<(), Error> {
+        Runtime::inline_arm_rt(emitter_ref, body, tail)
+    }
+
+    pub(crate) fn arm_body<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        body: &Expr,
+        tail: bool,
+    ) -> Result<(), Error> {
+        Runtime::arm_body_rt(emitter_ref, body, tail)
+    }
+
+    /// A place whose lowering emits no statements and whose index keys are also
+    /// statement-free. Nothing after it can change what it reads. A path to a
+    /// static that is not registered yet emits its initializer statements on
+    /// first use, so it is not statement-free until registration.
+    pub(crate) fn statement_free_place<'emitter>(
+        emitter_ref: &Emitter<'emitter>,
+        expr: &Expr,
+    ) -> bool {
+        Runtime::statement_free_place_rt(emitter_ref, expr)
+    }
+
+    /// Calls a local helper, lowering each argument in source order before the
+    /// next one runs, so side effects keep their Rust order.
+    pub(crate) fn local_invoke<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        helper: &Helper,
+        call: &ExprCall,
+        mode: Inline,
+    ) -> Result<Inlined, Error> {
+        Runtime::local_invoke_rt(emitter_ref, helper, call, mode)
+    }
+
+    pub(crate) fn local_call<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        helper: &Helper,
+        mode: Inline,
+        span: proc_macro2::Span,
+        bindings: Vec<Binding>,
+    ) -> Result<Inlined, Error> {
+        Runtime::local_call_rt(emitter_ref, helper, mode, span, bindings)
+    }
+
+    pub(crate) fn local_helper_name<'emitter>(
+        emitter_ref: &Emitter<'emitter>,
+        helper: &Helper,
+    ) -> Option<String> {
+        Runtime::local_helper_name_rt(emitter_ref, helper)
+    }
+
+    pub(crate) fn macro_expr<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        mac: &ExprMacro,
+    ) -> Result<(String, Ty), Error> {
+        Runtime::macro_expr_rt(emitter_ref, mac)
+    }
+
+    /// The `format!` body, shared with `write!` and `writeln!`.
+    pub(crate) fn format_text<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        mac: &ExprMacro,
+        parsed: &FormatArgs,
+    ) -> Result<String, Error> {
+        Runtime::format_text_rt(emitter_ref, mac, parsed)
+    }
+
+    pub(crate) fn json_node<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        node: &JsonNode,
+    ) -> Result<(String, Ty), Error> {
+        Runtime::json_node_rt(emitter_ref, node)
+    }
+
+    pub(crate) fn write_macro<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        mac: &ExprMacro,
+        newline: bool,
+    ) -> Result<(String, Ty), Error> {
+        Runtime::write_macro_rt(emitter_ref, mac, newline)
+    }
+
+    pub(crate) fn invoke_arg<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        arg: &Expr,
+        values: &[String],
+    ) -> Result<(String, Ty), Error> {
+        Runtime::invoke_arg_rt(emitter_ref, arg, values)
+    }
+
+    pub(crate) fn adaptor_has_callback(expr: &Expr) -> bool {
+        Runtime::adaptor_has_callback_rt(expr)
+    }
+
+    pub(crate) fn class_of_receiver<'emitter>(
+        emitter_ref: &Emitter<'emitter>,
+        expr: &Expr,
+    ) -> Option<String> {
+        Runtime::class_of_receiver_rt(emitter_ref, expr)
+    }
+
+    pub(crate) fn method<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        call: &ExprMethodCall,
+    ) -> Result<(String, Ty), Error> {
+        Runtime::method_rt(emitter_ref, call)
+    }
+
+    pub(crate) fn coerced_string<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        value: String,
+        allow_bool: bool,
+    ) -> String {
+        Runtime::coerced_string_rt(emitter_ref, value, allow_bool)
+    }
+
+    pub(crate) fn std_constructor<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        call: &ExprCall,
+        args: &[&Expr],
+    ) -> Result<OptionalValue, Error> {
+        Runtime::std_constructor_rt(emitter_ref, call, args)
+    }
+
+    pub(crate) fn associated_call<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        call: &ExprCall,
+        args: &[&Expr],
+    ) -> Result<OptionalValue, Error> {
+        Runtime::associated_call_rt(emitter_ref, call, args)
+    }
+
+    pub(crate) fn string_method<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        call: &ExprMethodCall,
+        method: &str,
+        args: &[&Expr],
+        receiver: &str,
+        ty: Ty,
+    ) -> Result<OptionalValue, Error> {
+        Runtime::string_method_rt(emitter_ref, call, method, args, receiver, ty)
+    }
+
+    /// Records `helper` as a native function and validates that its signature
+    /// can cross the JSON boundary.
+    pub(crate) fn register_native<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        helper: &Helper,
+        cache_ms: u64,
+        forced: bool,
+        reason: &str,
+        _span: proc_macro2::Span,
+    ) -> Result<NativeFn, Error> {
+        Runtime::register_native_rt(
+            emitter_ref,
+            helper,
+            cache_ms,
+            forced,
+            reason,
+            _span,
+        )
+    }
+
+    pub(crate) fn native_call<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        item: &NativeFn,
+        value_ty: Ty,
+        mode: Inline,
+        span: proc_macro2::Span,
+        bindings: &[Binding],
+    ) -> Result<Inlined, Error> {
+        Runtime::native_call_rt(
+            emitter_ref,
+            item,
+            value_ty,
+            mode,
+            span,
+            bindings,
+        )
+    }
+
+    pub(crate) fn record_pattern_events<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        expr: &Expr,
+        pattern: &Pat,
+    ) {
+        Runtime::record_pattern_events_rt(emitter_ref, expr, pattern)
+    }
+
+    pub(crate) fn record_event<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        event: &Expr,
+        literal: &Expr,
+        negated: bool,
+    ) {
+        Runtime::record_event_rt(emitter_ref, event, literal, negated)
+    }
+
+    pub(crate) fn is_ctx_expr<'emitter>(
+        emitter_ref: &Emitter<'emitter>,
+        expr: &Expr,
+    ) -> bool {
+        Runtime::is_ctx_expr_rt(emitter_ref, expr)
+    }
+
+    pub(crate) fn is_event_expr<'emitter>(
+        emitter_ref: &Emitter<'emitter>,
+        expr: &Expr,
+    ) -> bool {
+        Runtime::is_event_expr_rt(emitter_ref, expr)
+    }
+
+    pub(crate) fn typed_event_method<'emitter>(
+        emitter_ref: &Emitter<'emitter>,
+        expr: &Expr,
+    ) -> Option<&'static str> {
+        Runtime::typed_event_method_rt(emitter_ref, expr)
+    }
+
+    pub(crate) fn typed_variant_label<'emitter>(
+        emitter_ref: &Emitter<'emitter>,
+        expr: &Expr,
+    ) -> Option<&'static str> {
+        Runtime::typed_variant_label_rt(emitter_ref, expr)
+    }
+
+    pub(crate) fn op_expr<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        expr: &Expr,
+    ) -> Result<(), Error> {
+        Runtime::op_expr_rt(emitter_ref, expr)
+    }
+
+    /// The host-callback marker for a callback-id argument, or `None` when the
+    /// argument is `None`. Compiled Luau names its callbacks, so the runtime
+    /// hands the payload back to the entry's `onHostCallback`.
+    pub(crate) fn callback_marker<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        args: &[&Expr],
+        index: usize,
+    ) -> Result<Option<String>, Error> {
+        Runtime::callback_marker_rt(emitter_ref, args, index)
+    }
+
+    /// The raw callback id for a strict handle helper, or `None` when the
+    /// argument is `None`. The helper captures the id once and wraps it in a
+    /// closure, so the host still sees a real API 57 function.
+    pub(crate) fn strict_callback_id<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        args: &[&Expr],
+        index: usize,
+    ) -> Result<Option<String>, Error> {
+        Runtime::strict_callback_id_rt(emitter_ref, args, index)
+    }
+
+    /// The strict callback value: a real closure for a callback id.
+    pub(crate) fn strict_callback<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        inner: &Expr,
+        span: proc_macro2::Span,
+    ) -> Result<String, Error> {
+        Runtime::strict_callback_rt(emitter_ref, inner, span)
+    }
+
+    /// The strict callback closure for an id already held in a local.
+    pub(crate) fn strict_callback_local_id<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        id: &str,
+        span: proc_macro2::Span,
+    ) -> Result<String, Error> {
+        Runtime::strict_callback_local_id_rt(emitter_ref, id, span)
+    }
+
+    /// The stable id of a typed callback, at the call site or in a local.
+    pub(crate) fn typed_callback_id<'emitter>(
+        emitter_ref: &Emitter<'emitter>,
+        expr: &Expr,
+    ) -> Option<String> {
+        Runtime::typed_callback_id_rt(emitter_ref, expr)
+    }
+
+    /// The stable id of a typed action handle, at the call site or in a local.
+    ///
+    /// The unresolved marker comes back as-is; a caller that emits a handler
+    /// must reject it.
+    pub(crate) fn typed_action_id<'emitter>(
+        emitter_ref: &Emitter<'emitter>,
+        expr: &Expr,
+    ) -> Option<String> {
+        Runtime::typed_action_id_rt(emitter_ref, expr)
+    }
+
+    /// Updates the scope that owns an action binding.
+    pub(crate) fn set_action_id<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        name: &str,
+        id: Option<String>,
+    ) {
+        Runtime::set_action_id_rt(emitter_ref, name, id)
+    }
+
+    /// Updates the scope that owns a callback binding.
+    ///
+    /// A reassignment cannot keep a compile-time id, because a later branch
+    /// may take a different path through the assignment.
+    pub(crate) fn set_callback_id<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        name: &str,
+        id: Option<String>,
+    ) {
+        Runtime::set_callback_id_rt(emitter_ref, name, id)
+    }
+
+    /// The value inside a `Some(...)` argument, or `nil` for `None`.
+    pub(crate) fn option_value<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        argument: &Expr,
+    ) -> Result<String, Error> {
+        Runtime::option_value_rt(emitter_ref, argument)
+    }
+
+    pub(crate) fn op_call<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        call: &ExprCall,
+        name: &str,
+    ) -> Result<(), Error> {
+        Runtime::op_call_rt(emitter_ref, call, name)
+    }
+
+    /// Starts a typed property list. Each `Props` value owns its table, so a
+    /// binding keeps its identity when a node reuses it.
+    pub(crate) fn props_new<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+    ) -> Result<(String, Ty), Error> {
+        Runtime::props_new_rt(emitter_ref)
+    }
+
+    /// Lowers one `Props` builder method, if the receiver is a typed prop list.
+    pub(crate) fn props_method<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        call: &ExprMethodCall,
+    ) -> Result<PropValue, Error> {
+        Runtime::props_method_rt(emitter_ref, call)
+    }
+
+    /// The props argument at a node call site.
+    /// The validated literal prop map in an expression, with marker objects
+    /// converted and integer literals checked. `None` for anything that is
+    /// not a `json!({...})` object map, and for a sole marker object, which
+    /// is a handler value rather than a prop map. Byte values are left to
+    /// `json_node`, which rejects them in strict mode.
+    pub(crate) fn validated_literal_json_props<'emitter>(
+        emitter_ref: &Emitter<'emitter>,
+        expr: &Expr,
+        lenient: bool,
+    ) -> Result<Option<JsonNode>, Error> {
+        Runtime::validated_literal_json_props_rt(emitter_ref, expr, lenient)
+    }
+
+    /// Records that the binding in the current scope holds the validated
+    /// literal map from `validated_literal_json_props`.
+    pub(crate) fn mark_literal_json_props<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        name: &str,
+    ) {
+        Runtime::mark_literal_json_props_rt(emitter_ref, name)
+    }
+
+    /// Opens a provenance-only scope for a branch that lowering emits
+    /// without a full scope. Branch-local bindings then cannot mark the
+    /// enclosing binding live, while writes to an outer binding still
+    /// invalidate it in its owning scope.
+    pub(crate) fn push_literal_json_scope<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+    ) {
+        Runtime::push_literal_json_scope_rt(emitter_ref)
+    }
+
+    pub(crate) fn pop_literal_json_scope<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+    ) {
+        Runtime::pop_literal_json_scope_rt(emitter_ref)
+    }
+
+    /// Whether the innermost binding for a name is a live validated literal
+    /// map. A `false` entry is a shadowing binding and blocks outer scopes.
+    pub(crate) fn has_literal_json_props<'emitter>(
+        emitter_ref: &Emitter<'emitter>,
+        name: &str,
+    ) -> bool {
+        Runtime::has_literal_json_props_rt(emitter_ref, name)
+    }
+
+    /// Clears live provenance in the scope that owns the binding. Writes
+    /// from an inner block still clear the outer binding they mutate.
+    pub(crate) fn invalidate_literal_json_props<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        name: &str,
+    ) {
+        Runtime::invalidate_literal_json_props_rt(emitter_ref, name)
+    }
+
+    /// Clears provenance for a binding that an emitted line writes to. Every
+    /// binding form goes through `push`, which already clears provenance for
+    /// the new binding. A plain assignment, an index or field assignment,
+    /// and a compound assignment reach `line` without a push, so they are
+    /// caught here, including writes inside a closure body, which lowers
+    /// through the same emitter.
+    pub(crate) fn invalidate_literal_json_props_written<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        text: &str,
+    ) {
+        Runtime::invalidate_literal_json_props_written_rt(emitter_ref, text)
+    }
+
+    /// The props argument at a node call site.
+    ///
+    /// In strict mode a literal `json!({...})` map is validated and lowered
+    /// through the same `json_node` path as any other map, then tagged
+    /// `Props` so the node call emits the plain table. The lowered table is
+    /// held in a fresh local at this point, so a child block cannot change
+    /// the values it reads. A plain identifier bound to one literal map by
+    /// an immutable `let` retags the same way while its provenance is live.
+    /// Any other map held in a variable keeps its generic type and the node
+    /// call rejects it, because its keys and values cannot be validated at
+    /// the call.
+    pub(crate) fn props_arg<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        expr: &Expr,
+    ) -> Result<(String, Ty), Error> {
+        Runtime::props_arg_rt(emitter_ref, expr)
+    }
+
+    /// Holds a props table in a fresh local when the text is a plain binding.
+    ///
+    /// Rust evaluates the props argument before the children. Without this a
+    /// child that reinitializes the binding would hand the constructor the
+    /// replacement table.
+    pub(crate) fn hold_props<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        props: (String, Ty),
+    ) -> (String, Ty) {
+        Runtime::hold_props_rt(emitter_ref, props)
+    }
+
+    /// Emits one node. Strict calls the API 57 constructor directly with the
+    /// typed prop table; other modes keep the internal `{ kind, props, ... }`
+    /// table the bridge and runtime converter already read.
+    pub(crate) fn ui_node_call<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        kind: &str,
+        props: (String, Ty),
+        children: String,
+        span: proc_macro2::Span,
+    ) -> Result<(String, Ty), Error> {
+        Runtime::ui_node_call_rt(emitter_ref, kind, props, children, span)
+    }
+
+    /// Emits a node whose kind is computed, which strict cannot prove against the
+    /// API 57 constructor table.
+    pub(crate) fn dynamic_ui_node<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        kind_expr: &Expr,
+        kind: String,
+        props: (String, Ty),
+        children: String,
+        span: proc_macro2::Span,
+    ) -> Result<(String, Ty), Error> {
+        Runtime::dynamic_ui_node_rt(
+            emitter_ref,
+            kind_expr,
+            kind,
+            props,
+            children,
+            span,
+        )
+    }
+
+    /// Associated calls such as `Counter::load(&ctx)`.
+    pub(crate) fn derived_state_call<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        call: &ExprCall,
+        args: &[&Expr],
+    ) -> Result<OptionalValue, Error> {
+        Runtime::derived_state_call_rt(emitter_ref, call, args)
+    }
+
+    /// Instance calls such as `counter.save(&mut ops)`.
+    pub(crate) fn derived_state_method<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        call: &ExprMethodCall,
+    ) -> Result<OptionalValue, Error> {
+        Runtime::derived_state_method_rt(emitter_ref, call)
+    }
+
+    pub(crate) fn stmt<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        stmt: &Stmt,
+    ) -> Result<(), Error> {
+        Runtime::stmt_rt(emitter_ref, stmt)
+    }
+
+    pub(crate) fn tail_stmt<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        stmt: &Stmt,
+    ) -> Result<(), Error> {
+        Runtime::tail_stmt_rt(emitter_ref, stmt)
+    }
+
+    pub(crate) fn tail_expr<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        expr: &Expr,
+    ) -> Result<(), Error> {
+        Runtime::tail_expr_rt(emitter_ref, expr)
+    }
+
+    pub(crate) fn expr_stmt<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        expr: &Expr,
+    ) -> Result<(), Error> {
+        Runtime::expr_stmt_rt(emitter_ref, expr)
+    }
+
+    pub(crate) fn let_condition_pair<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        item: &syn::ExprLet,
+    ) -> Result<(String, PatternBindings, Ty), Error> {
+        Runtime::let_condition_pair_rt(emitter_ref, item)
+    }
+
+    pub(crate) fn push_let_frame<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+    ) {
+        Runtime::push_let_frame_rt(emitter_ref)
+    }
+
+    pub(crate) fn record_let_save<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        name: &str,
+    ) {
+        Runtime::record_let_save_rt(emitter_ref, name)
+    }
+
+    pub(crate) fn pop_let_frame<'emitter>(emitter_ref: &mut Emitter<'emitter>) {
+        Runtime::pop_let_frame_rt(emitter_ref)
+    }
+
+    pub(crate) fn let_condition<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        item: &syn::ExprLet,
+    ) -> Result<String, Error> {
+        Runtime::let_condition_rt(emitter_ref, item)
+    }
+
+    pub(crate) fn const_bool<'emitter>(
+        emitter_ref: &Emitter<'emitter>,
+        expr: &Expr,
+    ) -> Option<bool> {
+        Runtime::const_bool_rt(emitter_ref, expr)
+    }
+
+    pub(crate) fn match_stmt<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        item: &syn::ExprMatch,
+        tail: bool,
+    ) -> Result<(), Error> {
+        Runtime::match_stmt_rt(emitter_ref, item, tail)
+    }
+
+    pub(crate) fn pattern_match<'emitter>(
+        emitter_ref: &Emitter<'emitter>,
+        value: &str,
+        pattern: &Pat,
+        error: Option<&str>,
+    ) -> Result<(String, PatternBindings), Error> {
+        Runtime::pattern_match_rt(emitter_ref, value, pattern, error)
+    }
+
+    /// The static type a pattern binds, so `Value::String(text)` reads as a
+    /// string and `Some(items)` keeps the scrutee's array shape.
+    pub(crate) fn binding_ty<'emitter>(
+        emitter_ref: &Emitter<'emitter>,
+        pattern: &Pat,
+        name: &str,
+        outer: Ty,
+    ) -> Ty {
+        Runtime::binding_ty_rt(emitter_ref, pattern, name, outer)
+    }
+
+    pub(crate) fn tuple_shapes<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        items: &[Expr],
+    ) -> Result<Vec<TupleShape>, Error> {
+        Runtime::tuple_shapes_rt(emitter_ref, items)
+    }
+
+    pub(crate) fn assign<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        left: &Expr,
+        right: &Expr,
+        op: &str,
+    ) -> Result<(), Error> {
+        Runtime::assign_rt(emitter_ref, left, right, op)
+    }
+
+    /// The storage behind a guard chain such as `MUTEX.lock().unwrap()`, so
+    /// `*guard = value` and `guard.field = value` write the static instead of
+    /// the guard copy. Only a static is proven storage, and only the writable wrappers
+    /// whose Luau mapping returns it are stripped.
+    /// A lock static is storage a guard can alias, and only a std lock is
+    /// proven. A crate type that happens to be named `Mutex` is not.
+    pub(crate) fn guard_storage<'emitter>(
+        emitter_ref: &Emitter<'emitter>,
+        ty: &Type,
+        module: &str,
+    ) -> bool {
+        Runtime::guard_storage_rt(emitter_ref, ty, module)
+    }
+
+    pub(crate) fn place_alias<'emitter>(
+        emitter_ref: &Emitter<'emitter>,
+        name: &str,
+    ) -> Option<DerefPlace> {
+        Runtime::place_alias_rt(emitter_ref, name)
+    }
+
+    pub(crate) fn clear_place_alias<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        name: &str,
+    ) {
+        Runtime::clear_place_alias_rt(emitter_ref, name)
+    }
+
+    pub(crate) fn assign_target<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        expr: &Expr,
+        is_local: &mut bool,
+    ) -> Result<String, Error> {
+        Runtime::assign_target_rt(emitter_ref, expr, is_local)
     }
 }
-impl<'a> Emitter<'a> {
-    pub(crate) fn new(
+
+thread_local! {
+    static ITER_DONE: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+thread_local! {
+    static PARAM_WIDTHS: std::cell::RefCell<Vec<WidthScope>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+impl Runtime {
+    pub(crate) fn new_emitter<'emitter>(
         ctx: &syn::Ident,
         bound_event: Option<String>,
         strings: &[&str],
         settings: &[&str],
         payload_params: &'static [PayloadParam],
-        program: &'a Program,
+        program: &'emitter Program,
         module: &str,
         native_mode: NativeMode,
-        known_native: &'a BTreeMap<String, NativeFn>,
-        strict: Option<StrictOptions<'a>>,
+        known_native: &'emitter BTreeMap<String, NativeFn>,
+        strict: Option<StrictOptions<'emitter>>,
         has_action: bool,
         has_host_callback: bool,
-    ) -> Self {
-        let emitter = Self {
-            ctx: ctx.to_string(),
-            out: String::new(),
-            indent: 1,
-            scopes: vec![HashMap::new()],
-            callback_ids: vec![HashMap::new()],
-            action_ids: vec![HashMap::new()],
-            literal_json_props: vec![HashMap::new()],
-            live_literal_json_props: 0,
-            pending_action_id: None,
-            events: BTreeSet::new(),
-            negative_events: BTreeSet::new(),
-            uses_event: false,
+    ) -> Emitter<'emitter> {
+        Runtime::new_rt(
+            ctx,
             bound_event,
+            strings,
+            settings,
             payload_params,
-            params: Vec::new(),
-            strings: strings.iter().map(|key| (*key).to_owned()).collect(),
-            settings: settings.iter().map(|key| (*key).to_owned()).collect(),
-            constants: HashMap::new(),
-            constant_scopes: Vec::new(),
             program,
-            module: module.to_owned(),
-            home: module.to_owned(),
-            inline_stack: Vec::new(),
-            inline_budget: MAX_INLINE_CALLS,
-            local_helpers: BTreeMap::new(),
-            helper_null: BTreeSet::new(),
-            deref_places: vec![HashMap::new()],
-            let_scope_saves: Vec::new(),
-            local_defs: String::new(),
-            helper_result: false,
-            helper_pair: false,
-            statics: BTreeMap::new(),
-            local_statics: Vec::new(),
-            classes: HashMap::new(),
-            self_class: None,
-            pending_class: None,
-            binding_classes: Vec::new(),
-            pending_null_fields: None,
-            null_fields: HashMap::new(),
-            tuple_types: HashMap::new(),
-            tuple_expr_shapes: HashMap::new(),
-            tuple_expr_text: HashMap::new(),
-            last_tuple_shape: None,
-            unknown_value_tuple: false,
-            null_texts: std::collections::BTreeSet::new(),
-            last_value_ty: None,
-            newtype_types: HashMap::new(),
-            value_helper: false,
-            in_statement: false,
-            value_needed: false,
-            containers: HashMap::new(),
-            tail_target: None,
-            tail_return_exits: false,
-            uses_state: false,
-            uses_payload: false,
-            payload_escapes: false,
-            uses_entry: false,
-            uses_irem: false,
-            uses_unwrap: false,
-            uses_host_call: false,
-            uses_query: false,
-            uses_timers: false,
-            uses_join: false,
-            uses_bool_or: false,
-            uses_replace: false,
-            uses_source: false,
-            uses_deep_clone: false,
-            uses_array_shape: false,
-            uses_count_keys: false,
-            emitted: false,
-            temp: 0,
-            kw_scopes: vec![HashMap::new()],
-            char_scopes: vec![HashMap::new()],
-            present_scopes: vec![HashMap::new()],
-            byte_slice_scopes: vec![HashMap::new()],
-            present_aliases: vec![HashMap::new()],
-            present_marked: false,
-            condition_depth: 0,
-            condition_mutated_roots: BTreeSet::new(),
+            module,
             native_mode,
             known_native,
-            native_found: BTreeMap::new(),
-            native_calls: 0,
-            uses_native: false,
-            uses_native_context: false,
-            deferred: 0,
-            staged_args: 0,
-            allocated_temps: BTreeSet::new(),
-            inline_mut_params: Vec::new(),
-            block_action_ids: HashMap::new(),
-            block_callback_ids: HashMap::new(),
-            iter_guards: Vec::new(),
             strict,
-            values: HashMap::new(),
-            actions: BTreeSet::new(),
-            notify_actions: BTreeSet::new(),
-            uses_config_table: false,
-            uses_translations_table: false,
-            uses_unpack: false,
-            uses_utf8_check: false,
-            uses_pcall: false,
-            uses_pure: BTreeSet::new(),
-            uses_action_dispatch: false,
-            uses_callback_dispatch: false,
-            uses_run_handle: false,
-            uses_http_handle: false,
-            uses_stream_handle: false,
-            uses_watch_handle: false,
             has_action,
             has_host_callback,
-        };
-        methods::reset_iter_done();
-        emitter
+        )
     }
 
     /// Whether the entry is emitted as a standalone strict script.
-    pub(super) fn strict(&self) -> bool {
-        self.strict.is_some()
+    pub(crate) fn strict<'emitter>(emitter_ref: &Emitter<'emitter>) -> bool {
+        Runtime::strict_rt(emitter_ref)
     }
 
-    pub(super) fn statement_block(
-        &mut self,
+    pub(crate) fn statement_block<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
         block: &syn::Block,
     ) -> Result<(), Error> {
-        self.push_scope();
-        self.local_statics.push(HashMap::new());
-        let result = self.block_inner(block, false);
-        self.local_statics.pop();
-        self.pop_scope();
-        result
+        Runtime::statement_block_rt(emitter_ref, block)
     }
 
-    pub(crate) fn block(&mut self, block: &syn::Block) -> Result<(), Error> {
-        self.push_scope();
-        self.local_statics.push(HashMap::new());
-        let result = self.block_inner(block, true);
-        self.local_statics.pop();
-        self.pop_scope();
-        result
+    pub(crate) fn block<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        block: &syn::Block,
+    ) -> Result<(), Error> {
+        Runtime::block_rt(emitter_ref, block)
     }
 
-    pub(super) fn block_inner(
-        &mut self,
+    pub(crate) fn block_inner<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
         block: &syn::Block,
         tail: bool,
     ) -> Result<(), Error> {
-        let Some((last, rest)) = block.stmts.split_last() else {
-            return Ok(());
-        };
-        let mut index = 0;
-        while index < rest.len() {
-            let batched = self.native_batch(&rest[index..])?;
-            if batched > 0 {
-                index = index.saturating_add(batched);
-                continue;
-            }
-            self.stmt(&rest[index])?;
-            index = index.saturating_add(1);
-        }
-        if tail {
-            self.tail_stmt(last)
-        } else {
-            self.stmt(last)
-        }
+        Runtime::block_inner_rt(emitter_ref, block, tail)
     }
 
-    pub(crate) fn finish(self) -> Body {
-        let mut source = String::new();
-        if self.uses_state {
-            source.push_str(
-                "  local plugin_state = state.get(STATE_KEY) or {}\n",
-            );
-        }
-        if self.uses_entry {
-            source.push_str("  local entry = ENTRY\n");
-        }
-        if self.uses_array_shape {
-            source.push_str(&format!(
-                concat!(
-                    "  local function is_array(value)\n",
-                    "    if type(value) ~= \"table\" then return false end\n",
-                    "    local meta = getmetatable(value)\n",
-                    "    if type(meta) == \"table\" and meta.{ARRAY_MARKER} then return true end\n",
-                    "    local length = #value\n",
-                    "    if length == 0 then return false end\n",
-                    "    local count = 0\n",
-                    "    for key in pairs(value) do\n",
-                    "      if type(key) ~= \"number\" or key % 1 ~= 0 or key < 1 or key > length then return false end\n",
-                    "      count = count + 1\n",
-                    "    end\n",
-                    "    return count == length\n",
-                    "  end\n",
-                ),
-                ARRAY_MARKER = ARRAY_MARKER,
-            ));
-        }
-        if self.uses_count_keys {
-            source.push_str(concat!(
-                "  local function count_keys(value)\n",
-                "    local count = 0\n",
-                "    for _ in pairs(value) do count = count + 1 end\n",
-                "    return count\n",
-                "  end\n",
-            ));
-        }
-        if self.uses_deep_clone {
-            source.push_str(concat!(
-                "  local function deep_clone(value)\n",
-                "    if type(value) ~= \"table\" then return value end\n",
-                "    local copy = setmetatable({}, getmetatable(value))\n",
-                "    for key, item in pairs(value) do copy[key] = deep_clone(item) end\n",
-                "    return copy\n",
-                "  end\n",
-            ));
-        }
-        if self.uses_utf8_check {
-            source.push_str(concat!(
-                "  local function __check_utf8(value)\n",
-                "    local ok, length = pcall(utf8.len, value)\n",
-                "    if not ok or length == nil then return nil, \"invalid UTF-8\" end\n",
-                "    return value\n",
-                "  end\n",
-            ));
-        }
-        source.push_str(&self.local_defs);
-        source.push_str(&self.out);
-        Body {
-            source,
-            events: self.events,
-            negative_events: self.negative_events,
-            uses_event: self.uses_event,
-            uses_state: self.uses_state,
-            uses_entry: self.uses_entry,
-            uses_payload: self.uses_payload,
-            payload_escapes: self.payload_escapes,
-            uses_irem: self.uses_irem,
-            uses_unwrap: self.uses_unwrap,
-            uses_host_call: self.uses_host_call,
-            uses_query: self.uses_query,
-            uses_timers: self.uses_timers,
-            uses_join: self.uses_join,
-            uses_bool_or: self.uses_bool_or,
-            uses_replace: self.uses_replace,
-            uses_source: self.uses_source,
-            params: self
-                .payload_params
-                .iter()
-                .filter(|(_, body_param, _)| self.params.contains(body_param))
-                .map(|(_, body_param, _)| *body_param)
-                .collect(),
-            is_empty: !self.emitted,
-            uses_native: self.uses_native,
-            native_calls: self.native_calls,
-            uses_native_context: self.uses_native_context,
-            native: self.native_found.into_values().collect(),
-            statics: self
-                .statics
-                .values()
-                .map(|def| (def.name.clone(), def.init.clone()))
-                .collect(),
-            actions: self.actions,
-            notify_actions: self.notify_actions,
-            uses_action_dispatch: self.uses_action_dispatch,
-            uses_config_table: self.uses_config_table,
-            uses_translations_table: self.uses_translations_table,
-            uses_unpack: self.uses_unpack,
-            uses_pcall: self.uses_pcall,
-            uses_run_handle: self.uses_run_handle,
-            uses_http_handle: self.uses_http_handle,
-            uses_stream_handle: self.uses_stream_handle,
-            uses_watch_handle: self.uses_watch_handle,
-            uses_pure: self.uses_pure,
-        }
+    pub(crate) fn finish<'emitter>(emitter_ref: Emitter<'emitter>) -> Body {
+        Runtime::finish_rt(emitter_ref)
     }
 
-    pub(super) fn line(&mut self, text: &str) {
-        self.invalidate_literal_json_props_written(text);
-        for _ in 0..self.indent {
-            self.out.push_str("  ");
-        }
-        self.out.push_str(text);
-        self.out.push('\n');
+    pub(crate) fn line<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        text: &str,
+    ) {
+        Runtime::line_rt(emitter_ref, text)
     }
 
-    pub(super) fn push(&mut self, name: &str, ty: Ty) {
-        if let Some(scope) = self.scopes.last_mut() {
-            scope.insert(name.to_owned(), ty);
-        }
-        // Only a binding that shadows a proven byte slice needs a false
-        // entry. Unproven names already read as unproven by default, so
-        // skipping the insert keeps this off the codegen hot path.
-        if self.byte_slice_scopes.iter().any(|scope| !scope.is_empty())
-            && self.byte_slice_binding(name)
-            && let Some(scope) = self.byte_slice_scopes.last_mut()
-        {
-            scope.insert(name.to_owned(), false);
-        }
-        if self.present_marked
-            && let Some(scope) = self.present_scopes.last_mut()
-        {
-            scope.insert(name.to_owned(), false);
-        }
-        if let Some(scope) = self.present_aliases.last_mut() {
-            scope.remove(name);
-        }
-        // A binding shadows any live outer provenance for the same name.
-        // Only the literal-map arm of `local()` marks a binding live, and
-        // it does so after this push. With nothing live, skip the entry
-        // and the lookup, and let lookup default the name to dead.
-        if self.live_literal_json_props > 0
-            && self.has_literal_json_props(name)
-            && let Some(scope) = self.literal_json_props.last_mut()
-            && scope.insert(name.to_owned(), false) == Some(true)
-        {
-            self.live_literal_json_props -= 1;
-        }
+    pub(crate) fn push<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        name: &str,
+        ty: Ty,
+    ) {
+        Runtime::push_rt(emitter_ref, name, ty)
     }
 
-    pub(super) fn lookup(&self, name: &str) -> Option<Ty> {
-        self.scopes
-            .iter()
-            .rev()
-            .find_map(|scope| scope.get(name).copied())
+    pub(crate) fn lookup<'emitter>(
+        emitter_ref: &Emitter<'emitter>,
+        name: &str,
+    ) -> Option<Ty> {
+        Runtime::lookup_rt(emitter_ref, name)
     }
 
     /// Records whether a binding declared with `declared` is proven to hold
     /// a byte slice (`&[u8]`, `[u8; N]`, or a smart pointer to one). Bindings
     /// without a mark stay unproven, so value-typed text holders such as
     /// `Box<str>` parameters never pass as byte slices.
-    pub(super) fn mark_byte_slice(&mut self, name: &str, declared: &Type) {
-        self.mark_byte_slice_proven(name, declared_byte_slice_type(declared));
+    pub(crate) fn mark_byte_slice<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        name: &str,
+        declared: &Type,
+    ) {
+        Runtime::mark_byte_slice_rt(emitter_ref, name, declared)
     }
 
-    pub(super) fn mark_byte_slice_proven(&mut self, name: &str, proven: bool) {
-        // Only proven bindings get an entry. Unproven names read as
-        // unproven by default, and `push` inserts the false shadow entry
-        // when a proven name is rebound.
-        if proven && let Some(scope) = self.byte_slice_scopes.last_mut() {
-            scope.insert(name.to_owned(), true);
-        }
+    pub(crate) fn mark_byte_slice_proven<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        name: &str,
+        proven: bool,
+    ) {
+        Runtime::mark_byte_slice_proven_rt(emitter_ref, name, proven)
     }
 
-    pub(super) fn byte_slice_binding(&self, name: &str) -> bool {
-        self.byte_slice_scopes
-            .iter()
-            .rev()
-            .find_map(|scope| scope.get(name).copied())
-            .unwrap_or(false)
-    }
-    /// Names the generated scaffolding and prelude own. A user binding with one
-    /// of these names would shadow the generated local or function, so
-    /// `bind_name` renames it like a keyword.
-    const RESERVED_NAMES: &[&str] = &[
-        "ENTRY",
-        "STATE_KEY",
-        "ROOTS",
-        "CONFIG",
-        "CONFIG_KEYS",
-        "LANGUAGES",
-        "TRANSLATIONS",
-        "entry",
-        "payload",
-        "event",
-        "source",
-        "plugin_state",
-        "irem",
-        "idiv",
-        "unwrap",
-        "bool_or",
-        "replace_all",
-        "deep_clone",
-        "host_call",
-        "host_query",
-        "resolve_root",
-        "join",
-    ];
-
-    pub(super) fn bind_name(&mut self, name: &str) -> String {
-        let reserved = self
-            .kw_scopes
-            .iter()
-            .flat_map(|scope| scope.values().cloned())
-            .collect::<std::collections::BTreeSet<_>>();
-        let mut suffix = 1;
-        if !is_luau_keyword(name) {
-            if !reserved.contains(name)
-                && !self.allocated_temps.contains(name)
-                && !Self::RESERVED_NAMES.contains(&name)
-            {
-                return name.to_owned();
-            }
-            let mut candidate = format!("{name}_{suffix}");
-            while self
-                .scopes
-                .iter()
-                .any(|scope| scope.contains_key(&candidate))
-                || reserved.contains(&candidate)
-            {
-                suffix += 1;
-                candidate = format!("{name}_{suffix}");
-            }
-            self.kw_scopes
-                .last_mut()
-                .expect("a scope always exists")
-                .insert(name.to_owned(), candidate.clone());
-            return candidate;
-        }
-        if let Some(existing) = self
-            .kw_scopes
-            .last()
-            .and_then(|scope| scope.get(name))
-            .cloned()
-        {
-            return existing;
-        }
-        let mut candidate = format!("__kw_{name}");
-        while self
-            .scopes
-            .iter()
-            .any(|scope| scope.contains_key(&candidate))
-            || reserved.contains(&candidate)
-        {
-            candidate = format!("__kw_{name}_{suffix}");
-            suffix += 1;
-        }
-        self.kw_scopes
-            .last_mut()
-            .expect("a scope always exists")
-            .insert(name.to_owned(), candidate.clone());
-        candidate
+    pub(crate) fn byte_slice_binding<'emitter>(
+        emitter_ref: &Emitter<'emitter>,
+        name: &str,
+    ) -> bool {
+        Runtime::byte_slice_binding_rt(emitter_ref, name)
     }
 
-    pub(super) fn local_name(&self, name: &str) -> String {
-        if let Some(existing) = self
-            .kw_scopes
-            .iter()
-            .rev()
-            .find_map(|scope| scope.get(name))
-        {
-            return existing.clone();
-        }
-        if is_luau_keyword(name) {
-            format!("__kw_{name}")
-        } else {
-            name.to_owned()
-        }
-    }
-    pub(super) fn push_scope(&mut self) {
-        self.scopes.push(HashMap::new());
-        self.byte_slice_scopes.push(HashMap::new());
-        self.callback_ids.push(HashMap::new());
-        self.action_ids.push(HashMap::new());
-        self.literal_json_props.push(HashMap::new());
-        self.kw_scopes.push(HashMap::new());
-        self.constant_scopes.push(HashMap::new());
-        self.char_scopes.push(HashMap::new());
-        self.present_scopes.push(HashMap::new());
-        self.present_aliases.push(HashMap::new());
-        self.deref_places.push(HashMap::new());
+    pub(crate) fn bind_name<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        name: &str,
+    ) -> String {
+        Runtime::bind_name_rt(emitter_ref, name)
     }
 
-    pub(super) fn pop_scope(&mut self) {
-        self.scopes.pop();
-        self.byte_slice_scopes.pop();
-        self.callback_ids.pop();
-        self.action_ids.pop();
-        if let Some(popped) = self.literal_json_props.pop() {
-            self.live_literal_json_props = self
-                .live_literal_json_props
-                .saturating_sub(popped.values().filter(|live| **live).count());
-        }
-        self.kw_scopes.pop();
-        self.constant_scopes.pop();
-        self.char_scopes.pop();
-        self.deref_places.pop();
-        self.present_scopes.pop();
-        self.present_aliases.pop();
+    pub(crate) fn local_name<'emitter>(
+        emitter_ref: &Emitter<'emitter>,
+        name: &str,
+    ) -> String {
+        Runtime::local_name_rt(emitter_ref, name)
     }
 
-    pub(super) fn present_lookup(&self, place: &str) -> bool {
-        for scope in self.present_scopes.iter().rev() {
-            if let Some(value) = scope.get(place) {
-                return *value;
-            }
-            if scope.contains_key(PRESENT_BARRIER) {
-                break;
-            }
-        }
-        false
+    pub(crate) fn push_scope<'emitter>(emitter_ref: &mut Emitter<'emitter>) {
+        Runtime::push_scope_rt(emitter_ref)
     }
 
-    pub(super) fn push_present_frame(&mut self) {
-        self.present_scopes.push(HashMap::new());
-        self.present_aliases.push(HashMap::new());
+    pub(crate) fn pop_scope<'emitter>(emitter_ref: &mut Emitter<'emitter>) {
+        Runtime::pop_scope_rt(emitter_ref)
     }
 
-    pub(super) fn pop_present_frame(&mut self) {
-        self.present_scopes.pop();
-        self.present_aliases.pop();
+    pub(crate) fn push_present_frame<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+    ) {
+        Runtime::push_present_frame_rt(emitter_ref)
     }
 
-    pub(super) fn push_present_barrier(&mut self) {
-        let mut scope = HashMap::new();
-        scope.insert(PRESENT_BARRIER.to_owned(), false);
-        self.present_scopes.push(scope);
-        self.present_aliases.push(HashMap::new());
+    pub(crate) fn pop_present_frame<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+    ) {
+        Runtime::pop_present_frame_rt(emitter_ref)
     }
 
-    pub(super) fn mark_present(&mut self, place: &str) {
-        self.present_marked = true;
-        if let Some(scope) = self.present_scopes.last_mut() {
-            scope.insert(place.to_owned(), true);
-        }
+    pub(crate) fn push_present_barrier<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+    ) {
+        Runtime::push_present_barrier_rt(emitter_ref)
     }
 
-    pub(super) fn mark_present_expr(&mut self, expr: &Expr) {
-        if let Some(place) = place_key(expr) {
-            self.mark_present(&place);
-        }
+    pub(crate) fn mark_present<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        place: &str,
+    ) {
+        Runtime::mark_present_rt(emitter_ref, place)
     }
 
-    pub(super) fn seeded_aliases(&self) -> HashMap<String, String> {
-        let mut out = HashMap::new();
-        for scope in &self.deref_places {
-            for (name, place) in scope.iter().filter_map(|(name, place)| {
-                place.as_ref().map(|place| (name, place))
-            }) {
-                if place
-                    .text
-                    .chars()
-                    .all(|c| c.is_alphanumeric() || c == '_' || c == '.')
-                {
-                    out.insert(name.clone(), place.text.clone());
-                }
-            }
-        }
-        for scope in &self.present_aliases {
-            for (name, target) in scope {
-                out.insert(name.clone(), target.clone());
-            }
-        }
-        out
+    pub(crate) fn mark_present_expr<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        expr: &Expr,
+    ) {
+        Runtime::mark_present_expr_rt(emitter_ref, expr)
     }
 
-    fn record_condition_root(&mut self, root: &str) {
-        if self.condition_depth == 0 {
-            return;
-        }
-        self.condition_mutated_roots.insert(root.to_owned());
-        if let Some(resolved) = self.alias_resolved(root)
-            && let Some(backing) = resolved.split('.').next()
-        {
-            self.condition_mutated_roots.insert(backing.to_owned());
-        }
-        for scope in &self.deref_places {
-            for (name, place) in scope.iter().filter_map(|(name, place)| {
-                place.as_ref().map(|place| (name, place))
-            }) {
-                if place.text == root
-                    || place.text.starts_with(&format!("{root}."))
-                {
-                    self.condition_mutated_roots.insert(name.clone());
-                }
-            }
-        }
-        for scope in &self.present_aliases {
-            for (name, target) in scope {
-                if target == root || target.starts_with(&format!("{root}.")) {
-                    self.condition_mutated_roots.insert(name.clone());
-                }
-            }
-        }
+    pub(crate) fn seeded_aliases<'emitter>(
+        emitter_ref: &Emitter<'emitter>,
+    ) -> HashMap<String, String> {
+        Runtime::seeded_aliases_rt(emitter_ref)
     }
 
-    pub(super) fn clear_present_root(&mut self, root: &str) {
-        self.record_condition_root(root);
-        if !self.present_marked {
-            return;
-        }
-        let mut roots: Vec<String> = vec![root.to_owned()];
-        for scope in &self.deref_places {
-            for (name, place) in scope.iter().filter_map(|(name, place)| {
-                place.as_ref().map(|place| (name, place))
-            }) {
-                if place.text == root
-                    || place.text.starts_with(&format!("{root}."))
-                {
-                    roots.push(name.clone());
-                }
-                if name == root
-                    && let Some(backing) = place.text.split('.').next()
-                {
-                    roots.push(backing.to_owned());
-                }
-            }
-        }
-        for scope in &self.present_aliases {
-            for (name, target) in scope {
-                if target == root || target.starts_with(&format!("{root}.")) {
-                    roots.push(name.clone());
-                }
-                if name == root
-                    && let Some(backing) = target.split('.').next()
-                {
-                    roots.push(backing.to_owned());
-                }
-            }
-        }
-        for root in roots {
-            let prefix = format!("{root}.");
-            for scope in self.present_scopes.iter_mut() {
-                let keys: Vec<String> = scope
-                    .keys()
-                    .filter(|key| {
-                        key.as_str() == root || key.starts_with(&prefix)
-                    })
-                    .cloned()
-                    .collect();
-                for key in keys {
-                    scope.insert(key, false);
-                }
-            }
-        }
+    pub(crate) fn alias_resolved<'emitter>(
+        emitter_ref: &Emitter<'emitter>,
+        place: &str,
+    ) -> Option<String> {
+        Runtime::alias_resolved_rt(emitter_ref, place)
     }
 
-    fn alias_resolved(&self, place: &str) -> Option<String> {
-        let root = place.split('.').next()?;
-        for scope in self.present_aliases.iter().rev() {
-            if let Some(backing) = scope.get(root) {
-                return Some(format!("{}{}", backing, &place[root.len()..]));
-            }
-        }
-        let alias = self.place_alias(root)?;
-        Some(format!("{}{}", alias.text, &place[root.len()..]))
+    pub(crate) fn clear_present_place<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        place: &str,
+    ) {
+        Runtime::clear_present_place_rt(emitter_ref, place)
     }
 
-    pub(super) fn clear_present_place(&mut self, place: &str) {
-        if let Some(root) = place.split('.').next() {
-            let root = root.to_owned();
-            self.record_condition_root(&root);
-        }
-        if !self.present_marked {
-            return;
-        }
-        let mut effective: Vec<String> = vec![place.to_owned()];
-        if let Some(resolved) = self.alias_resolved(place) {
-            effective.push(resolved);
-        }
-        let resolved_keys: Vec<(String, Option<String>)> = {
-            let mut keys: Vec<String> = Vec::new();
-            for scope in &self.present_scopes {
-                for key in scope.keys() {
-                    if !keys.contains(key) {
-                        keys.push(key.clone());
-                    }
-                }
-            }
-            keys.into_iter()
-                .map(|key| {
-                    let resolved = self.alias_resolved(&key);
-                    (key, resolved)
-                })
-                .collect()
-        };
-        let matched: Vec<String> = resolved_keys
-            .iter()
-            .filter(|(key, resolved)| {
-                effective.iter().any(|target| {
-                    key.as_str() == target
-                        || key.starts_with(&format!("{target}."))
-                        || target.starts_with(&format!("{key}."))
-                        || resolved.as_deref().is_some_and(|resolved| {
-                            resolved == target
-                                || resolved.starts_with(&format!("{target}."))
-                                || target.starts_with(&format!("{resolved}."))
-                        })
-                })
-            })
-            .map(|(key, _)| key.clone())
-            .collect();
-        for scope in self.present_scopes.iter_mut() {
-            for key in &matched {
-                if scope.contains_key(key) {
-                    scope.insert(key.clone(), false);
-                }
-            }
-        }
+    pub(crate) fn clear_present_target<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        target: &Expr,
+    ) {
+        Runtime::clear_present_target_rt(emitter_ref, target)
     }
 
-    pub(super) fn clear_present_target(&mut self, target: &Expr) {
-        if let Some(place) = target_place(target) {
-            self.clear_present_place(&place);
-        } else if let Some(root) = place_root(target) {
-            self.clear_present_root(&root);
-        }
+    pub(crate) fn mark_present_cond<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        place: &str,
+    ) {
+        Runtime::mark_present_cond_rt(emitter_ref, place)
     }
 
-    pub(super) fn mark_present_cond(&mut self, place: &str) {
-        let root = place.split('.').next().unwrap_or(place);
-        if !self.condition_mutated_roots.contains(root) {
-            self.mark_present(place);
-        }
+    pub(crate) fn proven_present<'emitter>(
+        emitter_ref: &Emitter<'emitter>,
+        expr: &Expr,
+    ) -> bool {
+        Runtime::proven_present_rt(emitter_ref, expr)
     }
 
-    pub(super) fn proven_present(&self, expr: &Expr) -> bool {
-        match strip_reference(expr) {
-            Expr::Call(call)
-                if matches!(
-                    path_last_name(&call.func).as_deref(),
-                    Some("Some" | "Ok")
-                ) && call.args.len() == 1
-                    && matches!(
-                        strip_reference(&call.args[0]),
-                        Expr::Struct(_)
-                            | Expr::Array(_)
-                            | Expr::Tuple(_)
-                            | Expr::Lit(_)
-                    ) =>
-            {
-                true
-            }
-            _ if !self.present_marked => false,
-            Expr::MethodCall(call)
-                if matches!(
-                    call.method.to_string().as_str(),
-                    "clone" | "to_owned" | "as_ref" | "as_deref" | "copied"
-                ) =>
-            {
-                self.proven_present(&call.receiver)
-            }
-            Expr::Macro(mac) if macro_name(mac) == "json" => {
-                let Ok(node) = syn::parse2::<JsonNode>(mac.mac.tokens.clone())
-                else {
-                    return false;
-                };
-                match node {
-                    JsonNode::Expr(inner) => self.proven_present(&inner),
-                    _ => false,
-                }
-            }
-            other => place_key(other)
-                .is_some_and(|place| self.present_lookup(&place)),
-        }
+    pub(crate) fn note_call_effects<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        expr: &Expr,
+    ) {
+        Runtime::note_call_effects_rt(emitter_ref, expr)
     }
 
-    pub(super) fn note_call_effects(&mut self, expr: &Expr) {
-        if !self.present_marked && self.condition_depth == 0 {
-            return;
-        }
-        match strip_reference(expr) {
-            Expr::Call(call) => {
-                for arg in &call.args {
-                    self.note_mut_arg(arg);
-                }
-            }
-            Expr::MethodCall(call) => {
-                for arg in &call.args {
-                    self.note_mut_arg(arg);
-                }
-                let method = call.method.to_string();
-                if !NON_MUTATING_METHODS.contains(&method.as_str())
-                    && !matches!(
-                        method.as_str(),
-                        "is_some" | "is_none" | "is_ok" | "is_err"
-                    )
-                    && let Some(place) = place_key(&call.receiver)
-                {
-                    self.clear_present_place(&place);
-                }
-            }
-            _ => {}
-        }
+    pub(crate) fn unmark_chars<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        name: &str,
+    ) {
+        Runtime::unmark_chars_rt(emitter_ref, name)
     }
 
-    fn note_mut_arg(&mut self, arg: &Expr) {
-        match arg {
-            Expr::Reference(reference) if reference.mutability.is_some() => {
-                if let Some(place) = place_key(&reference.expr) {
-                    self.clear_present_place(&place);
-                }
-            }
-            Expr::Reference(_) => {}
-            Expr::Paren(paren) => self.note_mut_arg(&paren.expr),
-            Expr::Group(group) => self.note_mut_arg(&group.expr),
-            _ => {
-                if let Some(place) = place_key(arg)
-                    && self.alias_resolved(&place).is_some()
-                {
-                    self.clear_present_place(&place);
-                }
-            }
-        }
+    pub(crate) fn mark_chars<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        name: &str,
+    ) {
+        Runtime::mark_chars_rt(emitter_ref, name)
     }
 
-    pub(super) fn unmark_chars(&mut self, name: &str) {
-        if let Some(scope) = self.char_scopes.last_mut() {
-            scope.insert(name.to_owned(), false);
-        }
+    pub(crate) fn is_chars<'emitter>(
+        emitter_ref: &Emitter<'emitter>,
+        name: &str,
+    ) -> bool {
+        Runtime::is_chars_rt(emitter_ref, name)
     }
 
-    pub(super) fn mark_chars(&mut self, name: &str) {
-        if let Some(scope) = self.char_scopes.last_mut() {
-            scope.insert(name.to_owned(), true);
-        }
-    }
-
-    pub(super) fn is_chars(&self, name: &str) -> bool {
-        self.char_scopes
-            .iter()
-            .rev()
-            .find_map(|scope| scope.get(name).copied())
-            .unwrap_or(false)
-    }
-
-    pub(super) fn temp(&mut self) -> String {
-        loop {
-            self.temp = self.temp.saturating_add(1);
-            let candidate = format!("__t{}", self.temp);
-            if !self.declared(&candidate) {
-                self.allocated_temps.insert(candidate.clone());
-                return candidate;
-            }
-        }
+    pub(crate) fn temp<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+    ) -> String {
+        Runtime::temp_rt(emitter_ref)
     }
 
     /// Whether a source binding already owns this name in an open scope.
-    fn declared(&self, name: &str) -> bool {
-        self.scopes.iter().any(|scope| scope.contains_key(name))
-            || self.allocated_temps.contains(name)
-            || self
-                .kw_scopes
-                .iter()
-                .any(|scope| scope.values().any(|value| value == name))
+    pub(crate) fn declared<'emitter>(
+        emitter_ref: &Emitter<'emitter>,
+        name: &str,
+    ) -> bool {
+        Runtime::declared_rt(emitter_ref, name)
     }
 
     /// Number of helper arguments materialized so far, so a loop condition can
     /// tell that staging would hoist an evaluation out of the loop.
-    pub(super) fn staged(&self) -> usize {
-        self.staged_args
-    }
-}
-
-/// The Luau expression for an empty JSON array.
-///
-/// An empty table is the one container shape Luau cannot tell from an empty
-/// object, so arrays carry a metatable marker that `noctalia.json.encode` and
-/// `json.decode` honor. `crates/luau` keeps the same field name and asserts
-/// the pair in `tests`.
-pub(crate) const ARRAY_MARKER: &str = "__noctalia_array";
-
-/// Where a list iterator keeps its position, in the table's metatable so the
-/// elements stay a clean sequence.
-pub(crate) const CURSOR_MARKER: &str = "__noctalia_cursor";
-
-pub(crate) fn empty_array() -> String {
-    format!("setmetatable({{}}, {{ {ARRAY_MARKER} = true }})")
-}
-
-/// The shape of a tuple value, kept so nested destructuring can carry the
-/// nullness of an inner element through each step.
-#[derive(Clone, PartialEq)]
-pub(crate) enum TupleShape {
-    Leaf(Ty),
-    Tuple(Vec<TupleShape>),
-}
-
-impl TupleShape {
-    pub(crate) fn any_null(&self) -> bool {
-        match self {
-            Self::Leaf(ty) => ty.null,
-            Self::Tuple(shapes) => shapes.iter().any(Self::any_null),
-        }
-    }
-}
-
-pub(crate) type PayloadParam = (&'static str, &'static str, &'static str);
-
-pub(crate) type Constant = (String, Ty);
-
-pub(crate) type Constants = HashMap<String, Constant>;
-
-#[derive(Clone)]
-pub(crate) struct LocalStatic {
-    pub(crate) name: String,
-    pub(crate) kind: StaticKind,
-    pub(crate) guard: bool,
-}
-
-/// Proven storage behind a bound `&mut` local or lock guard. `kind` is the
-/// backing static kind for guards, so a lazy or once slot stays rejected.
-#[derive(Clone)]
-pub(crate) struct DerefPlace {
-    pub(crate) text: String,
-    pub(crate) kind: Option<StaticKind>,
-}
-pub(crate) type LocalStatics = Vec<HashMap<String, LocalStatic>>;
-
-pub(crate) type LetScopeSave = (String, Option<Ty>, Option<usize>);
-pub(crate) type LetScopeSaves = Vec<Vec<LetScopeSave>>;
-
-pub(crate) type PatternBindings = Vec<(String, String)>;
-
-pub(crate) type OptionalValue = Option<(String, Ty)>;
-
-pub(crate) type OptionalStatic = Option<(String, StaticKind)>;
-
-pub(crate) type Inlined = Option<(String, Ty)>;
-
-/// Payload keys that map directly to a callback parameter, so the generated
-/// body can take the argument instead of building and reading a payload table.
-pub(crate) fn payload_params(event: &str) -> &'static [PayloadParam] {
-    match event {
-        "activate" => &[("id", "arg_id", "id")],
-        "search" | "search_change" | "query" => &[("text", "arg_text", "text")],
-        "ipc" => &[
-            ("event", "arg_event", "event"),
-            ("payload", "arg_payload", "payload"),
-        ],
-        "scroll" => &[("axis", "arg_axis", "axis")],
-        "key" => &[("chord", "arg_chord", "chord")],
-        "open" => &[("context", "arg_context", "context")],
-        "audio_spectrum" => &[
-            ("values_csv", "arg_values_csv", "valuesCsv"),
-            ("state_csv", "arg_state_csv", "stateCsv"),
-        ],
-        _ => &[],
-    }
-}
-
-#[derive(Default)]
-pub(crate) struct Body {
-    pub source: String,
-    pub events: BTreeSet<String>,
-    pub negative_events: BTreeSet<String>,
-    pub uses_event: bool,
-    pub uses_state: bool,
-    pub uses_entry: bool,
-    pub uses_payload: bool,
-    pub payload_escapes: bool,
-    pub uses_irem: bool,
-    pub uses_unwrap: bool,
-    pub uses_host_call: bool,
-    pub uses_query: bool,
-    pub uses_timers: bool,
-    pub uses_join: bool,
-    pub uses_bool_or: bool,
-    pub uses_replace: bool,
-    pub uses_source: bool,
-    pub params: Vec<&'static str>,
-    pub is_empty: bool,
-    /// Native helper call sites in this body.
-    pub native_calls: usize,
-    pub uses_native: bool,
-    pub uses_native_context: bool,
-    pub native: Vec<NativeFn>,
-    pub statics: Vec<(String, String)>,
-    pub actions: BTreeSet<String>,
-    pub notify_actions: BTreeSet<String>,
-    pub uses_action_dispatch: bool,
-    pub uses_config_table: bool,
-    pub uses_translations_table: bool,
-    pub uses_unpack: bool,
-    pub uses_pcall: bool,
-    pub uses_run_handle: bool,
-    pub uses_http_handle: bool,
-    pub uses_stream_handle: bool,
-    pub uses_watch_handle: bool,
-    pub uses_pure: BTreeSet<crate::pure::Helper>,
-}
-
-#[derive(Clone)]
-pub(crate) struct Emitter<'a> {
-    ctx: String,
-    out: String,
-    indent: usize,
-    scopes: Vec<HashMap<String, Ty>>,
-    callback_ids: Vec<HashMap<String, String>>,
-    action_ids: Vec<HashMap<String, String>>,
-    literal_json_props: Vec<HashMap<String, bool>>,
-    live_literal_json_props: usize,
-    pending_action_id: Option<String>,
-    events: BTreeSet<String>,
-    negative_events: BTreeSet<String>,
-    uses_event: bool,
-    bound_event: Option<String>,
-    payload_params: &'static [PayloadParam],
-    params: Vec<&'static str>,
-    strings: Vec<String>,
-    settings: Vec<String>,
-    constants: Constants,
-    constant_scopes: Vec<Constants>,
-    program: &'a Program,
-    module: String,
-    home: String,
-    inline_stack: Vec<String>,
-    inline_budget: usize,
-    local_helpers: BTreeMap<String, String>,
-    helper_null: BTreeSet<String>,
-    deref_places: Vec<HashMap<String, Option<DerefPlace>>>,
-    let_scope_saves: LetScopeSaves,
-    local_defs: String,
-    helper_result: bool,
-    helper_pair: bool,
-    statics: BTreeMap<String, StaticDef>,
-    local_statics: LocalStatics,
-    classes: HashMap<String, String>,
-    /// Per-binding classes collected while lowering call arguments, aligned
-    /// with the bindings of the next inlined call. Drained by `inline`.
-    binding_classes: Vec<Option<String>>,
-    self_class: Option<String>,
-    pending_class: Option<String>,
-    pending_null_fields: Option<BTreeSet<String>>,
-    null_fields: HashMap<String, BTreeSet<String>>,
-    tuple_types: HashMap<String, Vec<TupleShape>>,
-    tuple_expr_shapes: HashMap<String, Vec<TupleShape>>,
-    tuple_expr_text: HashMap<String, String>,
-    last_tuple_shape: Option<Vec<TupleShape>>,
-    unknown_value_tuple: bool,
-    null_texts: std::collections::BTreeSet<String>,
-    last_value_ty: Option<Ty>,
-    newtype_types: HashMap<String, Ty>,
-    value_helper: bool,
-    in_statement: bool,
-    value_needed: bool,
-    containers: HashMap<String, StaticKind>,
-    tail_target: Option<String>,
-    tail_return_exits: bool,
-    uses_state: bool,
-    uses_payload: bool,
-    payload_escapes: bool,
-    uses_entry: bool,
-    uses_irem: bool,
-    uses_unwrap: bool,
-    uses_host_call: bool,
-    uses_query: bool,
-    uses_timers: bool,
-    uses_join: bool,
-    uses_bool_or: bool,
-    uses_replace: bool,
-    uses_source: bool,
-    uses_deep_clone: bool,
-    uses_array_shape: bool,
-    uses_count_keys: bool,
-    emitted: bool,
-    temp: usize,
-    kw_scopes: Vec<HashMap<String, String>>,
-    char_scopes: Vec<HashMap<String, bool>>,
-    present_scopes: Vec<HashMap<String, bool>>,
-    byte_slice_scopes: Vec<HashMap<String, bool>>,
-    present_aliases: Vec<HashMap<String, String>>,
-    present_marked: bool,
-    condition_depth: usize,
-    condition_mutated_roots: BTreeSet<String>,
-    native_mode: NativeMode,
-    known_native: &'a BTreeMap<String, NativeFn>,
-    native_found: BTreeMap<String, NativeFn>,
-    native_calls: usize,
-    uses_native: bool,
-    uses_native_context: bool,
-    deferred: usize,
-    staged_args: usize,
-    allocated_temps: BTreeSet<String>,
-    inline_mut_params: Vec<BTreeSet<String>>,
-    block_action_ids: HashMap<(String, usize, usize), String>,
-    block_callback_ids: HashMap<(String, usize, usize), String>,
-    iter_guards: Vec<String>,
-    strict: Option<StrictOptions<'a>>,
-    values: HashMap<String, String>,
-    actions: BTreeSet<String>,
-    notify_actions: BTreeSet<String>,
-    uses_config_table: bool,
-    uses_translations_table: bool,
-    uses_unpack: bool,
-    uses_utf8_check: bool,
-    uses_pcall: bool,
-    uses_pure: BTreeSet<crate::pure::Helper>,
-    uses_action_dispatch: bool,
-    uses_callback_dispatch: bool,
-    uses_run_handle: bool,
-    uses_http_handle: bool,
-    uses_stream_handle: bool,
-    uses_watch_handle: bool,
-    has_action: bool,
-    has_host_callback: bool,
-}
-
-pub(crate) const MAX_INLINE_CALLS: usize = 300;
-
-const PRESENT_BARRIER: &str = "\u{0}present-barrier";
-
-const NON_MUTATING_METHODS: &[&str] = &[
-    "clone",
-    "to_owned",
-    "as_ref",
-    "as_deref",
-    "copied",
-    "unwrap",
-    "expect",
-    "len",
-    "is_empty",
-    "contains",
-    "contains_key",
-    "get",
-    "as_bytes",
-    "as_str",
-    "as_object",
-    "as_array",
-    "as_i64",
-    "as_u64",
-    "as_f64",
-    "as_bool",
-    "to_string",
-    "to_str",
-    "chars",
-    "bytes",
-    "iter",
-    "keys",
-    "values",
-    "to_vec",
-];
-
-/// The dotted name of a plain local or field place, for presence proofs.
-/// Dereferences are transparent because guards and stores write them alike.
-pub(crate) fn place_key(expr: &Expr) -> Option<String> {
-    match strip_reference(expr) {
-        Expr::Path(path) => {
-            path.path.get_ident().map(|ident| ident.to_string())
-        }
-        Expr::Field(field) => {
-            let base = place_key(&field.base)?;
-            match &field.member {
-                Member::Named(member) => Some(format!("{base}.{member}")),
-                Member::Unnamed(member) => {
-                    Some(format!("{base}.{}", member.index))
-                }
-            }
-        }
-        Expr::Unary(unary) if matches!(unary.op, UnOp::Deref(_)) => {
-            place_key(&unary.expr)
-        }
-        _ => None,
-    }
-}
-
-/// The root binding of a place expression, through fields and indexes.
-pub(crate) fn place_root(expr: &Expr) -> Option<String> {
-    match strip_reference(expr) {
-        Expr::Path(path) => {
-            path.path.get_ident().map(|ident| ident.to_string())
-        }
-        Expr::Field(field) => place_root(&field.base),
-        Expr::Index(index) => place_root(&index.expr),
-        Expr::Unary(unary) if matches!(unary.op, UnOp::Deref(_)) => {
-            place_root(&unary.expr)
-        }
-        _ => None,
-    }
-}
-
-/// The place an assignment writes: the place itself, or the container place
-/// for an index write whose key is not a plain field.
-pub(crate) fn target_place(expr: &Expr) -> Option<String> {
-    match strip_reference(expr) {
-        Expr::Index(index) => place_key(&index.expr),
-        other => place_key(other),
-    }
-}
-
-pub(crate) fn pattern_is_some(pat: &Pat) -> bool {
-    match pat {
-        Pat::TupleStruct(item) => {
-            item.path.segments.last().is_some_and(|segment| {
-                matches!(segment.ident.to_string().as_str(), "Some" | "Ok")
-            })
-        }
-        Pat::Paren(paren) => pattern_is_some(&paren.pat),
-        Pat::Reference(reference) => pattern_is_some(&reference.pat),
-        _ => false,
-    }
-}
-
-fn pattern_last_name(pat: &Pat) -> Option<String> {
-    match pat {
-        Pat::TupleStruct(item) => item
-            .path
-            .segments
-            .last()
-            .map(|segment| segment.ident.to_string()),
-        Pat::Path(path) => path
-            .path
-            .segments
-            .last()
-            .map(|segment| segment.ident.to_string()),
-        Pat::Paren(paren) => pattern_last_name(&paren.pat),
-        Pat::Reference(reference) => pattern_last_name(&reference.pat),
-        _ => None,
-    }
-}
-
-fn matches_place(mac: &ExprMacro, wanted: &str) -> Option<String> {
-    if macro_name(mac) != "matches" {
-        return None;
-    }
-    let parsed: MatchesArgs = syn::parse2(mac.mac.tokens.clone()).ok()?;
-    if parsed.guard.is_some() {
-        return None;
-    }
-    if pattern_last_name(&parsed.pat).as_deref() != Some(wanted) {
-        return None;
-    }
-    place_key(&parsed.expr)
-}
-
-/// Places proven present when the condition holds.
-pub(crate) fn positive_present_places(cond: &Expr) -> Vec<String> {
-    match strip_reference(cond) {
-        Expr::MethodCall(call) if call.method == "is_some" => {
-            place_key(&call.receiver).into_iter().collect()
-        }
-        Expr::Unary(unary) if matches!(unary.op, UnOp::Not(_)) => {
-            negative_present_places(&unary.expr)
-        }
-        Expr::Binary(binary) if matches!(binary.op, BinOp::And(_)) => {
-            let mut places = positive_present_places(&binary.left);
-            places.extend(positive_present_places(&binary.right));
-            places
-        }
-        Expr::Macro(mac) => matches_place(mac, "Some").into_iter().collect(),
-        Expr::Let(item) if pattern_is_some(&item.pat) => {
-            place_key(&item.expr).into_iter().collect()
-        }
-        _ => Vec::new(),
-    }
-}
-
-/// Places proven present when the condition fails.
-pub(crate) fn negative_present_places(cond: &Expr) -> Vec<String> {
-    match strip_reference(cond) {
-        Expr::MethodCall(call) if call.method == "is_none" => {
-            place_key(&call.receiver).into_iter().collect()
-        }
-        Expr::Unary(unary) if matches!(unary.op, UnOp::Not(_)) => {
-            positive_present_places(&unary.expr)
-        }
-        Expr::Binary(binary) if matches!(binary.op, BinOp::Or(_)) => {
-            let mut places = negative_present_places(&binary.left);
-            places.extend(negative_present_places(&binary.right));
-            places
-        }
-        Expr::Macro(mac) => matches_place(mac, "None").into_iter().collect(),
-        _ => Vec::new(),
-    }
-}
-
-pub(crate) fn expr_diverges(expr: &Expr) -> bool {
-    match strip_reference(expr) {
-        Expr::Return(_) | Expr::Break(_) | Expr::Continue(_) => true,
-        Expr::Call(call) => is_ok_call(call),
-        Expr::Macro(mac) => {
-            matches!(macro_name(mac).as_str(), "panic" | "unreachable")
-        }
-        Expr::Block(block) => block_diverges(&block.block),
-        Expr::If(item) => {
-            let (links, else_branch) = if_chain(item);
-            else_branch.is_some_and(|branch| expr_diverges(branch))
-                && links.iter().all(|(_, block)| block_diverges(block))
-        }
-        _ => false,
-    }
-}
-
-pub(crate) fn block_diverges(block: &syn::Block) -> bool {
-    match block.stmts.last() {
-        Some(Stmt::Expr(expr, _)) => expr_diverges(expr),
-        Some(Stmt::Local(_)) => false,
-        _ => false,
-    }
-}
-
-/// Places proven present after an if chain whose taken exits all diverge:
-/// with no else, every condition failed. With one condition and a diverging
-/// else, that condition held.
-pub(crate) fn if_chain_after_places(
-    chain: &[(&Expr, &syn::Block)],
-    else_branch: Option<&Expr>,
-) -> Vec<String> {
-    match else_branch {
-        None if chain.iter().all(|(_, block)| block_diverges(block)) => chain
-            .iter()
-            .flat_map(|(condition, _)| negative_present_places(condition))
-            .collect(),
-        Some(branch) if chain.len() == 1 && expr_diverges(branch) => {
-            positive_present_places(chain[0].0)
-        }
-        _ => Vec::new(),
+    pub(crate) fn staged<'emitter>(emitter_ref: &Emitter<'emitter>) -> usize {
+        Runtime::staged_rt(emitter_ref)
     }
 }

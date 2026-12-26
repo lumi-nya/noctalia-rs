@@ -276,18 +276,24 @@ mod tests {
 
     #[test]
     fn dropping_does_not_wait_for_the_body() {
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
 
-        let coroutine = Coroutine::spawn(|| {
-            thread::sleep(Duration::from_millis(300));
+        let (started_sender, started) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let coroutine = Coroutine::spawn(move || {
+            let _ = started_sender.send(());
+            let _ = released.recv();
             yield_now();
             1_u32
         });
-        let start = Instant::now();
-        drop(coroutine);
-        assert!(
-            start.elapsed() < Duration::from_millis(150),
-            "drop waited for the body"
-        );
+        started.recv().expect("body started");
+        let (done_sender, done) = mpsc::channel();
+        thread::spawn(move || {
+            drop(coroutine);
+            let _ = done_sender.send(());
+        });
+        done.recv_timeout(Duration::from_secs(5))
+            .expect("drop waited for the body");
+        let _ = release.send(());
     }
 }

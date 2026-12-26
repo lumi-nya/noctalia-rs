@@ -3,7 +3,6 @@ pub mod config;
 pub mod diagnose;
 mod effects;
 mod emit;
-mod error;
 mod events;
 pub mod frontend;
 pub mod ir;
@@ -20,12 +19,12 @@ use syn::spanned::Spanned;
 use syn::{FnArg, Pat, Type};
 
 pub use diagnose::{Blocker, Diagnosis, diagnose_stages};
-pub use error::Error;
 pub use frontend::compile_typed;
 pub use report::BoundaryReport;
+pub use report::error::Error;
 pub use strict::StrictOptions;
 
-use emit::Emitter;
+use emit::Runtime;
 use program::Program;
 
 /// The callback table mirrored by `noctalia_rs::codegen::CALLBACKS`.
@@ -296,7 +295,7 @@ pub fn compile(source: &str, options: &Options<'_>) -> Result<Compiled, Error> {
     }
     let mut known: BTreeMap<String, NativeFn> = BTreeMap::new();
     if !boundaries.is_empty() {
-        let emitter = Emitter::new(
+        let emitter = Runtime::new_emitter(
             context_name(handler.function)?,
             None,
             options.strings,
@@ -322,7 +321,8 @@ pub fn compile(source: &str, options: &Options<'_>) -> Result<Compiled, Error> {
                 name: boundary.function.sig.ident.to_string(),
                 class: None,
             };
-            let item = candidates.register_native(
+            let item = Runtime::register_native(
+                &mut candidates,
                 &helper,
                 0,
                 false,
@@ -370,7 +370,7 @@ fn compile_once(
 ) -> Result<CompiledOnce, Error> {
     let module = module.to_owned();
     let context = context_name(function)?;
-    let mut discovery = Emitter::new(
+    let mut discovery = Runtime::new_emitter(
         context,
         None,
         options.strings,
@@ -384,10 +384,10 @@ fn compile_once(
         true,
         true,
     );
-    discovery.emit_local_helpers(&function.block)?;
-    discovery.constants();
-    discovery.block(&function.block)?;
-    let discovery_body = discovery.finish();
+    Runtime::emit_local_helpers_rt(&mut discovery, &function.block)?;
+    Runtime::constants_rt(&mut discovery);
+    Runtime::block(&mut discovery, &function.block)?;
+    let discovery_body = Runtime::finish(discovery);
     let events = discovery_body.events.clone();
     let negatives = discovery_body.negative_events.clone();
     let has_action = discovery_body.events.contains("action");
@@ -415,7 +415,7 @@ fn compile_once(
     let mut bodies: Vec<Slot> = Vec::new();
     let mut names = std::collections::BTreeMap::new();
     for label in &labels {
-        let mut emitter = Emitter::new(
+        let mut emitter = Runtime::new_emitter(
             context,
             Some(label.clone()),
             options.strings,
@@ -429,10 +429,10 @@ fn compile_once(
             has_action,
             has_host_callback,
         );
-        emitter.emit_local_helpers(&function.block)?;
-        emitter.constants();
-        emitter.block(&function.block)?;
-        let body = emitter.finish();
+        Runtime::emit_local_helpers_rt(&mut emitter, &function.block)?;
+        Runtime::constants_rt(&mut emitter);
+        Runtime::block(&mut emitter, &function.block)?;
+        let body = Runtime::finish(emitter);
         let existing = bodies
             .iter()
             .find(|slot| slot.body.source == body.source)

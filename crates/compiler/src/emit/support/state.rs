@@ -11,63 +11,9 @@ use syn::{Expr, ExprLit, Lit, Type, UnOp};
 
 use super::*;
 use crate::program::{StateDef, StateFieldDef};
-
-impl<'a> Emitter<'a> {
-    /// Associated calls such as `Counter::load(&ctx)`.
-    pub(super) fn derived_state_call(
-        &mut self,
-        call: &ExprCall,
-        args: &[&Expr],
-    ) -> Result<OptionalValue, Error> {
-        let Expr::Path(path) = &*call.func else {
-            return Ok(None);
-        };
-        let Some(segments) = path_segments(&path.path) else {
-            return Ok(None);
-        };
-        if segments.len() < 2 {
-            return Ok(None);
-        }
-        let method = segments.last().map_or("", String::as_str);
-        let class = segments[segments.len() - 2].as_str();
-        let Some(def) = self.program.state_def(&self.module, class).cloned()
-        else {
-            return Ok(None);
-        };
-        if !matches!(method, "load" | "defaults" | "from_value" | "watch") {
-            return Ok(None);
-        }
-        if matches!(method, "load" | "defaults" | "from_value") {
-            self.pending_class = Some(class.to_owned());
-        }
-        self.state_call(&def, method, args, call.span()).map(Some)
-    }
-
-    /// Instance calls such as `counter.save(&mut ops)`.
-    pub(super) fn derived_state_method(
-        &mut self,
-        call: &ExprMethodCall,
-    ) -> Result<OptionalValue, Error> {
-        if call.method != "save" {
-            return Ok(None);
-        }
-        let Some(class) = self.class_of_receiver(&call.receiver) else {
-            return Ok(None);
-        };
-        let Some(def) = self.program.state_def(&self.module, &class).cloned()
-        else {
-            return Ok(None);
-        };
-        let (receiver, _) = self.expr(&call.receiver)?;
-        let source = self.temp();
-        self.line(&format!("local {source} = {receiver}"));
-        let table = self.state_table(&def, &source)?;
-        self.line(&format!("noctalia.state.set({}, {table})", quote(&def.key)));
-        Ok(Some((String::new(), Ty::VOID)))
-    }
-
-    fn state_call(
-        &mut self,
+impl Runtime {
+    pub(crate) fn state_call_rt<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
         def: &StateDef,
         method: &str,
         args: &[&Expr],
@@ -78,41 +24,73 @@ impl<'a> Emitter<'a> {
         }
         match method {
             "defaults" => {
-                self.expect_args(method, args.len(), 0, span)?;
-                self.default_table(def).map(|table| (table, Ty::TABLE))
+                Runtime::expect_args_rt(
+                    emitter_ref,
+                    method,
+                    args.len(),
+                    0,
+                    span,
+                )?;
+                Runtime::default_table_rt(emitter_ref, def)
+                    .map(|table| (table, Ty::TABLE))
             }
             "from_value" => {
-                self.expect_args(method, args.len(), 1, span)?;
-                self.decode(def, args[0])
+                Runtime::expect_args_rt(
+                    emitter_ref,
+                    method,
+                    args.len(),
+                    1,
+                    span,
+                )?;
+                Runtime::decode_rt(emitter_ref, def, args[0])
                     .map(|temporary| (temporary, Ty::TABLE))
             }
             "load" => {
-                self.expect_args(method, args.len(), 1, span)?;
+                Runtime::expect_args_rt(
+                    emitter_ref,
+                    method,
+                    args.len(),
+                    1,
+                    span,
+                )?;
                 let source = format!("noctalia.state.get({})", quote(&def.key));
-                let value = self.merge(def, &source)?;
+                let value = Runtime::merge_rt(emitter_ref, def, &source)?;
                 Ok((value, Ty::TABLE))
             }
             "watch" => {
-                self.expect_args(method, args.len(), 2, span)?;
+                Runtime::expect_args_rt(
+                    emitter_ref,
+                    method,
+                    args.len(),
+                    2,
+                    span,
+                )?;
                 let callback = args[1];
-                let marker = if self.strict() {
-                    self.strict_callback(callback, callback.span())?
+                let marker = if Runtime::strict(emitter_ref) {
+                    Runtime::strict_callback(
+                        emitter_ref,
+                        callback,
+                        callback.span(),
+                    )?
                 } else {
-                    let id = self.expr(callback)?.0;
+                    let id = Runtime::expr(emitter_ref, callback)?.0;
                     format!("{{ __host_callback = {id} }}")
                 };
-                self.line(&format!(
-                    "noctalia.state.watch({}, {marker})",
-                    quote(&def.key)
-                ));
+                Runtime::line(
+                    emitter_ref,
+                    &format!(
+                        "noctalia.state.watch({}, {marker})",
+                        quote(&def.key)
+                    ),
+                );
                 Ok((String::new(), Ty::VOID))
             }
             _ => unreachable!("matched methods only"),
         }
     }
 
-    fn expect_args(
-        &self,
+    pub(crate) fn expect_args_rt<'emitter>(
+        _emitter_ref: &Emitter<'emitter>,
         method: &str,
         found: usize,
         wanted: usize,
@@ -130,7 +108,10 @@ impl<'a> Emitter<'a> {
     }
 
     /// A table with one proven default per emitted field.
-    fn default_table(&self, def: &StateDef) -> Result<String, Error> {
+    pub(crate) fn default_table_rt<'emitter>(
+        _emitter_ref: &Emitter<'emitter>,
+        def: &StateDef,
+    ) -> Result<String, Error> {
         let mut fields = Vec::new();
         for field in &def.fields {
             if field.skip {
@@ -145,26 +126,30 @@ impl<'a> Emitter<'a> {
 
     /// Copies a state snapshot into a fresh table, filling absent fields from
     /// the derived defaults. The host value is read exactly once.
-    fn merge(&mut self, def: &StateDef, source: &str) -> Result<String, Error> {
-        let input = self.temp();
-        self.line(&format!("local {input} = {source}"));
-        let output = self.temp();
-        self.line(&format!("local {output} = {{}}"));
-        self.merge_fields(def, &input, &output)?;
+    pub(crate) fn merge_rt<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        def: &StateDef,
+        source: &str,
+    ) -> Result<String, Error> {
+        let input = Runtime::temp(emitter_ref);
+        Runtime::line(emitter_ref, &format!("local {input} = {source}"));
+        let output = Runtime::temp(emitter_ref);
+        Runtime::line(emitter_ref, &format!("local {output} = {{}}"));
+        Runtime::merge_fields_rt(emitter_ref, def, &input, &output)?;
         Ok(output)
     }
 
-    fn decode(
-        &mut self,
+    pub(crate) fn decode_rt<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
         def: &StateDef,
         value: &Expr,
     ) -> Result<String, Error> {
-        let (source, _) = self.expr(value)?;
-        self.merge(def, &source)
+        let (source, _) = Runtime::expr(emitter_ref, value)?;
+        Runtime::merge_rt(emitter_ref, def, &source)
     }
 
-    fn merge_fields(
-        &mut self,
+    pub(crate) fn merge_fields_rt<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
         def: &StateDef,
         input: &str,
         output: &str,
@@ -177,7 +162,10 @@ impl<'a> Emitter<'a> {
             let literal = field_literal(field)?;
             if field.skip {
                 if let Some(literal) = literal {
-                    self.line(&format!("{output}[{label}] = {literal}"));
+                    Runtime::line(
+                        emitter_ref,
+                        &format!("{output}[{label}] = {literal}"),
+                    );
                 }
                 continue;
             }
@@ -188,19 +176,23 @@ impl<'a> Emitter<'a> {
                 type_check(&read, kind)
             );
             match literal {
-                Some(literal) => self.line(&format!(
-                    "if {guard} then {output}[{label}] = {read} else {output}[{label}] = {literal} end"
-                )),
-                None => self.line(&format!(
-                    "if {guard} then {output}[{label}] = {read} end"
-                )),
+                Some(literal) => Runtime::line(
+                    emitter_ref,
+                    &format!(
+                        "if {guard} then {output}[{label}] = {read} else {output}[{label}] = {literal} end"
+                    ),
+                ),
+                None => Runtime::line(
+                    emitter_ref,
+                    &format!("if {guard} then {output}[{label}] = {read} end"),
+                ),
             }
         }
         Ok(())
     }
 
-    fn state_table(
-        &self,
+    pub(crate) fn state_table_rt<'emitter>(
+        _emitter_ref: &Emitter<'emitter>,
         def: &StateDef,
         source: &str,
     ) -> Result<String, Error> {
@@ -250,7 +242,7 @@ fn field_literal(field: &StateFieldDef) -> Result<Option<String>, Error> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum LiteralKind {
+pub(crate) enum LiteralKind {
     Bool,
     Int,
     Float,
@@ -477,5 +469,72 @@ fn empty_constructor(expr: &Expr) -> bool {
             macro_name(mac) == "vec" && mac.mac.tokens.is_empty()
         }
         _ => false,
+    }
+}
+
+impl Runtime {
+    /// Associated calls such as `Counter::load(&ctx)`.
+    pub(crate) fn derived_state_call_rt<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        call: &ExprCall,
+        args: &[&Expr],
+    ) -> Result<OptionalValue, Error> {
+        let Expr::Path(path) = &*call.func else {
+            return Ok(None);
+        };
+        let Some(segments) = path_segments(&path.path) else {
+            return Ok(None);
+        };
+        if segments.len() < 2 {
+            return Ok(None);
+        }
+        let method = segments.last().map_or("", String::as_str);
+        let class = segments[segments.len() - 2].as_str();
+        let Some(def) = emitter_ref
+            .program
+            .state_def(&emitter_ref.module, class)
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        if !matches!(method, "load" | "defaults" | "from_value" | "watch") {
+            return Ok(None);
+        }
+        if matches!(method, "load" | "defaults" | "from_value") {
+            emitter_ref.pending_class = Some(class.to_owned());
+        }
+        Runtime::state_call_rt(emitter_ref, &def, method, args, call.span())
+            .map(Some)
+    }
+
+    /// Instance calls such as `counter.save(&mut ops)`.
+    pub(crate) fn derived_state_method_rt<'emitter>(
+        emitter_ref: &mut Emitter<'emitter>,
+        call: &ExprMethodCall,
+    ) -> Result<OptionalValue, Error> {
+        if call.method != "save" {
+            return Ok(None);
+        }
+        let Some(class) =
+            Runtime::class_of_receiver(emitter_ref, &call.receiver)
+        else {
+            return Ok(None);
+        };
+        let Some(def) = emitter_ref
+            .program
+            .state_def(&emitter_ref.module, &class)
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        let (receiver, _) = Runtime::expr(emitter_ref, &call.receiver)?;
+        let source = Runtime::temp(emitter_ref);
+        Runtime::line(emitter_ref, &format!("local {source} = {receiver}"));
+        let table = Runtime::state_table_rt(emitter_ref, &def, &source)?;
+        Runtime::line(
+            emitter_ref,
+            &format!("noctalia.state.set({}, {table})", quote(&def.key)),
+        );
+        Ok(Some((String::new(), Ty::VOID)))
     }
 }

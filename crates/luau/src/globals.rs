@@ -80,13 +80,11 @@ fn fallback(lua: &Lua, table: &Table, spec: &Fallback) -> LuaResult<()> {
                         runtime.query(root, &parts, values)
                     }
                     Some(noctalia_rs::api::MemberKind::Bool) => {
-                        host.collector
-                            .emit(Op::host_call(root, &parts, values));
+                        host.emit(Op::host_call(root, &parts, values));
                         Ok(MultiValue::from_vec(vec![LuaValue::Boolean(true)]))
                     }
                     _ => {
-                        host.collector
-                            .emit(Op::host_call(root, &parts, values));
+                        host.emit(Op::host_call(root, &parts, values));
                         Ok(MultiValue::from_vec(vec![LuaValue::Nil]))
                     }
                 }
@@ -173,12 +171,12 @@ impl Runtime<'_> {
         if self.host.query_dir().is_none() {
             return Ok(MultiValue::from_vec(vec![LuaValue::Nil]));
         }
-        let id = self.host.collector.callback_id();
+        let id = self.host.callback_id();
         let response = self.host.response_path(&id);
         if let Some(parent) = response.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        self.host.collector.emit(Op::query(
+        self.host.emit(Op::query(
             &id,
             root,
             path,
@@ -314,14 +312,12 @@ impl Runtime<'_> {
         key: &str,
     ) -> LuaResult<MultiValue> {
         self.query_or_snapshot("noctalia", path, Vec::new(), |lua, host| {
-            host.snapshot
-                .with_host_path(key, |value| from_json(lua, value))
+            host.with_host_path(key, |value| from_json(lua, value))
         })
     }
 
     fn snapshot_value(&self, key: &str) -> LuaResult<LuaValue> {
         self.host
-            .snapshot
             .with_host_path(key, |value| from_json(self.lua, value))
     }
 
@@ -347,7 +343,7 @@ impl Runtime<'_> {
         }
         match value {
             LuaValue::Function(function) => {
-                Ok(Some(self.host.collector.register(function)))
+                Ok(Some(self.host.register_callback(function)))
             }
             LuaValue::Table(table) => {
                 if matches!(
@@ -374,7 +370,7 @@ impl Runtime<'_> {
     ) -> LuaResult<String> {
         Ok(self
             .callback_marker(args, index)?
-            .unwrap_or_else(|| self.host.collector.callback_id()))
+            .unwrap_or_else(|| self.host.callback_id()))
     }
 }
 
@@ -383,11 +379,11 @@ fn runtime<'a>(lua: &'a Lua, host: &'a Host) -> Runtime<'a> {
 }
 
 fn call_converter<'a>(lua: &'a Lua, host: &'a Host) -> Convert<'a> {
-    Convert::new(lua, FunctionRole::Call, &host.collector)
+    Convert::new(lua, FunctionRole::Call, host)
 }
 
 fn host_converter<'a>(lua: &'a Lua, host: &'a Host) -> Convert<'a> {
-    Convert::new(lua, FunctionRole::HostCallback, &host.collector)
+    Convert::new(lua, FunctionRole::HostCallback, host)
 }
 
 fn json_rows(value: JsonValue) -> Vec<JsonValue> {
@@ -472,7 +468,7 @@ fn to_json(
     role: FunctionRole,
 ) -> LuaResult<JsonValue> {
     let host = host(lua)?;
-    Convert::new(lua, role, &host.collector).to_json(value)
+    Convert::new(lua, role, &host).to_json(value)
 }
 
 fn ui_node(lua: &Lua, value: LuaValue) -> LuaResult<noctalia_rs::ui::UiNode> {
@@ -532,7 +528,7 @@ fn make_state_table(lua: &Lua) -> LuaResult<Table> {
     set_fn!(lua, &table, "get", |lua, args: Args| {
         let host = host(lua)?;
         let key = string_arg(lua, &args, 0);
-        let cached = host.snapshot.with_state(&key, |value| {
+        let cached = host.with_state(&key, |value| {
             value.map(|item| from_json(lua, item)).transpose()
         })?;
         if let Some(value) = cached {
@@ -550,14 +546,14 @@ fn make_state_table(lua: &Lua) -> LuaResult<Table> {
         let host = host(lua)?;
         let key = string_arg(lua, &args, 0);
         let value = json_arg(lua, &args, 1)?;
-        host.collector.emit(Op::state(&key, value));
+        host.emit(Op::state(&key, value));
         Ok(LuaValue::Nil)
     })?;
     set_fn!(lua, &table, "watch", |lua, args: Args| {
         let host = host(lua)?;
         let key = string_arg(lua, &args, 0);
         let id = callback_id(lua, &args, 1)?;
-        host.collector.emit(Op::state_watch(&key, &id));
+        host.emit(Op::state_watch(&key, &id));
         Ok(LuaValue::Nil)
     })?;
     fallback!(lua, &table, "noctalia", &["state"])?;
@@ -586,14 +582,14 @@ fn make_noctalia_layer_table(lua: &Lua) -> LuaResult<Table> {
     let table = lua.create_table()?;
     set_fn!(lua, &table, "show", |lua, args: Args| {
         let host = host(lua)?;
-        host.collector.emit(Op::LayerShow {
+        host.emit(Op::LayerShow {
             id: string_arg(lua, &args, 0),
         });
         Ok(LuaValue::Nil)
     })?;
     set_fn!(lua, &table, "hide", |lua, args: Args| {
         let host = host(lua)?;
-        host.collector.emit(Op::LayerHide {
+        host.emit(Op::LayerHide {
             id: string_arg(lua, &args, 0),
         });
         Ok(LuaValue::Nil)
@@ -602,7 +598,7 @@ fn make_noctalia_layer_table(lua: &Lua) -> LuaResult<Table> {
         let host = host(lua)?;
         let id = string_arg(lua, &args, 0);
         let props = json_arg(lua, &args, 1)?;
-        host.collector.emit(Op::LayerConfigure { id, props });
+        host.emit(Op::LayerConfigure { id, props });
         Ok(LuaValue::Nil)
     })?;
     fallback!(lua, &table, "noctalia", &["layer"])?;
@@ -615,7 +611,7 @@ fn make_global_layer_table(lua: &Lua) -> LuaResult<Table> {
         let host = host(lua)?;
         let tree =
             ui_node(lua, args.first().cloned().unwrap_or(LuaValue::Nil))?;
-        host.collector.emit(Op::LayerRender { tree });
+        host.emit(Op::LayerRender { tree });
         Ok(LuaValue::Nil)
     })?;
     fallback!(lua, &table, "layer", &[])?;
@@ -655,7 +651,7 @@ fn make_noctalia_table(lua: &Lua) -> LuaResult<Table> {
         } else {
             None
         };
-        host.collector.emit(Op::osd(&icon, &value, extra));
+        host.emit(Op::osd(&icon, &value, extra));
         Ok(LuaValue::Nil)
     })?;
     fallback!(lua, &osd, "noctalia", &["osd"])?;
@@ -685,7 +681,7 @@ fn make_noctalia_table(lua: &Lua) -> LuaResult<Table> {
 
     set_fn!(lua, &table, "log", |lua, args: Args| {
         let host = host(lua)?;
-        host.collector.emit(Op::log(string_arg(lua, &args, 0)));
+        host.emit(Op::log(string_arg(lua, &args, 0)));
         Ok(LuaValue::Nil)
     })?;
     set_fn!(lua, &table, "notify", |lua, args: Args| {
@@ -697,8 +693,7 @@ fn make_noctalia_table(lua: &Lua) -> LuaResult<Table> {
         } else {
             Some(json_arg(lua, &args, 2)?)
         };
-        host.collector
-            .emit(Op::notify_with_options(&title, &body, options));
+        host.emit(Op::notify_with_options(&title, &body, options));
         Ok(LuaValue::Nil)
     })?;
     set_fn!(lua, &table, "notifyError", |lua, args: Args| {
@@ -710,26 +705,25 @@ fn make_noctalia_table(lua: &Lua) -> LuaResult<Table> {
         } else {
             Some(json_arg(lua, &args, 2)?)
         };
-        host.collector
-            .emit(Op::notify_error_with_options(&title, &body, options));
+        host.emit(Op::notify_error_with_options(&title, &body, options));
         Ok(LuaValue::Nil)
     })?;
     set_fn!(lua, &table, "setUpdateInterval", |lua, args: Args| {
         let host = host(lua)?;
         let ms = u64::try_from(integer_arg(lua, &args, 0).max(0))
             .unwrap_or(u64::MAX);
-        host.collector.emit(Op::set_interval(ms));
+        host.emit(Op::set_interval(ms));
         Ok(LuaValue::Nil)
     })?;
     set_fn!(lua, &table, "togglePanel", |lua, args: Args| {
         let host = host(lua)?;
-        host.collector.emit(Op::TogglePanel {
+        host.emit(Op::TogglePanel {
             id: string_arg(lua, &args, 0),
         });
         Ok(LuaValue::Nil)
     })?;
     set_fn!(lua, &table, "openSettings", |lua, _: Args| {
-        host(lua)?.collector.emit(Op::OpenSettings);
+        host(lua)?.emit(Op::OpenSettings);
         Ok(LuaValue::Nil)
     })?;
     set_fn!(lua, &table, "copyToClipboard", |lua, args: Args| {
@@ -756,17 +750,15 @@ fn make_noctalia_table(lua: &Lua) -> LuaResult<Table> {
             _ => None,
         }) {
             Some(bytes) if std::str::from_utf8(&bytes).is_err() => {
-                host.collector
-                    .emit(Op::copy_bytes(ByteBuf::new(bytes), &mime));
+                host.emit(Op::copy_bytes(ByteBuf::new(bytes), &mime));
             }
-            _ => host.collector.emit(Op::copy_with_mime(&text, &mime)),
+            _ => host.emit(Op::copy_with_mime(&text, &mime)),
         }
         Ok(LuaValue::Boolean(true))
     })?;
     set_fn!(lua, &table, "openPath", |lua, args: Args| {
         let host = host(lua)?;
-        host.collector
-            .emit(Op::open_path(&string_arg(lua, &args, 0)));
+        host.emit(Op::open_path(&string_arg(lua, &args, 0)));
         Ok(LuaValue::Nil)
     })?;
     set_fn!(lua, &table, "setWallpaper", |lua, args: Args| {
@@ -777,7 +769,7 @@ fn make_noctalia_table(lua: &Lua) -> LuaResult<Table> {
         } else {
             Op::set_wallpaper_on(&first, &string_arg(lua, &args, 1))
         };
-        host.collector.emit(op);
+        host.emit(op);
         Ok(LuaValue::Nil)
     })?;
     set_fn!(lua, &table, "http", |lua, args: Args| {
@@ -786,14 +778,13 @@ fn make_noctalia_table(lua: &Lua) -> LuaResult<Table> {
         let callback = callback_marker(lua, &args, 1)?;
         if host.strict()
             && host
-                .snapshot
                 .setting("shell.offline_mode")
                 .as_bool()
                 .unwrap_or_default()
         {
             return Ok(LuaValue::Boolean(false));
         }
-        host.collector.emit(Op::http(request, callback.as_deref()));
+        host.emit(Op::http(request, callback.as_deref()));
         Ok(LuaValue::Boolean(true))
     })?;
     set_fn!(lua, &table, "httpStream", |lua, args: Args| {
@@ -818,7 +809,7 @@ fn make_noctalia_table(lua: &Lua) -> LuaResult<Table> {
             let host = Arc::clone(&host);
             function(lua, move |lua, _: Args| {
                 let token = to_json(lua, handle.clone(), FunctionRole::Call)?;
-                host.collector.emit(Op::host_call(
+                host.emit(Op::host_call(
                     "__noctalia_rs",
                     &["httpStreamStop"],
                     vec![token],
@@ -842,11 +833,7 @@ fn make_noctalia_table(lua: &Lua) -> LuaResult<Table> {
         if host.strict() && !command_accepted(&command) {
             return Ok(LuaValue::Boolean(false));
         }
-        host.collector.emit(Op::run_with_timeout(
-            command,
-            callback.as_deref(),
-            timeout,
-        ));
+        host.emit(Op::run_with_timeout(command, callback.as_deref(), timeout));
         Ok(LuaValue::Boolean(true))
     })?;
     set_fn!(lua, &table, "runStream", |lua, args: Args| {
@@ -856,21 +843,20 @@ fn make_noctalia_table(lua: &Lua) -> LuaResult<Table> {
         if host.strict() && !command_accepted(&command) {
             return Ok(LuaValue::Boolean(false));
         }
-        host.collector.emit(Op::run_stream(command, &id));
+        host.emit(Op::run_stream(command, &id));
         Ok(LuaValue::Boolean(true))
     })?;
 
     set_fn!(lua, &table, "getConfig", |lua, args: Args| {
         let host = host(lua)?;
-        host.snapshot
-            .with_config(&string_arg(lua, &args, 0), |value| {
-                from_json(lua, value)
-            })
+        host.with_config(&string_arg(lua, &args, 0), |value| {
+            from_json(lua, value)
+        })
     })?;
     set_fn!(lua, &table, "getSetting", |lua, args: Args| {
         let host = host(lua)?;
         let key = string_arg(lua, &args, 0);
-        let snapshot = host.snapshot.with_setting(&key, |value| {
+        let snapshot = host.with_setting(&key, |value| {
             (!value.is_null())
                 .then(|| from_json_with_bytes(lua, value))
                 .transpose()
@@ -888,7 +874,7 @@ fn make_noctalia_table(lua: &Lua) -> LuaResult<Table> {
     set_fn!(lua, &table, "getColor", |lua, args: Args| {
         let host = host(lua)?;
         let role = string_arg(lua, &args, 0);
-        let snapshot = host.snapshot.with_color(&role, |value| {
+        let snapshot = host.with_color(&role, |value| {
             (!value.is_null())
                 .then(|| from_json_with_bytes(lua, value))
                 .transpose()
@@ -904,15 +890,13 @@ fn make_noctalia_table(lua: &Lua) -> LuaResult<Table> {
         )
     })?;
     set_fn!(lua, &table, "nowMs", |lua, _: Args| {
-        Ok(integer_value(host(lua)?.snapshot.now_ms()))
+        Ok(integer_value(host(lua)?.now_ms()))
     })?;
     set_fn!(lua, &table, "isDarkMode", |lua, _: Args| {
         let host = host(lua)?;
-        Ok(LuaValue::Boolean(
-            host.snapshot.with_host_path("dark", |value| {
-                value.as_bool().unwrap_or_default()
-            }),
-        ))
+        Ok(LuaValue::Boolean(host.with_host_path("dark", |value| {
+            value.as_bool().unwrap_or_default()
+        })))
     })?;
     set_fn!(lua, &table, "outputs", |lua, _: Args| {
         let host = host(lua)?;
@@ -970,9 +954,8 @@ fn make_noctalia_table(lua: &Lua) -> LuaResult<Table> {
     })?;
     set_fn!(lua, &table, "pluginDir", |lua, _: Args| {
         let host = host(lua)?;
-        let fallback = JsonValue::String(
-            host.snapshot.data_dir().to_string_lossy().into_owned(),
-        );
+        let fallback =
+            JsonValue::String(host.data_dir().to_string_lossy().into_owned());
         runtime(lua, &host).query_or_snapshot(
             "noctalia",
             &["pluginDir"],
@@ -1003,7 +986,7 @@ fn set_render(
         let host = host(lua)?;
         let tree =
             ui_node(lua, args.first().cloned().unwrap_or(LuaValue::Nil))?;
-        host.collector.emit(emit(tree));
+        host.emit(emit(tree));
         Ok(LuaValue::Nil)
     })?;
     table.set("render", render)?;
@@ -1015,7 +998,7 @@ fn make_bar_table(lua: &Lua) -> LuaResult<Table> {
     set_fn!(lua, &table, "isVertical", |lua, _: Args| {
         let host = host(lua)?;
         Ok(LuaValue::Boolean(
-            host.snapshot.with_host_path("bar.vertical", |value| {
+            host.with_host_path("bar.vertical", |value| {
                 value.as_bool().unwrap_or_default()
             }),
         ))
@@ -1026,21 +1009,21 @@ fn make_bar_table(lua: &Lua) -> LuaResult<Table> {
     })?;
     set_fn!(lua, &table, "setText", |lua, args: Args| {
         let host = host(lua)?;
-        host.collector.emit(Op::BarText {
+        host.emit(Op::BarText {
             text: string_arg(lua, &args, 0),
         });
         Ok(LuaValue::Nil)
     })?;
     set_fn!(lua, &table, "setColor", |lua, args: Args| {
         let host = host(lua)?;
-        host.collector.emit(Op::BarColor {
+        host.emit(Op::BarColor {
             role: string_arg(lua, &args, 0),
         });
         Ok(LuaValue::Nil)
     })?;
     set_fn!(lua, &table, "setVisible", |lua, args: Args| {
         let host = host(lua)?;
-        host.collector.emit(Op::BarVisible {
+        host.emit(Op::BarVisible {
             visible: bool_arg(&args, 0, true),
         });
         Ok(LuaValue::Nil)
@@ -1048,11 +1031,11 @@ fn make_bar_table(lua: &Lua) -> LuaResult<Table> {
     set_fn!(lua, &table, "setTooltip", |lua, args: Args| {
         let host = host(lua)?;
         let value = json_arg(lua, &args, 0)?;
-        host.collector.emit(Op::BarTooltip { value });
+        host.emit(Op::BarTooltip { value });
         Ok(LuaValue::Nil)
     })?;
     set_fn!(lua, &table, "clearTooltip", |lua, _: Args| {
-        host(lua)?.collector.emit(Op::BarTooltip {
+        host(lua)?.emit(Op::BarTooltip {
             value: JsonValue::Null,
         });
         Ok(LuaValue::Nil)
@@ -1065,7 +1048,7 @@ fn make_bar_table(lua: &Lua) -> LuaResult<Table> {
             u32::try_from(integer_arg(lua, &args, 2).max(0)).unwrap_or(0);
         let height =
             u32::try_from(integer_arg(lua, &args, 3).max(0)).unwrap_or(0);
-        host.collector.emit(Op::BarImage {
+        host.emit(Op::BarImage {
             path,
             preserve,
             width,
@@ -1098,7 +1081,7 @@ fn make_launcher_table(lua: &Lua) -> LuaResult<Table> {
         let host = host(lua)?;
         let text = string_arg(lua, &args, 0);
         let rows = json_rows(json_arg(lua, &args, 1)?);
-        host.collector.emit(Op::LauncherResults { text, rows });
+        host.emit(Op::LauncherResults { text, rows });
         Ok(LuaValue::Nil)
     })?;
     fallback!(lua, &table, "launcher", &[])?;

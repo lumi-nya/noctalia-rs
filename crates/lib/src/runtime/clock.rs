@@ -1,13 +1,20 @@
 //! Clock accessors matching Luau's `os.clock`, `os.time` and `formatTime`.
 
 use std::sync::OnceLock;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static ORIGIN: OnceLock<Instant> = OnceLock::new();
 
 #[inline]
 fn origin() -> &'static Instant {
     ORIGIN.get_or_init(Instant::now)
+}
+
+/// Returns the time elapsed since the process started.
+#[inline]
+#[must_use]
+pub fn monotonic() -> Duration {
+    origin().elapsed()
 }
 
 /// Returns Luau's monotonic `os.clock()` value in seconds.
