@@ -5,7 +5,7 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     flake-utils.url = "github:numtide/flake-utils";
-    noctalia-rs.url = "github:lumi673/noctalia-rs";
+    noctalia-rs.url = "github:lumi-nya/noctalia-rs";
   };
 
   outputs = { self, nixpkgs, flake-utils, noctalia-rs }:

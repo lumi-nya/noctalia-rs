@@ -50,7 +50,7 @@ fn parse_rows(document: String) -> Result<Vec<Row>> {
 /// Same, with a 30 second cache shared by the whole helper process.
 #[native(cache_ms = 30_000)]
 fn fetch_prs(limit: usize) -> Result<Vec<Row>> {
-    let url = format!("https://api.github.com/repos/lumi673/noctalia-rs/pulls?per_page={limit}");
+    let url = format!("https://api.github.com/repos/lumi-nya/noctalia-rs/pulls?per_page={limit}");
     let rows = reqwest::blocking::get(url)?.json::<Vec<Row>>()?;
     Ok(rows)
 }

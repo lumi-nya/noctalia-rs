@@ -1,7 +1,7 @@
 # NoctaliaRs
 
 Unofficial project. It is not maintained by or affiliated with the Noctalia team.
-Source: https://github.com/lumi673/noctalia-rs
+Source: https://github.com/lumi-nya/noctalia-rs
 
 Write Noctalia plugins in Rust. `noctalia.toml` describes the plugin. The build
 emits `plugin.toml`, Luau entries, translations, and assets for Noctalia.

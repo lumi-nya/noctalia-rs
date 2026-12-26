@@ -10,8 +10,8 @@ name = "noctalia_rs"
 version      = "0.5.0"
 edition      = "2024"
 license      = "MIT"
-repository   = "https://github.com/lumi673/noctalia-rs"
-homepage     = "https://github.com/lumi673/noctalia-rs"
+repository   = "https://github.com/lumi-nya/noctalia-rs"
+homepage     = "https://github.com/lumi-nya/noctalia-rs"
 
 [workspace.dependencies]
 chrono          = { version = "0.4.41", default-features = false, features = ["clock", "std"] }
